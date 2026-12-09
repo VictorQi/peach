@@ -380,7 +380,7 @@ class LedgerRevisionTests(unittest.TestCase):
         from peach import api, web_search
         insert_asset(self.db_path, 1)
         asyncio.run(api._warm_ledger_aggregates(True, self.contract, asyncio.Event()))
-        for key in ("entity-shapes", "catalog-group-rows", "search-recommendations:"):
+        for key in ("entity-shapes", "catalog-group-rows"):
             self.assertIn(key, self.contract.cache)
         self.assertNotIn("search-recommendations:", self.contract.cache)
         web_search.q_search_recommendations(self.contract, {})

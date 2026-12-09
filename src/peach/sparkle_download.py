@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .fsutil import atomic_path
 from .peach_proxy import http_client
-from .release_updates import DOWNLOADS_BASE, RELEASES_URL, download_sources
+from .release_updates import download_sources
 
 
 @dataclass(frozen=True)
@@ -68,10 +68,7 @@ class Archive:
             except (ValueError, InvalidSignature):
                 path.unlink(missing_ok=True)
         with http_client(follow_redirects=True, timeout=30) as client:
-            sources = download_sources(self.url)
-            if path.suffix == ".delta" and self.url.startswith(RELEASES_URL + "/download/"):
-                sources = (self.url, DOWNLOADS_BASE + "/sparkle/deltas/" + self.url.rsplit("/", 1)[1])
-            for source in sources:
+            for source in download_sources(self.url):
                 try:
                     with atomic_path(path) as partial:
                         with client.stream("GET", source) as response, partial.open("wb") as stream:

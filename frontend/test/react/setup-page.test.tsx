@@ -186,14 +186,16 @@ it('编辑草稿随步骤匹配场景标题、说明和操作文字', async () =
 });
 
 it('首启诊断默认关闭，用户主动选择后共同开启', async () => {
-  const reporting = { usage: false, errors: false, available: true,
+  const reporting = { usage: false, errors: false, available: false,
     fields: { usage: '版本与系统', errors: '异常链与错误码' }, notice: '不发送媒体信息' };
   const librarySharing = { available: false, consent_schema: 5, fields: ['作品编号'], field_codes: [],
     notice: '每周最多发送一次', notice_code: '' };
   const { host, sent } = await open({ remote_reporting: reporting, library_sharing: librarySharing, access_enabled: false },
     { [SETUP_URL]: { status: 200, body: done() } });
-  for (let step = 0; step < 3; step++) {
-    await click(buttonNamed('开始设置', host) || buttonNamed('继续', host));
+  await click(buttonNamed('开始设置', host));
+  await fillRequiredInputs(host);
+  for (let step = 0; step < 2; step++) {
+    await click(buttonNamed('继续', host));
     await settle();
   }
   const reportingSwitches = host.querySelectorAll<HTMLInputElement>('input[aria-label="发送版本统计与错误诊断"]');

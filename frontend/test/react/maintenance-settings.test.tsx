@@ -45,7 +45,7 @@ it('运行信息和数据与隐私分组，卸载在末尾，缺依赖时有下�
   expect([...host.querySelectorAll('nav a')].map(node => node.textContent))
     .toEqual(['更新与修复', '运行与存储', '数据与隐私', '卸载 Peach']);
   expect(section(host, '运行信息')?.closest('#maintenance-runtime')).not.toBeNull();
-  const community = section(host, '可选遥测')!;
+  const community = section(host, 'Peach 共建计划')!;
   expect(community.closest('#maintenance-privacy')).not.toBeNull();
   expect(switches(community)).toHaveLength(1);
   expect(host.querySelector('[data-toc-content]')?.lastElementChild?.getAttribute('aria-label')).toBe('卸载 Peach');

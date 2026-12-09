@@ -335,11 +335,10 @@ def _restore_task_center(contract) -> None:
 
 
 #: 首页与导航共用的聚合在休息时先准备，常用页面首次打开即可使用。
-WARM_AGGREGATES = (("/api/items", {"limit": "60"}), ("/api/entity/shapes", {}), ("/api/stats", {}),
-                   ("/api/search/recommendations", {}))
+WARM_AGGREGATES = (("/api/items", {"limit": "60"}), ("/api/entity/shapes", {}), ("/api/stats", {}))
 #: 独立页面的聚合平时按需加载。资源充足时可在本机启用它们的后台预计算。
-OPTIONAL_AGGREGATES = (("/api/taste", {"window": "all"}), ("/api/review", {}),
-                       ("/api/ads", {}), ("/api/follow", {}))
+OPTIONAL_AGGREGATES = (("/api/search/recommendations", {}), ("/api/taste", {"window": "all"}),
+                       ("/api/review", {}), ("/api/ads", {}), ("/api/follow", {}))
 #: 关停时最多等在算的那份预热这么久（秒）：比存储卷探测的期限长一点，正常都等得到它放下连接；
 #: 等不到就不再等，免得一份卡住的预热让服务停不下来。
 WARMUP_STOP_SECONDS = 15.0
