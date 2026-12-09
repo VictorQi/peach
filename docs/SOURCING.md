@@ -754,7 +754,7 @@ Instagram 的独立用户登录会话未取得，自动适配器不进正式依�
 - 候选按实测像素判定（`peach.images.classify`）：短边 < 128 拒绝；头像另按长边 ≥ 500、短边 ≥ 300 判，竖构图
   人像套用方图门槛会拒掉最好的来源。只有 URL、没有实测尺寸的不算候选。
 - **「长边 ≥ 500」是源头门槛，不是显示门槛。** 它拦的是缩略图级来源。拿它当显示门槛，会把一张脸宽 208px 的
-  382×382 挡在门外，让在位那张脸只有 55px 的封面裁片继续占着位子。显示侧的尺寸约定见 [docs/FRONTEND.md](FRONTEND.md)。
+  382×382 挡在门外，让在位那张脸只有 55px 的封面裁片继续占着位子。显示侧的尺寸约定见 [docs/FRONTEND.md](zh-CN/dev/FRONTEND.md)。
 - 可用来源：r18.dev、av-wiki.net、Gfriends。javlibrary、missav、xslist 被 Cloudflare 拦，njav 有验证墙，jav321 没有
   独立的女优字段。被 Cloudflare 拦的站一律放弃，不绕过机器人检测。javdb.com 抓得到，但按出口 IP 限速，见
   「javdb、AVBase 与 JavBus 的限流与封禁」。
@@ -1241,7 +1241,7 @@ AV 厂牌 Logo 的来源是厂牌自己的社交账号头像：社交头像天�
 
 - 厂牌标识按位置分 icon／logo 两份，但只在真的有两份时才分岔：`<safe>.icon.img`、`<safe>.logo.img` 都回落到 `<safe>.img`。
   绝大多数厂牌两个位置拿到的是同一张。
-- 存盘后缀说明不了清晰度：有的厂牌 `icon` 只有几十像素，裸文件却有几百像素。取图位与 `variant` 参数的页面约定见 [docs/FRONTEND.md](FRONTEND.md)。
+- 存盘后缀说明不了清晰度：有的厂牌 `icon` 只有几十像素，裸文件却有几百像素。取图位与 `variant` 参数的页面约定见 [docs/FRONTEND.md](zh-CN/dev/FRONTEND.md)。
 
 ### 来源顺序（`studio_icons.icon_row`）
 

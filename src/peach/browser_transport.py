@@ -6,7 +6,7 @@ FC2PPV-DB 与 JAVten 两站在 Cloudflare 的 JS 验证后面，任何不是浏�
 天然一致，不再要用户去贴 Cookie。不用页面内 `fetch()`：JAVten 搜索那一跳的 Location 是 `http://`，
 `fetch()` 跟到明文地址会被浏览器按混合内容拦下，导航则照常走。
 
-后台采集的浏览器有两种模式，在采集设置里选（`scraping_access.browser_headless`）：
+浏览器传输层支持两种窗口模式，由调用方选择：
 
 - 默认保留窗口：窗口开在屏幕外，自动过不了的验证登记到 `attention()`、等人点一下，但不把窗口挪上屏、
   不顶到前台抢焦点；人从任务栏点开它（屏幕外的窗口只会被最小化），才放回屏幕内给人点。
@@ -688,7 +688,7 @@ def shared(profile: Path, *, direct: bool, proxy: str,
            headless: Callable[[], bool] | None = None) -> BrowserTransport | None:
     """同一进程里按（profile，连接方式）复用一个浏览器；没有可用的浏览器或代理带凭据时返回 None。
 
-    `headless` 是采集设置里的后台模式（`scraping_access.browser_headless`），每次拉起浏览器时读。"""
+    每次创建浏览器进程时读取调用方提供的 `headless`。"""
     executable = find_browser()
     flags = proxy_flags(direct=direct, proxy=proxy)
     if executable is None or flags is None:

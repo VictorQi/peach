@@ -2,7 +2,7 @@
 
 [English](../../adr/0065-cloudflare-sources-load-in-the-local-browser.md) · **简体中文**
 
-- 状态：已采纳
+- 状态：已由 [ADR-0193](0193-consumer-control-and-privacy.md) 替代后台浏览器采集决策；下文保留历史依据
 - 日期：2026-09-25
 - 修订：[ADR-0060](0060-fc2-archives-behind-cloudflare-take-the-browser-cookie.md)（第五条「UA 走整站、Cookie 由用户贴」与「后果」第二条「自动过验证不做」）
 - 被修订：[ADR-0171](0171-scraping-browser-window-or-headless.md)（第二条的上屏与「不用无头模式」、「后果」第三条：窗口不再自己上屏，另有无窗口模式可选）

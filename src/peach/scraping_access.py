@@ -484,10 +484,6 @@ def browser_mode(root: Path) -> str:
     return value if value in BROWSER_MODES else BROWSER_MODES[0]
 
 
-def browser_headless(root: Path) -> bool:
-    return not browser_transport.window_session() or browser_mode(root) == "headless"
-
-
 def save_browser_mode(root: Path, mode: str) -> str:
     """改后台采集浏览器的模式；正在跑的浏览器在下一条请求时按新模式重开。"""
     if mode not in BROWSER_MODES:

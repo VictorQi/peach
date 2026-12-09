@@ -2,7 +2,7 @@
 
 [English](../../adr/0126-upgrade-effective-repairs.md) · **简体中文**
 
-- 状态：已采纳
+- 状态：部分被 [ADR-0193](0193-consumer-control-and-privacy.md) 替代。联网补全由用户主动开始，更新提示留在设置页，本地迁移与确定性修复仍自动执行。
 - 日期：2026-10-25
 - 关联：[ADR-0040](0040-tasks-declare-followups-at-the-end.md)、[运行与配置](../dev/RUNTIME_INTERNALS.md#升级后的自动处理)
 

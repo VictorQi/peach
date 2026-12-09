@@ -10,7 +10,7 @@ Peach 使用 [seiso](https://github.com/scarletkc/seiso) 检查 Markdown 的职�
 | --- | --- | --- |
 | 产品用途、安装入口、文档导航 | [README](../README.md)，英文版同步维护 | `readme` |
 | 安装、配置、测试与维护步骤 | [运行与配置](OPERATIONS.md)、[测试与依赖](TESTING.md) 等操作文档 | `howto` |
-| 架构、术语、接口约束、复用依据 | [总体架构](ARCHITECTURE.md)、[开发约定](../AGENTS.md)、[复用清单](REUSE.md) | `reference` |
+| 架构、术语、接口约束、复用依据 | [总体架构](zh-CN/dev/ARCHITECTURE.md)、[开发约定](../AGENTS.md)、[复用清单](REUSE.md) | `reference` |
 | 决策背景、选择与代价 | `adr/` 下按编号命名的决策文件 | `adr` |
 | 尚未完成的工作 | [公开路线图](https://github.com/orgs/peach-mitao/projects/7) | `plan` |
 | 面向使用者的发布记录 | [变更日志](../CHANGELOG.md) | `changelog` |

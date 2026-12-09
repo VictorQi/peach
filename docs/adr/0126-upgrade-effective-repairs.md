@@ -1,12 +1,10 @@
-<!-- translated-from: docs/zh-CN/adr/0126-upgrade-effective-repairs.md sha256:4e6b1491a009 -->
+<!-- translated-from: docs/zh-CN/adr/0126-upgrade-effective-repairs.md sha256:b2ec3ba7e9ff -->
 
-- 状态：部分被 [ADR-0193](0193-consumer-control-and-privacy.md) 替代：联网补全改为主动开始，更新提示留在设置页；本地迁移与确定性修复保持自动
-- 日期：2026-10-25
-- 关联：[ADR-0040](0040-tasks-declare-followups-at-the-end.md)、[运行与配置](../OPERATIONS.md#升级后的资料处理)
+# ADR-0126: Upgrades automatically process existing metadata and derived caches
 
 **English** · [简体中文](../zh-CN/adr/0126-upgrade-effective-repairs.md)
 
-- Status: Accepted
+- Status: Partially superseded by [ADR-0193](0193-consumer-control-and-privacy.md). Users start online enrichment and find update notices in Settings. Local migrations and deterministic repairs still run automatically.
 - Date: 2026-10-25
 - Related: [ADR-0040](0040-tasks-declare-followups-at-the-end.md), [Runtime internals](../dev/RUNTIME_INTERNALS.md#automatic-processing-after-an-upgrade)
 

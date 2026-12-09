@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/README.md sha256:39de0006b787 -->
+<!-- translated-from: docs/zh-CN/adr/README.md sha256:fc19469a57d6 -->
 
 # Architecture decision records (ADR)
 
@@ -354,3 +354,13 @@ Each ADR belongs to exactly one group. The "Relations" column only lists superse
 | [0175](0175-community-sharing-participation.md) | The community program uses a single participation entry | Accepted | Collection research and public metadata contributions merge into one "Contribute to Peach" participation switch, and technical diagnostics are set separately. | Revises 0112, 0173 |
 | [0191](0191-diagnostic-counts-not-flushed-on-exit.md) | Diagnostic counts are not submitted early on exit | Accepted | On exit, counts are only saved, and the tray delays relaunching a service that can't start. | Revises 0132 |
 | [0192](0192-diagnostic-geo-kept-to-subdivision.md) | Diagnostic geo data is kept down to the province | Accepted | The receiving end removes only the city, keeps the country and province, and doesn't store IP addresses. | Revises 0157 |
+
+## Fork decisions
+
+| ADR | Decision | Status | Summary | Related |
+| --- | --- | --- | --- | --- |
+| [0193](0193-consumer-control-and-privacy.md) | Consumer control, usability, and privacy | Accepted | The fork makes optional processing and data sharing explicit and keeps routine use uninterrupted. | — |
+| [0194](0194-inline-folder-import.md) | Inline folder import and live media roots | Accepted | Import folders from the library and refresh the chosen roots while the service continues running. | — |
+| [0195](0195-catalog-first-content.md) | Show library content first | Accepted | Load the library from the URL and restored local settings while optional requests proceed independently. | — |
+| [0196](0196-fork-release-publisher.md) | Fork release and update publisher | Accepted | Bind updates and cached transactions to the fork publisher and preserve existing user settings. | — |
+| [0197](0197-mp4-layout-normalization.md) | Normalize MP4 at import and use virtual headers for existing media | Accepted | Normalize supported local MP4 headers at import and serve a virtual header for existing files. | — |

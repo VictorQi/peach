@@ -114,7 +114,7 @@ def publish(root: Path, tag: str, sha: str) -> None:
     subprocess.run(command, check=True)
 
 
-def download_github_release(tag: str, root: Path, repo: str = 'peach-mitao/peach') -> list[str]:
+def download_github_release(tag: str, root: Path, repo: str = RELEASE_REPOSITORY) -> list[str]:
     """把 GitHub Release 的安装包、工具包、对应源码与签名摘要原样下到 `root`，逐个按 GitHub 记下的 SHA-256 核对。"""
     if not re.fullmatch(r'v\d+\.\d+\.\d+', tag):
         raise ValueError(t("publish_gitlab_release.mirrorNeedsTag"))

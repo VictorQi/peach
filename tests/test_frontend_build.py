@@ -30,7 +30,6 @@ from peach.diagnostic_browser import BUNDLE_CHUNK_NAME
 from scripts import npm_backports, test_history
 from support.conditions import missing_prerequisite
 from test_frontend_preflight import frontend_npm
-from support.conditions import missing_prerequisite
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "frontend"

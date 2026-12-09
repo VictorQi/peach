@@ -1,14 +1,10 @@
-<!-- translated-from: docs/zh-CN/adr/0065-cloudflare-sources-load-in-the-local-browser.md sha256:970580d13ed6 -->
+<!-- translated-from: docs/zh-CN/adr/0065-cloudflare-sources-load-in-the-local-browser.md sha256:a5a2de147657 -->
 
-- 状态：已由 [ADR-0193](0193-consumer-control-and-privacy.md) 替代后台浏览器采集决策；下文保留历史依据
-- 日期：2026-09-25
-- 修订：ADR-0060 第五条（UA 走整站、Cookie 由用户贴）与「后果」第二条（自动过验证不做）；[开发约定](../../AGENTS.md) 「被 Cloudflare 拦的站一律放弃」那一条
-- 依据：ADR-0060 的实测（两站只认浏览器过完验证发下的 `cf_clearance`）、`peach-reuse-first`（OpenAver 的做法作参照）
-- 被修订：第二条的上屏与「不用无头模式」、「后果」第三条由 [ADR-0171](0171-scraping-browser-window-or-headless.md) 修订：窗口不再自己上屏，另有无窗口模式可选
+# ADR-0065: Sources behind Cloudflare are opened in the local browser, which passes the challenge itself
 
 **English** · [简体中文](../zh-CN/adr/0065-cloudflare-sources-load-in-the-local-browser.md)
 
-- Status: Accepted
+- Status: The background browser collection decision is superseded by [ADR-0193](0193-consumer-control-and-privacy.md). This record preserves its historical rationale.
 - Date: 2026-09-25
 - Revises: [ADR-0060](0060-fc2-archives-behind-cloudflare-take-the-browser-cookie.md) (point 5, "the UA applies to the whole site, and the user pastes the cookie", and the second point under "Consequences", "passing the challenge automatically isn't done")
 - Revised by: [ADR-0171](0171-scraping-browser-window-or-headless.md) (bringing the window on screen and "no headless mode" in point 2, and the third point under "Consequences": the window no longer comes on screen by itself, and a windowless mode is available)
