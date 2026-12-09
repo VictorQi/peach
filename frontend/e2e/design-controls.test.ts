@@ -14,7 +14,7 @@ describe('设计决定：控件、状态与首页顶部', () => {
   let browser: Browser;
   installDesignBrowser((next) => { browser = next; });
 
-  it('客户端更新横幅的刷新和稍后按钮使用常规说明字阶', async () => {
+  it('检测到服务版本变化也不在首页显示更新横幅', async () => {
     const opened = await visit(browser, '/', DESKTOP, async page => {
       await page.route('**/api/client-updates', route => route.fulfill({ json: {
         runtime: { version: '99.0.0', build_id: 'updated' },
@@ -23,13 +23,9 @@ describe('设计决定：控件、状态与首页顶部', () => {
       } }));
     });
     try {
-      const banner = opened.page.locator('[data-client-update="refresh"]');
-      await banner.waitFor();
-      const labels = await banner.getByText(/^(刷新页面|稍后)$/).evaluateAll(nodes => nodes.map(node => {
-        const { fontSize, fontWeight, lineHeight } = getComputedStyle(node);
-        return [fontSize, fontWeight, lineHeight];
-      }));
-      assert.deepEqual(labels, [['12px', '400', '16px'], ['12px', '400', '16px']]);
+      const { page } = opened;
+      await settle(page);
+      assert.equal(await page.locator('[data-client-update]').count(), 0);
     } finally {
       await opened.close();
     }

@@ -171,8 +171,20 @@ describe('馆藏卡片与列表', () => {
     try {
       const card = page.locator('#grid [data-media-grid] > [data-media-card] [data-media-pic]').first();
       await card.scrollIntoViewIfNeeded();
-      const box = (await card.boundingBox())!;
-      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const point = await card.evaluate(picture => {
+        const box = picture.getBoundingClientRect();
+        const work = picture.closest('[data-media-card]');
+        for (const fraction of [0.5, 0.25, 0.75]) {
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height * fraction;
+          const target = document.elementFromPoint(x, y);
+          const control = target?.closest('a,button,input,textarea,select,[role=button]');
+          if (target && work?.contains(target) && (!control || control.matches('[data-open]'))) return { x, y };
+        }
+        return null;
+      });
+      assert.ok(point, '封面应有可长按且未被其他控件覆盖的位置');
+      const { x, y } = point;
       const session = await page.context().newCDPSession(page);
       const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', top = y) => session.send('Input.dispatchTouchEvent', {
         type, touchPoints: type === 'touchEnd' ? [] : [{ x, y: top }],

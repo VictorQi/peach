@@ -33,6 +33,7 @@ describe('口味浏览器来源', () => {
       const sources = page.getByRole('region', { name: '数据源', exact: true });
       assert.equal(await sources.count(), 1);
       assert.equal(await sources.locator('[data-taste-source]').count(), 2);
+      const aside = sources.locator('[data-taste-source="browser"]').filter({ has: page.getByText('Aside', { exact: true }) });
       await sources.getByText('导入书签示例.html', { exact: true }).waitFor();
       await sources.getByText('25 条历史 · 7 枚书签', { exact: true }).waitFor();
       assert.equal(await sources.getByText('Default · 书签', { exact: true }).count(), 0);
@@ -48,7 +49,7 @@ describe('口味浏览器来源', () => {
       await sources.getByRole('button', { name: '添加', exact: true }).click();
       await sources.getByText('演示浏览器', { exact: true }).waitFor();
       await sources.getByRole('button', { name: '停止读取 Aside', exact: true }).click();
-      await sources.getByText('已停止读取', { exact: true }).waitFor();
+      await aside.getByText('已暂停，已有记录保留。', { exact: true }).waitFor();
       assert.equal(await page.getByRole('dialog', { name: '停止读取 Aside', exact: true }).count(), 0, '停止读取直接生效，不要求再次确认');
       assert.deepEqual(requests, ['add', 'disable']);
       assert.ok(await sources.getByText('25 条历史 · 7 枚书签', { exact: true }).isVisible(), '停止读取保留已导入记录');
