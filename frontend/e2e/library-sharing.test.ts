@@ -84,7 +84,7 @@ describe('馆藏与口味分享', () => {
         });
       const { page } = opened;
       try {
-        const region = page.getByRole('region', { name: '可选遥测', exact: true });
+        const region = page.getByRole('region', { name: 'Peach 共建计划', exact: true });
         await region.waitFor();
         assert.equal(await region.getByRole('switch').count(), 1);
         const toggle = region.getByRole('switch', { name: '发送可选遥测', exact: true });

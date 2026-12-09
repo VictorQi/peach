@@ -48,14 +48,14 @@ class ProcessingControlTests(unittest.TestCase):
                 patch('peach.web_library_processing.process_library') as process:
             process.side_effect = RuntimeError('isolated-interruption')
             with self.assertRaisesRegex(RuntimeError, 'isolated-interruption'):
-                w_library_processing(contract, {'asset_ids': [1, 2], 'automatic': True})
+                w_library_processing(contract, {'asset_ids': [1, 2]}, automatic=True)
             self.assertEqual(pending(self.db), [1, 2])
             def complete(*args, **kwargs):
                 observe(self.db, 1, 100, 2000)
                 return {'status': 'failed', **stage_fields('library.finished'), 'completed_at': 1,
                         'retryable_asset_ids': [2]}
             process.side_effect = complete
-            w_library_processing(contract, {'asset_ids': [1, 2], 'automatic': True})
+            w_library_processing(contract, {'asset_ids': [1, 2]}, automatic=True)
             self.assertEqual(pending(self.db), [1])
 
     def test_file_versions_queue_only_new_or_changed_events(self):
@@ -85,7 +85,7 @@ class ProcessingControlTests(unittest.TestCase):
                 patch('peach.job_recovery.read', return_value={}), \
                 patch('peach.web_library_processing.w_library_processing') as launch:
             dispatch_incremental(contract)
-            launch.assert_called_once_with(contract, {'asset_ids': [2], 'stage': 'collect', 'automatic': True})
+            launch.assert_called_once_with(contract, {'asset_ids': [2], 'stage': 'collect'}, automatic=True)
         with patch('peach.web_library_processing._current', return_value={'status': 'paused'}), \
                 patch('peach.web_library_processing.w_library_processing') as launch:
             dispatch_incremental(contract)

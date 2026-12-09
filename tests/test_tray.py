@@ -58,14 +58,22 @@ class Response:
 
 
 class TrayTests(unittest.TestCase):
-    def test_tray_open_uses_default_browser_after_setup(self):
+    def test_tray_open_prefers_native_window_with_browser_fallback(self):
         config = Mock(data_root=Path("sample"))
-        browser = Mock()
-        gate = SetupGate(Mock(), config, waiting=False, open_browser=browser)
-        tray = Mock(gate=gate)
-        with patch.object(tray_module, "normal_url", return_value="https://peach.invalid/"):
-            PeachTray.open(tray)
-        browser.assert_called_once_with("https://peach.invalid/")
+        url = "https://peach.invalid/"
+        for native_available in (True, False):
+            with self.subTest(native_available=native_available):
+                browser = Mock()
+                gate = SetupGate(Mock(), config, waiting=False, open_browser=browser)
+                tray = Mock(gate=gate)
+                with patch.object(tray_module, "normal_url", return_value=url), \
+                        patch.object(tray_module, "open_window", return_value=native_available) as native:
+                    PeachTray.open(tray)
+                native.assert_called_once_with(url, config.data_root)
+                if native_available:
+                    browser.assert_not_called()
+                else:
+                    browser.assert_called_once_with(url)
 
     def test_create_icon_has_expected_size_and_alpha(self):
         icon = create_icon(64)

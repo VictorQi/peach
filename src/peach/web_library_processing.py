@@ -594,7 +594,7 @@ def dispatch_incremental(contract):
         return
     selected = available_for_dispatch(contract.db_path, pending(contract.db_path), config)
     if selected:
-        w_library_processing(contract, {'asset_ids': selected, 'stage': 'collect', 'automatic': True})
+        w_library_processing(contract, {'asset_ids': selected, 'stage': 'collect'}, automatic=True)
 
 
 def _resume_request(previous, speed_mode):

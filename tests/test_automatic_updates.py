@@ -221,7 +221,8 @@ class AutomaticUpdateTests(unittest.TestCase):
         self.updates.write({'mode': 'download', 'interval_hours': 24, 'error': 'start failed', 'checked_at': 3000,
                             'listing_rule': release_updates.LISTING_RULE,
                             'result': {'current_version': release_updates.snapshot()['current_version'],
-                                       'latest_version': '9.0.0', 'state': 'available'}})
+                                       'latest_version': '9.0.0', 'state': 'available',
+                                       'publisher': release_updates.REPOSITORY}})
         ready = {'state': 'ready', 'version': '9.0.0', 'updated_at': 4000}
         with patch('peach.standalone_update.public', return_value=ready) as report:
             self.assertNotIn('error', self.updates.snapshot())

@@ -884,7 +884,7 @@ describe('设计决定：作品卡、管理页与复核', () => {
     });
   }
 
-  it('结束整套教程可从邀请直接操作，重开后仍可在教程中心结束', { timeout: 60_000 }, async () => {
+  it('用户可结束整套教程，并从设置重新打开已完成的教程', { timeout: 60_000 }, async () => {
     const opened = await visit(browser, '/', MOBILE, freshTutorial);
     try {
       const { page } = opened;
@@ -899,17 +899,18 @@ describe('设计决定：作品卡、管理页与复核', () => {
         assert.equal(progress.completed, true);
         assert.deepEqual(progress.chapters, {}, '结束教程不应把未读章节记成已读');
         await surface.waitFor({ state: 'hidden' });
-        await opener.waitFor({ state: 'hidden' });
       };
-      await endFrom(invitation);
-      await page.waitForFunction(() => document.activeElement === document.getElementById('filterBtn'));
+      assert.equal(await invitation.count(), 0, '首次浏览不自动弹出教程');
+      await opener.click();
+      await endFrom(dialog);
+      await page.waitForFunction(() => document.activeElement === document.getElementById('tutorialBtn'));
       await page.goto(new URL('/settings/maintenance', page.url()).href);
       await page.getByRole('region', { name: '新手教程', exact: true }).getByRole('button', { name: '重新打开', exact: true }).click();
-      await dialog.getByRole('button', { name: '开始快速导览', exact: true }).waitFor();
-      await endFrom(dialog);
+      await dialog.getByRole('button', { name: '再看一遍', exact: true }).first().waitFor();
+      await dialog.getByRole('button', { name: '关闭新手教程', exact: true }).click();
       await page.goto(new URL('/', page.url()).href);
       await page.locator('#grid').waitFor();
-      await opener.waitFor({ state: 'hidden' });
+      assert.equal(await dialog.isVisible(), false);
       assert.equal(await invitation.isVisible(), false);
       assert.deepEqual(opened.problems, []);
     } finally { await opened.close() }

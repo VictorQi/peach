@@ -174,7 +174,7 @@ describe('馆藏首屏独立于可选请求',()=>{
     const started=Date.now();
     await page.goto(requiredEnv('PEACH_E2E_ORIGIN')+'/',{waitUntil:'domcontentloaded'});
     const grid=page.locator('#grid');
-    const retry=grid.locator('[data-media-error] button[data-note-action]');
+    const retry=grid.locator('[data-media-error]').getByRole('button',{name:'立即重试',exact:true});
     try{
      await retry.waitFor({timeout:12000});
     }catch(cause){
