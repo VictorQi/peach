@@ -110,7 +110,7 @@ MISS_TTL_SECONDS = 7 * 24 * 3600
 #: 主机间隔。默认 2 秒；javdb 按出口 IP 计配额，这一档由用户定（2026-09-22 定为 3 秒，
 #: 每分钟 20 页）。参照面：每分钟 40～50 页实测会招来 3～7 天的封 IP，`harvest_directory_links`
 #: 那条批量线仍按 5 秒跑。撞上 403 不再是盲等 24 小时——`scraping_access.FIRST_BLOCKED_PAUSE`
-#: 先停 15 分钟，连着再撞才翻倍，所以这一档收紧的代价是有限且可观测的（docs/SOURCING.md）。
+#: 先停 15 分钟，连着再撞才翻倍，所以这一档收紧的代价是有限且可观测的（docs/zh-CN/dev/SCRAPING_INTERNALS.md「撞上 403 或验证页之后」）。
 SOURCE_INTERVALS = {'javdb.com': 3.0, 'jdbstatic.com': 3.0}
 #: 按 `SOURCE_INTERVALS` 等的那一份间隔，整个进程共用。想要作品资料采集、新作资料采集、资料处理
 #: 各起各的 provider，间隔若各算各的，几条同时跑时问同一主机的请求就叠在一起，配额照样按
@@ -453,7 +453,7 @@ class CoverKept(NotFound):
 
 
 def cover_settled(path):
-    """网络封面按 1600px 判断高清；用户提供的本地图片和 FC2 商品图保留尺寸门槛。
+    """自动采集的旧图按本地线索决定是否仍需搜站，新装首图按补查进度判断。
 
     编辑资料里换上的封面一律算定稿（ADR-0165）：后台不再为它去找更好的。
     """
@@ -463,10 +463,15 @@ def cover_settled(path):
     from .cover_artwork import is_user_cover
     if is_user_cover(Path(path)):
         return True
+    from . import cover_review, jav_poster_crop
+    if jav_poster_crop.is_manual(jav_poster_crop.read_sidecar(Path(path))):
+        return True
     try:
         evidence = json.loads(Path(path).with_suffix('.scraping.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         evidence = {}
+    if cover_review.managed(Path(path), evidence):
+        return not cover_review.stock_search_needed(Path(path), evidence, size, cover_review.review_status(Path(path)))
     from .community_catalog import origin_of
     if origin_of(str(evidence.get('source_url') or '')) in ('javdb', 'javbus'):
         return False
@@ -513,19 +518,34 @@ def _stage_problem(source, error):
                   {'source': source_name(source), 'problem': describe_failure(error)})
 
 
-def _kept_cover_suffices(kept, problems):
+def cover_verified(path, size):
+    """来源边车须记录两个不同的印证来源，且本机仍有可用尺寸的图片。"""
+    if size is None or max(size) < MIN_WIDTH:
+        return False
+    try:
+        evidence = json.loads(Path(path).with_suffix('.scraping.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    sources = evidence.get('verified_by') if isinstance(evidence, dict) else None
+    return isinstance(sources, list) and len({source for source in sources if isinstance(source, str) and source}) >= 2
+
+
+def _kept_cover_suffices(target, kept, problems):
     """本机已有能用的封面、没答上的来源又全是被拦着的：这一趟按「没换到更大的」收。
 
     本机那张宽到 `MIN_WIDTH` 时，这一趟只是在找更大的那张。没答上的来源全是被拦着的（出口被 CloudFront
     挡掉的 403、限流，来源层已经让它冷却，一时半会好不了）就一周内不为升级重问整条链，不记问题项，原因留
     一条告知项（#144）。连接抖动、超时这类说不准下一趟就好的照旧记成未取得；本机没有封面或只有小图的也照旧。
     本趟预算到顶也算「被拦着」（`source_paused`），可它下一趟就重新计数，不能因此一周不问。
-    `problems` 是 `(phrase, 是否冷却)` 列表。
+    现有封面已有图源印证时，官方目录未完成也只影响高清升级。预算耗尽与其他错误仍由原重试处理。
     """
+    from .jav_cover_fetch import CATALOG_UNFINISHED_CODE
     from .scraping_access import BUDGET_SPENT
+    if kept is None or max(kept) < MIN_WIDTH or not problems:
+        return False
     spent = set(BUDGET_SPENT.values())
-    return (kept is not None and max(kept) >= MIN_WIDTH and bool(problems)
-            and all(paused and said.get('code') not in spent for said, paused in problems))
+    retry_reasons = {said.get('code') for said, paused in problems if not paused or said.get('code') in spent}
+    return not retry_reasons or (retry_reasons == {CATALOG_UNFINISHED_CODE} and cover_verified(target, kept))
 
 
 class _BudgetedPages:
@@ -921,7 +941,31 @@ class LibraryMetadataProvider:
         GraphQL（`sources/dmm.py`，ADR-0059）。"""
         return self.site(source, code, deadline=deadline)
 
-    def cover(self, code, cover_root, *, deadline=None, evidence=(), snapshots=(), absent=()):
+    def _review_cover(self, code, cover_root, deadline, evidence, snapshots, route):
+        from .jav_cover_fetch import Unavailable
+        from . import cover_review
+        target = cover_root / (code + '.jpg')
+        kept = target.is_file()
+        if route is not None:
+            snapshots = [(site, payload) for site, payload in snapshots if site in route]
+        if not kept and snapshots:
+            cover_review.publish_first(self, code, cover_root, snapshots, deadline)
+            if target.is_file():
+                return True
+        prior = cover_review._load(target.with_suffix('.scraping.json')) if kept else {}
+        if route is not None or (kept and cover_review.managed(target, prior)) or cover_review.review_status(target):
+            changed = cover_review.sweep(self, target, snapshots=snapshots, deadline=deadline,
+                                         hints=evidence, route=route)
+            if not target.is_file():
+                if cover_review.review_result(target):
+                    raise NotFound('errors.libraryProcessing.noCover')
+                raise Unavailable('errors.javCoverFetch.catalogUnfinished')
+            return changed
+        if not kept:
+            cover_review.begin_review(target)
+        return None
+
+    def cover(self, code, cover_root, *, deadline=None, evidence=(), snapshots=(), absent=(), route=None):
         """官方大图优先；没有就用社区来源里两个图源对得上的那张；再没有就用官方小图。
 
         小图也比没有封面强（素人系官方图只有 300×300），但社区来源的大图只有被另一个
@@ -945,6 +989,9 @@ class LibraryMetadataProvider:
         if cover_settled(target):
             return False
         kept = measure_image_file(target)
+        reviewed = self._review_cover(code, cover_root, deadline, evidence, snapshots, route)
+        if reviewed is not None:
+            return reviewed
         mark = self.excused
         official, verified_by, problems, siblings = None, (), [], ()
         #: 取到封面时没答上的那几处（`(phrase, 是否冷却)`），调用方据此留一条诊断。
@@ -974,7 +1021,7 @@ class LibraryMetadataProvider:
                 pass
             except (Unavailable, SourcePaused) as error:
                 problems.append((describe_failure(error), source_paused(error)))
-        kept_usable = _kept_cover_suffices(kept, problems)
+        kept_usable = _kept_cover_suffices(target, kept, problems)
         if chosen is None:
             if kept_usable:
                 raise CoverKept('errors.libraryProcessing.coverNotImproved', {'width': kept[0], 'height': kept[1]})
@@ -1345,8 +1392,8 @@ def _read_local_posters(jobs, state, *, update, issue, generated_root=None):
     return failed
 
 
-def _fields(payload, genre_decisions=None):
-    fields = extract_peach_fields(payload, genre_decisions)
+def _fields(payload, genre_decisions=None, *, source_tags=False):
+    fields = extract_peach_fields(payload, genre_decisions, source_tags=source_tags)
     evidence = extract_catalog_evidence(payload)
     for key in ('title', 'original_title'):
         if key in evidence:
@@ -1472,6 +1519,8 @@ def _source_candidate(source, document, value, evidence_path, mode):
         candidate['requires_identity_review'] = True
     if value.get('unmapped_genres'):
         candidate['unmapped_genres'] = value['unmapped_genres']
+    if value.get('source_tags_original'):
+        candidate['source_tags_original'] = True
     # `metadata.with_codes` 给显示值与提醒配的 code 一并带上，复核页按它们取当前语言。
     candidate.update({key: value[key] for key in ('display_value_code', 'display_value_params',
                                                   'warning_codes', 'warning_params') if key in value})
@@ -1479,7 +1528,7 @@ def _source_candidate(source, document, value, evidence_path, mode):
 
 
 def _merge_candidates(groups, row, code, source, document, evidence_path, genre_decisions, local_fields=(),
-                      *, verify_existing=False, database=None):
+                      *, verify_existing=False, database=None, source_tags=False):
     """把 `document` 里认得出的字段并进 `groups`：同来源的旧候选换掉，别的来源保留。
 
     NFO 核查保留不同来源的取值；已有值的差异标记为覆盖复核。相同取值不重复生成候选。
@@ -1488,7 +1537,7 @@ def _merge_candidates(groups, row, code, source, document, evidence_path, genre_
     from .metadata_amane import date_identity_confirmed, needs_date_identity
     date_checked = needs_date_identity(source, code) and date_identity_confirmed(
         source, code, document, _dated_studio(_studio_evidence(row)))
-    for field, value in _fields(document, genre_decisions).items():
+    for field, value in _fields(document, genre_decisions, source_tags=source_tags and not local).items():
         key = f"asset:{row['id']}:{field}"
         if field == 'performers':
             value = _previous_order(groups.get(key), source, value)
@@ -1585,10 +1634,11 @@ def _lacks_performers(required, payloads):
         extract_peach_fields(payload).get('performers') for payload in payloads)
 
 
-def _given_fields(entries):
+def _given_fields(entries, *, source_tags=False, genre_decisions=None):
     """这些证据条目一共给出了哪几个非空 Peach 字段。链上何时停手按它判。"""
-    return {field for _, payload, _ in entries
-            for field, value in extract_peach_fields(payload).items() if value}
+    return {field for source, payload, _ in entries
+            for field, value in extract_peach_fields(
+                payload, genre_decisions, source_tags=source_tags and source != 'local_nfo').items() if value}
 
 
 def _confirmed_cast(database, people):
@@ -1913,6 +1963,21 @@ class _RemoteSession:
         self._task_evidence = {}
         self._task_absent = set()
         self._rejected_catalogs = set()
+        self.source_tags = False
+        self.genre_decisions = None
+
+    def configure_tags(self, database, genre_decisions):
+        with database.read_connection() as connection:
+            self.source_tags = read_settings(connection).get('sourceTagsOriginal') is True
+        self.genre_decisions = genre_decisions if self.source_tags else None
+
+    def _published_metadata(self, code):
+        from .seed_catalog import payload as seed_payload
+        published = seed_payload(code)
+        if published and self.source_tags:
+            # 公共种子的标签已归一，原文模式的标签由实际采集来源提供。
+            return {key: value for key, value in published.items() if key != 'genres'}
+        return published
 
     def provider(self):
         if self._provider is None:
@@ -2320,8 +2385,7 @@ class _RemoteSession:
         wants_cast = 'performers' in missing and any(name in metadata_routes.WIKI_STAGE for name in chain)
         results = _MetadataResults(self, code, received)
         if self._consult:
-            from .seed_catalog import payload as seed_payload
-            published = seed_payload(code)
+            published = self._published_metadata(code)
             if published:
                 results.cached([self._evidence('public-seed', code, published)])
                 provided = self._provided(code, results.entries)
@@ -2410,7 +2474,7 @@ class _RemoteSession:
 
     def _provided(self, code, entries):
         from .metadata_alias_resolve import stage_name
-        given = _given_fields(entries)
+        given = _given_fields(entries, source_tags=self.source_tags, genre_decisions=self.genre_decisions)
         if metadata_routes.classify(code) != 'fc2' or 'performers' not in given:
             return given
         for source, payload, _path in entries:
@@ -2436,7 +2500,8 @@ class _RemoteSession:
             _raise_task_failure(error)
             # 链上官方来源这一趟已经给了标签时，JavDB 只是换一批更细的类别；取不到就先用官方标签，
             # 和其他已有标签、不再问 JavDB 的作品一样，不算这部片的问题。
-            settled = 'tags' in _given_fields(entries)
+            settled = 'tags' in _given_fields(
+                entries, source_tags=self.source_tags, genre_decisions=self.genre_decisions)
             if isinstance(error, DeadlineExceeded):
                 self.reset()
                 if not settled:
@@ -2466,8 +2531,10 @@ class _RemoteSession:
                current_started_at=time.time(), current_deadline_at=time.time() + budget, current_source=None)
         try:
             provider = self.provider()
+            route_options = ({'route': lineup} if metadata_routes.classify(code, *_studio_evidence(row))
+                             in (self._routes or {}) else {})
             covers = int(provider.cover(code, cover_root, deadline=deadline_after(budget),
-                                        evidence=_studio_evidence(row), snapshots=snapshots, absent=absent))
+                                        evidence=_studio_evidence(row), snapshots=snapshots, absent=absent, **route_options))
             raw = getattr(provider, 'cover_problems', None)
             problems = [said for said, _paused in raw] if isinstance(raw, list) else []
             if problems:
@@ -2484,7 +2551,9 @@ class _RemoteSession:
                 issue(row, phrase('errors.libraryProcessing.someCoverSourcesUnfetched',
                                   {'problems': joined_phrases([said for said, _paused in raw])}), action=action)
         except NotFound:
-            self._record_miss('cover', code, lineup)
+            from .cover_review import review_result
+            if review_result(cover_root / (code + '.jpg')) is not False:
+                self._record_miss('cover', code, lineup)
             issue(row, MISS_MESSAGES[action], action=action, retryable=True)
         except Exception as error:
             _raise_task_failure(error)
@@ -3306,8 +3375,10 @@ def _generate_previews(config, rows, database, *, update, issue, guard,
         except InterruptedError:
             raise
         except (OSError, ValueError, subprocess.SubprocessError, PreviewUnavailable, OcrUnavailable) as error:
-            from .error_reporting import event
-            event('library-preview', error, asset_id=row['id'])
+            from .error_reporting import event, local_event
+            # 沿用本进程已判定的 OCR 不可用时没有启动引擎，只记本机日志，首次判定已经上报过。
+            report = local_event if getattr(error, 'repeated', False) else event
+            report('library-preview', error, asset_id=row['id'])
             message = (said_of(error) if isinstance(error, (ValueError, PreviewUnavailable, OcrUnavailable)) else
                        phrase('errors.libraryProcessing.previewTimeout') if isinstance(error, subprocess.SubprocessError)
                        else phrase('errors.libraryProcessing.previewFailed'))
@@ -4034,6 +4105,7 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
                 return state
             rows, genre_decisions = _collection_rows(
                 db_path, locations=locations, online_roots=sources.online_roots, asset_ids=scope_ids)
+            remote.configure_tags(judgement_database, genre_decisions)
             traffic.refresh_plan(rows)
             pending = _processing_workload(config, rows, stage, database, checkpoints.completed['completed_previews'],
                                            allow_metered=allow_metered)
@@ -4079,7 +4151,8 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
                 row = _candidate_baseline(database, row, code, verify_existing)
                 for source, document, evidence_path in entries:
                     _merge_candidates(groups, row, code, source, document, evidence_path, genre_decisions,
-                                      local_fields, verify_existing=verify_existing, database=judgement_database)
+                                      local_fields, verify_existing=verify_existing, database=judgement_database,
+                                      source_tags=remote.source_tags)
                 csv_dirty = True
                 selected = [groups[key] for field in LABELS
                             if (key := f"asset:{row['id']}:{field}") in groups]

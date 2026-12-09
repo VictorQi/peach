@@ -15,26 +15,27 @@
  * 判定原因落在标签行，底部一排动作键。 */
 import { useState, type CSSProperties } from 'react';
 import { hasSelectionModifier } from '../../selection';
-import { RiCheckboxLine, RiPlayLine, RiSearchLine, RiSparklingLine } from '@remixicon/react';
+import { RiSearchLine, RiSparklingLine } from '@remixicon/react';
+import { OpenDetailsIcon, SelectItemsIcon } from '../components/action-icons';
 import { useQuery } from '@tanstack/react-query';
 
 import { LOC, fmtDur, fmtSize } from '@peach/legacy/core';
 
 import { Button } from '@/components/base/buttons/button';
 
-import { errorMessage } from '../../api';
-import { queueContentSkeletonHtml } from '../../queue-skeleton';
+import { qualityGoalsSkeleton } from '../../management-skeletons';
 import { CloudDownloadDialog, type DownloadPrefill } from '../activity/cloud-download-dialog';
 import type { QualityGoalsProps } from '../bundle';
 import { CardTags, Icon } from '../components/card-meta';
 import { EmptyState } from '../components/empty-state';
+import { IndexSearch } from '../index/index-search';
 import { FilterGlassRows, FilterSearch, SelectAllButton } from '../components/filter-glass';
 import { QueueFilterChips, QueueIdentity, QueuePicture, QueueTable } from '../components/queue-table';
 import { useQueueSort } from '../components/queue-sort';
 import { useCatalogView } from '../catalog-grid/catalog-view';
 import { CatalogViewToggle } from '../catalog-grid/catalog-view-toggle';
 import { SortKeys } from '../entity-filter/entity-filter-page';
-import { Note } from '../components/note';
+import { QueryErrorNote } from '../components/query-error-note';
 import { Page } from '../components/page';
 import { enterPageSelection, exitPageSelection, usePageSelection } from '../components/page-selection';
 import { SelectionDock } from '../components/selection-dock';
@@ -42,12 +43,11 @@ import { providerIcon } from '../components/source-label';
 import { useDense } from '../components/use-dense';
 import { useLibraryTints } from '../components/library-tint';
 import { ListLibrary } from '../catalog-grid/catalog-list-page';
-import { JavBatchResources } from '../jav/jav-batch-resources';
-import type { Discovery } from '../jav/jav';
+import { JavBatchResources, type BatchResourceWork } from '../jav/jav-batch-resources';
 import {
   fetchQualityGoals, previewUrl, QUALITY_GOALS_KEY, type QualityGoal,
 } from './quality-goals';
-import { t } from '../../i18n';
+import { joinList, t } from '../../i18n';
 import { useRectangleSelection } from '../components/rectangle-selection';
 import type { TableFilters } from '../components/use-table-filters';
 import { useWorkContextMenu, type WorkContextOperation } from '../components/work-context-menu';
@@ -62,8 +62,8 @@ function goalPrefill(item: QualityGoal, title: string): DownloadPrefill {
 
 function goalOperations(item: QualityGoal, picked: boolean, open: () => void, search: () => void, pick: () => void) {
   const operations: WorkContextOperation[] = [
-    { id: 'open', label: t('manage:hdUpgrades.viewEditions'), icon: RiPlayLine, run: open },
-    { id: 'select', label: t(picked ? 'catalog:mediaActions.deselect' : 'catalog:mediaActions.select'), icon: RiCheckboxLine, run: pick },
+    { id: 'open', label: t('manage:hdUpgrades.viewEditions'), icon: OpenDetailsIcon, run: open },
+    { id: 'select', label: t(picked ? 'catalog:mediaActions.deselect' : 'catalog:mediaActions.select'), icon: SelectItemsIcon, run: pick },
   ];
   if (item.code) operations.splice(1, 0, { id: 'search', label: t('manage:resourceSearch.searchTorrents'), icon: RiSearchLine, run: search });
   return operations;
@@ -130,12 +130,13 @@ export function QualityGoalsPage({ toast, ...props }: QualityGoalsProps) {
   const [download, setDownload] = useState<DownloadPrefill | null>(null);
   const [picked, setPicked] = useState<ReadonlyMap<number, QualityGoal>>(new Map());
   const selecting = usePageSelection(() => setPicked(new Map()));
-  const [resources, setResources] = useState<Discovery[] | null>(null);
+  const [resources, setResources] = useState<BatchResourceWork[] | null>(null);
   const view = useCatalogView();
   const [filters, setFilters] = useState<TableFilters>({});
   const encoded = JSON.stringify(filters);
   const filtered = encoded !== '{}';
   const [query, setQuery] = useState('');
+  const changeSearch = (value: string) => { setQuery(value); setPicked(new Map()) };
   const goals = useQuery({ queryKey: filtered || query ? [...QUALITY_GOALS_KEY, encoded, query] : QUALITY_GOALS_KEY,
     queryFn: ({ signal }) => fetchQualityGoals(signal, filtered ? filters : undefined, query), placeholderData: previous => previous });
   const order = useQueueSort<QualityGoal>('quality-goals', {
@@ -151,13 +152,11 @@ export function QualityGoalsPage({ toast, ...props }: QualityGoalsProps) {
   };
   const rectangle = useRectangleSelection(!goals.isFetching && !goals.isError
     ? (keys, add) => selectRectangle(keys.map(Number), add) : undefined, { selecting });
-  if (goals.isPending) return <Page><div dangerouslySetInnerHTML={{
-    __html: queueContentSkeletonHtml('quality-goals', t('shell:spinner.loading'), ['w-20', 'w-24']),
-  }} /></Page>;
+  if (goals.isPending) return <Page><div inert dangerouslySetInnerHTML={{ __html: qualityGoalsSkeleton(t('shell:spinner.loading')) }} /></Page>;
   if (!data) {
     return (
       <Page>
-        <Note tone="error" title={t('manage:hdUpgrades.loadFailed')}>{goals.error ? errorMessage(goals.error) : t('manage:hdUpgrades.notFound')}</Note>
+        <QueryErrorNote titleKey="manage:hdUpgrades.loadFailed" query={goals} />
       </Page>
     );
   }
@@ -192,8 +191,7 @@ export function QualityGoalsPage({ toast, ...props }: QualityGoalsProps) {
         attrs={{ 'data-catalog-frame': '', 'data-filter-frame': '' }} bottomClassName="min-h-12" bottom={<><span data-catalog-summary="">
           <span data-catalog-readout="" role="status">
             {t('manage:hdUpgrades.summaryLabel')} · {t('manage:hdUpgrades.videoCount', { count: Number(data.total || 0) })}</span>
-          <FilterSearch label={t('manage:hdUpgrades.search')} value={query}
-            onQuery={value => { setQuery(value); setPicked(new Map()) }} />
+          {view === 'cards' && <FilterSearch label={t('manage:hdUpgrades.search')} value={query} onQuery={changeSearch} />}
           <SelectAllButton label={t('manage:hdUpgrades.selectAll')} picked={items.filter(item => picked.has(item.id)).length} total={items.length} onChange={pickAll} />
         </span>
         <span data-entity-sorts=""><CatalogViewToggle /><SortKeys sorts={order.sorts} onSort={order.onSort} /></span></>} />
@@ -202,7 +200,7 @@ export function QualityGoalsPage({ toast, ...props }: QualityGoalsProps) {
           valueLabel={(column, value) => column === 'source' ? LOC[value] ?? value : value} />
       </div> : null}
       {view === 'list'
-        ? <QueueTable table="quality-goals" label={t('manage:hdUpgrades.summaryLabel')} items={items} selected={new Set(picked.keys())} selecting={selecting}
+        ? <QueueTable table="quality-goals" search={<IndexSearch fullWidth label={t('manage:hdUpgrades.search')} value={query} onQuery={changeSearch} />} label={t('manage:hdUpgrades.summaryLabel')} items={items} selected={new Set(picked.keys())} selecting={selecting}
             contextOperations={item => goalOperations(item, picked.has(item.id), () => props.openItem(item.id),
               () => setDownload(goalPrefill(item, props.javDisplayName(item))), () => pick(item.id, !picked.has(item.id)))}
             busy={goals.isFetching}
@@ -244,12 +242,15 @@ export function QualityGoalsPage({ toast, ...props }: QualityGoalsProps) {
           </div>}
       <SelectionDock visible={chosen.length > 0} label={t('manage:hdUpgrades.dockLabel')} count={t('manage:hdUpgrades.selectedCount', { count: chosen.length })}
         actions={[]}>
-        <Button size="small" variant="secondary" disabled={!searchable.length} onClick={() => setResources(searchable.map((item) => ({ id: item.id, code: item.code!,
-          title: props.javDisplayName(item), release_date: undefined }) as unknown as Discovery))}>{t('manage:resourceSearch.searchTorrents')}</Button>
+        <Button size="small" variant="secondary" disabled={!searchable.length} onClick={() => setResources(searchable.map(item => ({
+          id: item.id, code: item.code!, title: props.javDisplayName(item), studio: item.studio, release_date: item.release_date,
+          performers: item.performers?.length ? joinList(item.performers) : undefined,
+          cover: item.has_cover || item.has_thumb ? previewUrl(item) : undefined,
+        })))}>{t('manage:resourceSearch.searchTorrents')}</Button>
         <Button size="small" variant="ghost" onClick={exitPageSelection}>{t('manage:hdUpgrades.clearSelection')}</Button>
       </SelectionDock>
       <JavBatchResources items={resources} close={() => setResources(null)} readOnly={false} receipt={toast} />
-      {goals.isError ? <Note tone="error">{errorMessage(goals.error)}</Note> : null}
+      {goals.isError ? <QueryErrorNote titleKey="manage:hdUpgrades.loadFailed" query={goals} /> : null}
       {/* 列表只取前 200 部；总数比这多时说清楚这一页不是全部。 */}
       {Number(data.total || 0) > items.length
         ? <p className="mt-6 text-center text-caption-1-regular text-text-secondary">

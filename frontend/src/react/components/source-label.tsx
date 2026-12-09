@@ -1,9 +1,13 @@
+import { LOCAL_CLIENT_MARKS } from './logos/local-client-marks';
 import { MEDIA_SOURCE_ICONS } from '@peach/legacy/ui';
 import { SourceMark } from '../settings/section';
 import { SiteMark } from './site-mark';
 
-const sourceLocation = (source: string) => source.startsWith('clouddrive:') ? source.split(':')[1]! : source;
-const sourceIcons = Object.fromEntries(Object.entries(MEDIA_SOURCE_ICONS).map(([source, mark]) => [source,
+function sourceLocation(source: string) {
+  return source.startsWith('clouddrive:') ? source.split(':')[1]! : source;
+}
+const marks: Readonly<Record<string, string>> = { ...MEDIA_SOURCE_ICONS, ...LOCAL_CLIENT_MARKS };
+const sourceIcons = Object.fromEntries(Object.entries(marks).map(([source, mark]) => [source,
   function ProviderIcon({ className }: { className?: string }) {
     return <span className={className}><SourceMark mark={mark} /></span>;
   },
@@ -23,7 +27,7 @@ export function SiteIcon({ site }: { site: string }) {
 export function SiteLabel({ site, label }: { site: string; label: string }) {
   return <span className="inline-flex min-w-0 items-center gap-1.5">
     <SiteIcon site={site} />
-    <span className="min-w-0 truncate">{label}</span>
+    <span data-external-link-label="" className="min-w-0 truncate">{label}</span>
   </span>;
 }
 
@@ -31,16 +35,15 @@ export function SiteLabel({ site, label }: { site: string; label: string }) {
 export function ScrapeSourceLabel({ source, label }: { source: string; label: string }) {
   return <span className="inline-flex min-w-0 items-center gap-1.5">
     <SiteMark source={source} />
-    <span className="min-w-0 truncate">{label}</span>
+    <span data-external-link-label="" className="min-w-0 truncate">{label}</span>
   </span>;
 }
 
 /** 网盘与本地来源共用已登记的标识。 */
 export function SourceLabel({ source, label }: { source: string; label: string }) {
   const location = sourceLocation(source);
-  const local = location === 'local' || location === 'qbittorrent';
   return <span className="inline-flex min-w-0 items-center gap-1.5">
-    <SourceMark mark={MEDIA_SOURCE_ICONS[location] || (local ? 'hard-drive' : 'database')} />
+    <SourceMark mark={marks[location] || 'database'} />
     <span className="min-w-0 truncate">{label}</span>
   </span>;
 }

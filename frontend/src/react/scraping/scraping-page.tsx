@@ -1,3 +1,5 @@
+import type { UploadReading } from '../../api';
+import { FileDropField } from '../components/file-drop-field';
 /* 来源和凭证页：每个采集来源怎么连、拿什么身份连，外加一趟按番号补高清封面。
  *
  * 这是第一个带写操作的 React 档，两件事在这里定型：
@@ -7,7 +9,7 @@
  * - **后台任务走 `useBackgroundJob`**：跑起来两秒一次，停了就不问，首屏读到的旧终态不冒充
  *   新结果。轮询跟着组件走，遗留壳换页时卸根，它自己就停了。 */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ChangeEvent, FormEvent, ReactNode } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import { RiArrowRightLine } from '@remixicon/react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Radio } from 'react-aria-components';
@@ -33,12 +35,12 @@ import { Page } from '../components/page';
 import { SiteMark } from '../components/site-mark';
 import { SectionToc } from '../components/section-toc';
 import {
-  SourceBrowserLoginButton, SourceBrowserLoginStatus, sourceBrowserLoginUrl, useSourceBrowserLogin,
+  ManualSourceLogin, SourceBrowserLoginButton, SourceBrowserLoginStatus, sourceBrowserLoginUrl, useSourceBrowserLogin,
 } from '../components/source-browser-login';
 import { SEGMENT, SEGMENTED_TRACK, SegmentedRadioGroup as RadioGroup } from '../components/segmented';
 import { queryClient } from '../query';
 import {
-  Disclosure, ErrorText, ExternalLink, Fact, FactList, FieldLabel, Footer, Help, Rows, Section, Stack,
+  Disclosure, ErrorText, ExternalLink, Fact, FactList, Footer, Help, Rows, Section, Stack,
 } from '../settings/section';
 import { busyProps } from '../settings/use-action';
 import { CustomSources } from './custom-sources';
@@ -77,19 +79,21 @@ function GitHubMark() {
 }
 
 /** 收起来源时保留表单草稿和检查结果。 */
-function SourceCard({ source, toast, open, onOpenChange }: {
-  source: Source; open: boolean; onOpenChange: (open: boolean) => void;
+function SourceCard({ source, browserAvailable, toast, open, onOpenChange }: {
+  source: Source; browserAvailable: boolean; open: boolean; onOpenChange: (open: boolean) => void;
 } & ScrapingProps) {
   const javdb = source.source === 'javdb';
-  const supportsBrowserLogin = javdb || source.browser_login === true;
+  const supportsBrowserLogin = browserAvailable && (javdb || source.browser_login === true);
   const [network, setNetwork] = useState(source.network);
   const [cookie, setCookie] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [cookieText, setCookieText] = useState('');
   const [method, setMethod] = useState<string>(COOKIE_METHODS[0][0]);
   const [fileName, setFileName] = useState('');
+  const [transfer, setTransfer] = useState<UploadReading | null>(null);
   const [fileProblem, setFileProblem] = useState('');
-  const file = useRef<HTMLInputElement>(null);
+  const readGeneration = useRef(0);
+  const [reading, setReading] = useState(false);
 
   /* 秘密只在提交那一刻存在于页面上：保存回来之后输入框清空，页面上不再留着刚交上去的
      那一份。文件选择器自己也要清，否则同名文件再选一次不会触发 change。 */
@@ -99,14 +103,16 @@ function SourceCard({ source, toast, open, onOpenChange }: {
     setCookieText('');
     setFileName('');
     setFileProblem('');
-    if (file.current) file.current.value = '';
+    ++readGeneration.current;
+    setReading(false);
   }
 
   const save = useMutation({
     mutationFn: (revoke: boolean) => apiSend<{ saved: Source }>(SCRAPING_SETTINGS_URL, {
       source: source.source, network, cookie, cookies_text: cookieText, revoke,
       ...(apiKey ? { api_key: apiKey } : {}),
-    }),
+    }, 'POST', undefined, fileName && !revoke ? setTransfer : undefined),
+    onSettled: () => setTransfer(null),
     onSuccess: (result, revoke) => {
       // 服务端回的就是这一条的新样子，换进列表即可，不为一次保存把整页重取一遍。
       queryClient.setQueryData<ScrapingData>(SCRAPING_KEY, (current) => current && {
@@ -128,7 +134,7 @@ function SourceCard({ source, toast, open, onOpenChange }: {
   const login = useSourceBrowserLogin(javdb ? JAVDB_BROWSER_LOGIN_URL : sourceBrowserLoginUrl(source.source),
     supportsBrowserLogin && open, REFRESH_SOURCES);
   // 只检查已经保存的配置，保存、撤销和检查互斥。
-  const busy = save.isPending || check.isPending || verifySession.isPending || login.busy;
+  const busy = reading || save.isPending || check.isPending || verifySession.isPending || login.busy;
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -149,31 +155,31 @@ function SourceCard({ source, toast, open, onOpenChange }: {
     check.mutate();
   };
 
-  async function pickFile(event: ChangeEvent<HTMLInputElement>) {
-    const input = event.currentTarget;
-    const selected = input.files?.[0];
+  async function pickFile(selected: File) {
+    const generation = ++readGeneration.current;
     setCookieText('');
+    setFileName('');
     setFileProblem('');
-    if (!selected) {
-      setFileName('');
+    if (!selected.name.toLowerCase().endsWith('.txt')) {
+      setFileProblem(t('shell:fileTransfer.textOnly'));
       return;
     }
     if (selected.size > COOKIE_TEXT_LIMIT) {
-      // 超限的多半根本不是 Cookie 文件。在浏览器里就拦住，不拿它去占一次请求。
-      input.value = '';
-      setFileName('');
       setFileProblem(t('manage:sourceSettings.cookieTooLarge'));
       return;
     }
+    setReading(true);
     try {
       const text = await selected.text();
+      if (generation !== readGeneration.current) return;
       setCookieText(text);
       setFileName(selected.name);
     } catch {
-      setFileProblem(t('manage:sourceSettings.cookieFileUnread'));
+      if (generation === readGeneration.current) setFileProblem(t('manage:sourceSettings.cookieFileUnread'));
+    } finally {
+      if (generation === readGeneration.current) setReading(false);
     }
   }
-
   const problem = fileProblem
     || (save.error ? errorMessage(save.error) : '')
     || (check.error ? errorMessage(check.error) : '')
@@ -226,9 +232,9 @@ function SourceCard({ source, toast, open, onOpenChange }: {
         {source.accepts_cookie ? <>
           <div className="flex flex-col gap-2"><span className="self-start"><StatusLabel tone={source.cookie_saved ? 'success' : 'neutral'}>{source.cookie_saved ? t('manage:sourceSettings.cookieSaved') : t('manage:sourceSettings.cookieNotSet')}</StatusLabel></span>
             <p className="text-body-2-regular text-text-secondary">
-              {t(javdb ? 'manage:sourceSettings.javdbSessionHint' : source.cookie_saved ? 'manage:sourceSettings.signInUnverified' : 'manage:sourceSettings.provideCookieHint')}
+              {t(javdb && login.data?.available ? 'manage:sourceSettings.javdbSessionHint' : source.cookie_saved ? 'manage:sourceSettings.signInUnverified' : 'manage:sourceSettings.provideCookieHint')}
             </p>
-            {supportsBrowserLogin ? <div className="flex flex-wrap gap-2">
+            {supportsBrowserLogin || javdb ? <div className="flex flex-wrap gap-2">
               <SourceBrowserLoginButton login={login} disabled={busy} onStart={verifySession.reset} />
               {javdb ? <Button variant="secondary" {...busyProps(busy)} onClick={() => {
                 if (busy) return;
@@ -243,6 +249,7 @@ function SourceCard({ source, toast, open, onOpenChange }: {
           </div>
           {/* 两种方式互斥，交上去的只能是其中一种：切换时把另一种的输入清掉，
               不让看不见的那一份跟着提交。 */}
+          <ManualSourceLogin available={supportsBrowserLogin && login.data?.available}>
           <RadioGroup aria-label={t('manage:sourceSettings.cookieMethod')} value={method}
             onChange={(next) => { setMethod(next); forgetSecrets() }}
             className={SEGMENTED_TRACK}>
@@ -254,18 +261,10 @@ function SourceCard({ source, toast, open, onOpenChange }: {
           </RadioGroup>
           {method === 'paste'
             ? <Input type="password" label="Cookie" autoComplete="off" value={cookie} onChange={setCookie} />
-            : <div className="flex flex-col gap-2">
-                <FieldLabel>{t('manage:sourceSettings.cookieFileLabel')}</FieldLabel>
-                <div className="flex flex-wrap items-center gap-3">
-                  <Button variant="secondary" onClick={() => file.current?.click()}>{t('manage:sourceSettings.chooseFile')}</Button>
-                  <span className="min-w-0 text-body-2-regular break-all text-text-secondary">
-                    {fileName || t('manage:sourceSettings.noFileChosen')}
-                  </span>
-                </div>
-                {/* 原生文件选择器长相不可控，按钮归 BoardUI，输入框只留着接文件。 */}
-                <input ref={file} type="file" accept=".txt" tabIndex={-1} aria-hidden
-                  className="hidden" onChange={(event) => { void pickFile(event) }} />
-              </div>}
+            : <FileDropField label={t('manage:sourceSettings.cookieFileLabel')} choose={t('manage:sourceSettings.chooseFile')}
+                accept=".txt" name={fileName} hint={t('shell:fileTransfer.dropText')} disabled={busy}
+                uploading={!!fileName && save.isPending && !save.variables} reading={transfer} onFile={pickFile} />}
+          </ManualSourceLogin>
         </> : null}
         {problem ? <ErrorText>{problem}</ErrorText> : null}
         {results.map((result) => {
@@ -324,10 +323,10 @@ function targetName(report: SourceReport, check: ReportedCheck): string {
 /** 全部来源一次检查完，与 `peach check-sources` 同一检查、同一报告口径。这一趟在后台跑，
  *  离开页面再回来，读到的是服务端留着的那一份结果。 */
 function CheckAllCard({ toast }: ScrapingProps) {
-  const { job, running, start, query: taskQuery } = useBackgroundJob<CheckAllJob>({
+  const { job, running, start, query: taskQuery } = useBackgroundJob<CheckAllJob, boolean>({
     queryKey: CHECK_ALL_KEY,
     queryFn: ({ signal }) => fetchCheckAllJob(signal),
-    start: () => apiSend<CheckAllJob>(SCRAPING_CHECK_ALL_URL, {}),
+    start: retry => apiSend<CheckAllJob>(SCRAPING_CHECK_ALL_URL, { retry_failed: retry }),
     onFinish: (state) => {
       // 限流与拒绝访问会记下冷却，各来源卡上的「冷却中」跟着重读。
       void queryClient.invalidateQueries({ queryKey: SCRAPING_KEY, exact: true });
@@ -337,7 +336,7 @@ function CheckAllCard({ toast }: ScrapingProps) {
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!taskQuery.data || running || start.isPending) return;
-    start.mutate();
+    start.mutate(false);
   };
 
   const checks = (job?.results ?? []).flatMap(
@@ -346,6 +345,8 @@ function CheckAllCard({ toast }: ScrapingProps) {
   const titled = (source: string, name: string) =>
     <span className="inline-flex min-w-0 items-center gap-1.5"><SiteMark source={source} />{name}</span>;
   const passed = checks.filter(({ check }) => check.outcome === 'ok');
+  const retryable = checks.some(({ check }) => check.outcome === 'network'
+    || check.outcome === 'http' && check.reason !== 'rate_limited');
   // 按口径成组，组内保持来源顺序：要人去登录的排前面，不在这里查的片商官网垫底。
   const problems = checks.filter(({ check }) => check.outcome !== 'ok').sort(
     (a, b) => OUTCOME_ORDER.indexOf(a.check.outcome) - OUTCOME_ORDER.indexOf(b.check.outcome));
@@ -384,6 +385,9 @@ function CheckAllCard({ toast }: ScrapingProps) {
                 <IssueRow key={name} title={titled(source, name)}>
                   <span className="flex flex-wrap items-center gap-2">
                     <StatusLabel tone={OUTCOME_TONES[check.outcome]}>{codedText(check, 'outcome_label')}</StatusLabel>
+                    {check.outcome === 'auth' ? <a href={`#source-${source}`} className="underline">
+                      {t('manage:connectionCheck.openSource')}
+                    </a> : null}
                     {check.message
                       ? <span className="text-body-2-regular text-text-secondary">{codedText(check, 'message')}</span>
                       : null}
@@ -406,6 +410,9 @@ function CheckAllCard({ toast }: ScrapingProps) {
           : null}
       </Stack>
       <Footer status={finished ? t('manage:connectionCheck.lastChecked', { time: finished }) : undefined}>
+        {retryable ? <Button variant="secondary" disabled={running || start.isPending} onClick={() => start.mutate(true)}>
+          {t('manage:connectionCheck.retryFailed')}
+        </Button> : null}
         <Button type="submit" disabled={!taskQuery.data} {...busyProps(running || start.isPending)}>{t('manage:connectionCheck.checkAll')}</Button>
       </Footer>
     </Section>
@@ -606,6 +613,7 @@ export function ScrapingPage({ toast }: ScrapingProps) {
         {groups.map(group => <SourceGroup key={group.id} id={group.id} title={group.title}>
           <div className="flex flex-col gap-2">
             {group.sources.map(source => <SourceCard key={source.source} source={source} toast={toast}
+              browserAvailable={Boolean(sources.data?.browser_available)}
               open={openSources.has(`source-${source.source}`)}
               onOpenChange={open => setSourceOpen(`source-${source.source}`, open)} />)}
           </div>

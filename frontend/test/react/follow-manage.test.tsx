@@ -84,7 +84,7 @@ const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body }
 const refuse = (error: string) => ({ ok: false, status: 400, json: async () => ({ error }) });
 
 interface Plan {
-  data?: FollowData;
+  data?: FollowData | Promise<FollowData>;
   creds?: CredentialData;
   /** 检查任务的快照：给一串就按顺序一份一份回（最后一份之后一直回它），给函数就每次现问。
    *  函数回一个还没兑现的 Promise，就是这一问还在路上。 */
@@ -143,7 +143,7 @@ function serve(plan: Plan = {}) {
       return ok(await (plan.suggest ? plan.suggest(q) : { q, groups: [] }));
     }
     if (url.startsWith('/api/tag-management')) return ok({ items: [], total:0, categories:{}, duplicate_groups: [] });
-    if (url.startsWith(FOLLOW_URL)) return ok(plan.data ?? follow());
+    if (url.startsWith(FOLLOW_URL)) return ok(await (plan.data ?? follow()));
     throw new Error(`没有安排这个端点：${url}`);
   });
   vi.stubGlobal('fetch', fetcher);
@@ -180,7 +180,7 @@ const shellProps = (over: Partial<Props> = {}): Props => ({
 async function open(plan: Plan = {}, over: Partial<Props> = {}) {
   const fetcher = serve(plan);
   const props = shellProps(over);
-  await prefetchFollowManage(new AbortController().signal).catch(() => {});
+  await prefetchFollowManage(new AbortController().signal, props.tab);
   const mounted = await mountRoot(
     <QueryClientProvider client={queryClient}>{over.tab === 'source'
       ? <Credentials data={plan.creds || credentials()} readOnly={props.readOnly} toast={props.toast} />
@@ -191,16 +191,36 @@ async function open(plan: Plan = {}, over: Partial<Props> = {}) {
 
 const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) });
 
-it('订阅响应未完成时先显示关注读数与列表，订阅读数独立等待', async () => {
-  const delayed = pending<FeedsData>();
-  const { host } = await open({ feeds: delayed.answer });
-  expect(host.querySelector('[data-measured-reading="creators"] [aria-busy="true"]')).toBeNull();
-  expect(host.querySelector('[data-measured-reading="subscriptions"] [aria-busy="true"]')).not.toBeNull();
-  expect(host.querySelector('[data-follow-toolbar-actions]')).not.toBeNull();
-  await delayed.release({ sources: [], unread: 9 });
+it('页首先等关注列表取得结果再接管', async () => {
+  const delayed = pending<FollowData>();
+  serve({ data: delayed.answer });
+  const ready = vi.fn();
+  const initial = prefetchFollowManage(new AbortController().signal).then(ready);
   await settle();
-  expect(host.querySelector('[data-measured-reading="releases"] [aria-busy="true"]')).toBeNull();
-  expect(host.querySelector('[data-measured-reading="releases"] [data-follow-reading]')?.textContent).toBe('9 条');
+  expect(ready).not.toHaveBeenCalled();
+  await delayed.release(follow());
+  await initial;
+  expect(ready).toHaveBeenCalledOnce();
+});
+
+it('订阅源未取得时保留首屏骨架，取得后按最终顺序显示两块列表', async () => {
+  const delayed = pending<FeedsData>();
+  serve({ feeds: delayed.answer });
+  const ready = vi.fn();
+  const initial = prefetchFollowManage(new AbortController().signal).then(ready);
+  await settle();
+  expect(queryClient.getQueryData(FOLLOW_MANAGE_KEY)).toBeDefined();
+  expect(ready).not.toHaveBeenCalled();
+  await delayed.release(FEEDS);
+  await initial;
+  const { host } = await mountRoot(<QueryClientProvider client={queryClient}>
+    <FollowManagePage {...shellProps()} />
+  </QueryClientProvider>);
+  await settle();
+  const panel = host.querySelector('#follow-panel-list')!;
+  expect(panel.querySelector('[data-skeleton]')).toBeNull();
+  expect(panel.querySelector('section[aria-label*="JAV"]')?.compareDocumentPosition(
+    panel.querySelector('[data-follow-toolbar-heading]')!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 });
 
 const cards = (root: ParentNode) => [...root.querySelectorAll('section[aria-label$="的关注来源"]')];
@@ -613,7 +633,7 @@ it('没有实体图时头像先用官方的，取不下来退到镜像的，再�
   const { host } = await open({ data: follow({ sources: [
     source({ ...official, ...kou }), source({ ...mirror, ...kou }),
   ] }) });
-  const avatar = () => cards(host)[0]!.querySelector('[data-follow-author-header]')!.firstElementChild!;
+  const avatar = () => cards(host)[0]!.querySelector('[data-follow-author-header] > :nth-child(2)')!;
   expect(avatar().getAttribute('src')).toBe('/official.png');
   await act(async () => { avatar().dispatchEvent(new Event('error')) });
   expect(avatar().getAttribute('src')).toBe('/mirror.png');
@@ -670,6 +690,19 @@ it('卡片标题行只摆站标，站名留给读屏', async () => {
   expect(head.querySelector('[title="Kemono、Pawchive"]')).not.toBeNull();
 });
 
+it('创作者卡上的「N 个失败」点了展开这一组，已经展开时不收起', async () => {
+  const { host } = await open();
+  await click(buttonLabelled(host, '收起 乙 的来源'));
+  const toggle = buttonLabelled(host, '展开 乙 的来源')!;
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  const failed = buttonLabelled(host, '1 个失败，展开 乙 的来源')!;
+  expect(failed.textContent).toBe('1 个失败');
+  await click(failed);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  await click(failed);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+});
+
 it('还有未看时卡底给出计数和三颗动作键，没有未看就整条不出现', async () => {
   const counts = { new: 3, seen: 1, saved: 0, ignored: 2 };
   const busy = await open({ data: follow({ counts }) });
@@ -687,14 +720,16 @@ it('还有未看时卡底给出计数和三颗动作键，没有未看就整条�
   expect(buttonNamed('全部忽略', quiet.host)).toBeNull();
 });
 
-it('读数、列表头与卡底的计数都带千分位，六位数起读数小一号字、七位数起再小一号', async () => {
+it('读数、列表头与卡底的计数都带千分位；读数卡按这串字的宽度收字号', async () => {
   const counts = { new: 1284000, seen: 22000, saved: 0, ignored: 0 };
   const { host } = await open({ data: follow({ counts }) });
-  const readings = [...host.querySelectorAll('[data-follow-reading]')];
-  const big = readings.find((node) => node.textContent === '1,284,000 条')!;
-  expect(big.className).toContain('text-headline-medium');
-  expect(big.querySelector('small')?.className).toContain('whitespace-nowrap');
-  expect(readings.find((node) => node.textContent?.startsWith('0'))?.className).toContain('text-title-1-medium');
+  const updates = host.querySelector<HTMLElement>('[data-measured-reading="updates"] [data-snapshot-stat]')!;
+  expect(updates.textContent).toContain('1,284,000 条');
+  // 七个数字、两个千分位逗号、一个空格、一个全角单位：比四位数那张宽得多，样式据此收字号。
+  const width = (node: HTMLElement) => Number(node.style.getPropertyValue('--figure-em'));
+  const creators = host.querySelector<HTMLElement>('[data-measured-reading="creators"] [data-snapshot-stat]')!;
+  expect(width(updates)).toBeCloseTo(7 * 0.66 + 2 * 0.3 + 0.3 + 1.05, 5);
+  expect(width(updates)).toBeGreaterThan(width(creators));
   expect(host.textContent).toContain('4 个来源 · 1,284,000 条未看');
   expect(host.textContent).toContain('未看 1,284,000 · 已看 22,000');
 });
@@ -726,11 +761,11 @@ it('订阅源频率：一小时以内按分钟，两天以内按小时，再长�
   expect(feedIntervalText(525600)).toBe('每 365 天');
 });
 
-it('一条来源都没有时说清这里会显示什么', async () => {
+it('没有关注来源时提示可添加的来源类型', async () => {
   const { host } = await open({ data: follow({ sources: [] }) });
   expect(host.querySelectorAll('[data-empty-state]')).toHaveLength(1);
   expect(host.textContent).toContain('还没有关注来源');
-  expect(host.textContent).toContain('添加创作者来源或 JAV 订阅，在这里管理更新。');
+  expect(host.textContent).toContain('添加创作者来源或订阅 JAV 新作。');
 });
 
 it('关注列表空状态直接切换添加页签并保留页面宿主', async () => {
@@ -940,7 +975,6 @@ it('只读订阅管理的查找、开关、移除与拉取都停用', async () =
   queryClient.clear();
   const add = await open({}, { tab: 'add', readOnly: true });
   expect(nameField(add.host).disabled).toBe(true);
-  expect(buttonNamed('查找', actorPanel(add.host))?.disabled).toBe(true);
 });
 
 /** 刚好铺满两页的订阅源：每页 20 条起，第二页只剩一条。 */
@@ -1031,7 +1065,7 @@ const LOOKUP: FeedLookup = {
   candidates: [card('Kn01', ['瀬戸環奈', '瀨戶環奈']), card('Kn02', ['瀬戸環奈'], '無碼'), card('Zz99', ['別人さん'])],
 };
 
-it('JAV 联想显示头像，按键盘提交后往返期间显示进度并随后交接给结果表', async () => {
+it('JAV 联想显示头像，按回车查找时在输入框内显示 Spinner，完成后展示结果表', async () => {
   vi.useFakeTimers();
   let finish!: (result: FeedLookup) => void;
   const lookup = vi.fn(() => new Promise<FeedLookup>(resolve => { finish = resolve }));
@@ -1048,10 +1082,13 @@ it('JAV 联想显示头像，按键盘提交后往返期间显示进度并随后
   await press(input, 'ArrowDown');
   await press(input, 'Enter');
   expect(lookup).toHaveBeenCalledWith('瀬戸環奈');
-  expect(actorPanel(host).querySelector('[role="status"]')?.textContent).toBe('正在搜索 JavDB 和 DMM');
+  expect(input.closest('form')?.getAttribute('aria-busy')).toBe('true');
+  expect(input.closest('form')?.querySelector('[data-action-spinner]')).not.toBeNull();
+  expect(actorPanel(host).textContent).toContain('正在搜索 JavDB 和 DMM');
+  expect(actorPanel(host).querySelector('[data-task-progress]')).toBeNull();
   await act(async () => { finish(LOOKUP) });
   await settle();
-  expect(actorPanel(host).querySelector('[data-task-progress]')).toBeNull();
+  expect(input.closest('form')?.hasAttribute('aria-busy')).toBe(false);
   expect(actorPanel(host).querySelector('a[href="https://javdb.com/actors/Kn01"]')).not.toBeNull();
 });
 
@@ -1113,9 +1150,9 @@ it('按名字查找列出每张演员卡，同一个人的两张先勾上；说�
   const feedWrite = vi.fn(() => ok({ ok: true, entity_id: 9, entity_name: '瀬戸環奈', created: true, sources: [7, 8] }));
   const { host, fetcher, props } = await open({ feeds: FEEDS, lookup, feedWrite }, { tab: 'add' });
   const before = feedReads(fetcher);
-  expect(buttonNamed('查找', actorPanel(host))?.disabled).toBe(true);
+  expect(buttonNamed('查找', actorPanel(host))).toBeNull();
   await type(nameField(host), ' 瀬戸環奈 ');
-  await click(buttonNamed('查找', actorPanel(host)));
+  await press(nameField(host), 'Enter');
   await settle();
   expect(lookup).toHaveBeenCalledWith('瀬戸環奈');
   expect(boxNamed(host, '瀨戶環奈')?.checked).toBe(true);
@@ -1172,7 +1209,7 @@ it('JavDB 有结果时仍列出已关联的 DMM 页，源站名和订阅状态�
   ] } });
   const { host } = await open({ feeds: FEEDS, lookup }, { tab: 'add' });
   await type(nameField(host), '瀬戸環奈');
-  await click(buttonNamed('查找', actorPanel(host)));
+  await press(nameField(host), 'Enter');
   await settle();
   const rows = (url: string) => actorPanel(host).querySelector(`a[href="${url}"]`)?.closest('[role="row"]');
   expect(rows(LOOKUP.candidates[0]!.url)?.textContent).toContain('已订阅');
@@ -1197,7 +1234,7 @@ it('JavDB 搜不成时，库里已有编号的她可以直接订，原因照样�
   const feedWrite = vi.fn(() => ok({ ok: true, entity_id: 5, entity_name: '瀬戸環奈', created: false, sources: [7] }));
   const { host, props } = await open({ feeds: FEEDS, lookup, feedWrite }, { tab: 'add' });
   await type(nameField(host), '瀬戸環奈');
-  await click(buttonNamed('查找', actorPanel(host)));
+  await press(nameField(host), 'Enter');
   await settle();
   expect(host.textContent).toContain('JavDB 没有搜成：来源正在冷却');
   expect(host.textContent).toContain('未订阅');
@@ -1219,7 +1256,7 @@ it('馆藏没有这位艺人时可勾选网上找到的 DMM 页面', async () =>
   const feedWrite = vi.fn(() => ok({ ok: true, entity_id: 9, entity_name: '瀬戸環奈', created: true, sources: [7] }));
   const { host } = await open({ feeds: FEEDS, lookup, feedWrite }, { tab: 'add' });
   await type(nameField(host), '瀬戸環奈');
-  await click(buttonNamed('查找', actorPanel(host)));
+  await press(nameField(host), 'Enter');
   await settle();
   const row = actorPanel(host).querySelector(`a[href="${url}"]`)?.closest('[role="row"]');
   expect(row?.textContent).toContain('未订阅');
@@ -1235,7 +1272,7 @@ it('馆藏没有这位艺人时可勾选网上找到的 DMM 页面', async () =>
 it('查找被服务端挡回时原因摆在卡里，没有候选时直说', async () => {
   const first = await open({ feeds: FEEDS, lookup: () => refuse('JavDB 回的是登入页') }, { tab: 'add' });
   await type(nameField(first.host), '甲');
-  await click(buttonNamed('查找', actorPanel(first.host)));
+  await press(nameField(first.host), 'Enter');
   await settle();
   expect(first.host.textContent).toContain('JavDB 回的是登入页');
   await first.unmount();
@@ -1243,7 +1280,7 @@ it('查找被服务端挡回时原因摆在卡里，没有候选时直说', asyn
 
   const none = await open({ feeds: FEEDS }, { tab: 'add' });
   await type(nameField(none.host), '乙');
-  await click(buttonNamed('查找', actorPanel(none.host)));
+  await press(nameField(none.host), 'Enter');
   await settle();
   expect(none.host.textContent).toContain('JavDB 和 DMM 均未找到匹配的艺人。');
   expect(buttonNamed('关闭', none.host)).not.toBeNull();
@@ -1396,10 +1433,10 @@ it('查完先列候选、默认勾上，已经关注的列出来但勾不动，�
   job.finish([CANDIDATES]);
   await lookUp(host, 'kou');
 
-  // 结果留在「添加关注」这一张卡里，不另起标题。
+  // 查询词作为表格标题，结果和提交入口都在同一张「添加关注」卡里。
   const panel = [...host.querySelectorAll('h3')].find((h) => h.textContent === '添加创作者关注')!.parentElement!;
   expect(panel.textContent).toContain('查找结果');
-  expect(panel.querySelectorAll('h3')).toHaveLength(1);
+  expect([...panel.querySelectorAll('h3')].map(heading => heading.textContent)).toEqual(['添加创作者关注', 'kou']);
 
   expect(candidateBox(panel, 'kou · Kemono')?.checked).toBe(true);
   expect(candidateBox(panel, 'kou · Fanbox')?.disabled).toBe(true);
@@ -1765,16 +1802,27 @@ it('缺什么、为什么要、去哪儿取都写在那一行上，非配不可�
   expect(fanbox.textContent).toContain('从浏览器开发者工具里复制。');
   expect([...fanbox.querySelectorAll('a')].find((a) => a.textContent?.includes('获取凭据'))?.getAttribute('href'))
     .toBe('https://www.fanbox.cc/');
-  expect(fanbox.querySelector('details')?.open).toBe(true);
-  expect(fanbox.querySelector('summary')?.textContent).toContain('填写凭据');
+  expect(buttonNamed('填写凭据', fanbox)?.getAttribute('aria-expanded')).toBe('true');
 
   const patreon = credentialRow(host, 'Patreon');
-  expect(patreon.querySelector('details')?.open).toBe(false);
-  expect(patreon.querySelector('summary')?.textContent).toContain('修改凭据');
+  expect(buttonNamed('修改凭据', patreon)?.getAttribute('aria-expanded')).toBe('false');
   // 接不进来的站没有表单可填，只说为什么。
   const blocked = credentialRow(host, 'OnlyFans');
-  expect(blocked.querySelector('details')).toBeNull();
+  expect(blocked.querySelector('button[aria-expanded], form, input')).toBeNull();
   expect(blocked.textContent).toContain('站点要求设备指纹，接不进来。');
+});
+
+it('点「N 个待配置」展开第一条待配置的来源，滚过去并把焦点放上去', async () => {
+  const { host } = await open({ creds: CREDENTIAL_CAST }, { tab: 'source' });
+  const fanbox = host.querySelector<HTMLElement>('[data-credential-provider="fanbox"]')!;
+  await click(buttonNamed('填写凭据', fanbox));
+  expect(buttonNamed('填写凭据', fanbox)?.getAttribute('aria-expanded')).toBe('false');
+  const scrolled = fanbox.scrollIntoView = vi.fn();
+  await click(buttonLabelled(host, '1 个待配置，前往第一个待配置的来源'));
+  await act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+  expect(buttonNamed('填写凭据', fanbox)?.getAttribute('aria-expanded')).toBe('true');
+  expect(scrolled).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(fanbox);
 });
 
 it('凭据填在页面上，保存后输入框清空，空着点保存会被拦下', async () => {
@@ -1803,16 +1851,15 @@ it('凭据填在页面上，保存后输入框清空，空着点保存会被拦�
 it('凭据文件路径可展开，权限过宽警告在凭据收起时可见', async () => {
   const { host } = await open({ creds: CREDENTIAL_CAST }, { tab: 'source' });
   const patreon = credentialRow(host, 'Patreon');
-  expect(patreon.querySelector('details')?.open).toBe(false);
+  expect(buttonNamed('修改凭据', patreon)?.getAttribute('aria-expanded')).toBe('false');
   const warning = patreon.querySelector('[role="alert"]')!;
   expect(warning.textContent).toContain('凭据文件权限过宽');
-  expect(warning.closest('details')).toBeNull();
-  const file = [...credentialRow(host, 'Fanbox').querySelectorAll('details')]
-    .find(node => node.querySelector('summary')?.textContent === '凭据文件')!;
-  expect(file.open).toBe(false);
-  await click(file.querySelector('summary'));
-  expect(file.open).toBe(true);
-  expect(file.textContent).toContain('fanbox.json');
+  expect(warning.closest('[hidden], [aria-hidden="true"]')).toBeNull();
+  const file = buttonNamed('凭据文件', credentialRow(host, 'Fanbox'))!;
+  expect(file.getAttribute('aria-expanded')).toBe('false');
+  await click(file);
+  expect(file.getAttribute('aria-expanded')).toBe('true');
+  expect(document.getElementById(file.getAttribute('aria-controls')!)?.textContent).toContain('fanbox.json');
 });
 
 it('全部标为已看：一页待处理之外的也标完，每批不超过批量接口的 1000 条', async () => {

@@ -72,6 +72,14 @@ def private_ai_client(request: Request) -> bool:
     return True
 
 
+def host_ai_client(request: Request) -> bool:
+    """Recognize the host's own browser on either loopback or its bound LAN address."""
+    if loopback_client(request):
+        return True
+    server = request.scope.get("server")
+    return bool(request.client and server and request.client.host == server[0] and local_client(request))
+
+
 def local_client(request: Request) -> bool:
     """桌面限本机，Docker 允许本机与私有网络，拒绝代理转发。"""
     if not request.client or tunnel_forwarded(request):
@@ -95,6 +103,8 @@ def local_client(request: Request) -> bool:
         )))
     if not peer.is_loopback and (peer != bound or peer.is_unspecified):
         return False
+    # Host 由客户端填写，不能证明调用方在本机：本机判定只看上面的连接地址，
+    # 这里只核对入口是托盘配置的域名或绑定地址。
     if managed_configuration():
         name = request.app.state.settings.mdns_name.lower().removesuffix(".local")
         hosts = {"127.0.0.1", "localhost", "::1", f"{name}.local"}

@@ -4,14 +4,16 @@
  * 层级取遗留壳的 `--layer-dialog`（`z-dialog`）：顶栏和侧栏各有自己的 z-index，比 Tailwind
  * 那档 `z-50` 都高，遮罩压不住它们，弹层开着时那两块还亮着。
  *
- * 宽度按用途取一档：换头像一排四张候选、裁剪封面放得下整张封套、填一份表同
- * `ui-kit/modal.css` 里 `.ui-geist-modal` 的 540px。
- *
- * 页头左边那枚 56px 图标方块也在这里（`ModalGlyph`）：它是弹层页头的一部分，不是卡。 */
-import { useCallback, useLayoutEffect, useRef, type ReactNode } from 'react';
+ * 宽度按用途取一档：换头像一排四张候选、裁剪封面放得下整张封套、填一份表与确认框 540px。 */
+import type { ComponentProps } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useFocusVisible } from 'react-aria';
-import { Dialog, Modal, ModalOverlay } from 'react-aria-components';
+import { Dialog, Heading, Modal, ModalOverlay } from 'react-aria-components';
+import { RiCloseLine } from '@remixicon/react';
+import { IconButton } from '@/components/base/buttons/icon-button';
 import { cx } from '@/utils/cx';
+import { t } from '../../i18n';
+import { spriteGlyph } from './sprite-glyph';
 
 const WIDTH = {
   'avatar-picker': 'max-w-avatar-picker',
@@ -21,8 +23,19 @@ const WIDTH = {
   tutorial: 'max-w-2xl',
 } as const;
 
+/** 调用方在退场完成后卸载正文，输入与滚动位置保留到最后一帧。 */
+export function useModalExit(onClose: () => void) {
+  const [isOpen, setOpen] = useState(true);
+  const afterExit = useRef<(() => void) | undefined>(undefined);
+  return {
+    isOpen,
+    dismiss: (after?: () => void) => { afterExit.current = after; setOpen(false) },
+    exited: () => { const after = afterExit.current; afterExit.current = undefined; onClose(); after?.() },
+  };
+}
+
 export function ModalFrame({ isOpen, onOpenChange, width, label, children, surfaceClassName = '', surfaceData, portalContainer, shouldCloseOnInteractOutside,
-  fullScreen = false, fitVisualViewport = false, onExited, side }: {
+  fullScreen = false, fitVisualViewport = false, onExited, side, role, describedBy }: {
   isOpen: boolean;
   onOpenChange(open: boolean): void;
   width: keyof typeof WIDTH;
@@ -37,6 +50,9 @@ export function ModalFrame({ isOpen, onOpenChange, width, label, children, surfa
   /** 含搜索输入的移动端目录浮层随软键盘后的可见视口定位。 */
   fitVisualViewport?: boolean;
   side?: 'right';
+  role?: 'dialog' | 'alertdialog';
+  /** 确认框的那句后果，读屏进来随标题一起念。 */
+  describedBy?: string;
   onExited?(): void;
   children: ReactNode;
 }) {
@@ -74,20 +90,52 @@ export function ModalFrame({ isOpen, onOpenChange, width, label, children, surfa
       <Modal {...surfaceData} data-modal-surface="" data-modal-width={fullScreen ? 'fullscreen' : width}
         className={cx('relative flex max-h-full w-full transform-gpu flex-col overflow-hidden bg-background-full',
           fullScreen ? 'h-dvh' : side ? 'modal-drawer-width rounded-l-3xl shadow-dropdown'
-            : ['rounded-2-5xl border border-separator-border shadow-dropdown', WIDTH[width]], surfaceClassName)}>
+            : ['rounded-(--modal-panel-radius) border border-separator-border shadow-dropdown', WIDTH[width]], surfaceClassName)}>
         {/* 调用方自己的正文滚动区收得下时这一层不滚；矮视口里连页头加按钮都放不下，就整块滚，
             关闭键总够得着。 */}
-        <Dialog aria-label={label} className={cx('flex min-h-0 flex-col overflow-y-auto overscroll-contain outline-none', (fullScreen || side) && 'flex-1')}>{children}</Dialog>
+        <Dialog role={role} aria-label={label} aria-describedby={describedBy} className={cx('flex min-h-0 flex-col overflow-y-auto overscroll-contain outline-none', (fullScreen || side) && 'flex-1')}>{children}</Dialog>
       </Modal>
     </ModalOverlay>
   );
 }
 
-/** 弹层页头左边的方图标槽，字形由调用方给（`size-6`）。 */
-export function ModalGlyph({ children }: { children: ReactNode }) {
-  return (
-    <span aria-hidden className="flex size-14 shrink-0 items-center justify-center rounded-2xl border border-separator-border bg-background-secondary-default text-foreground-icon-secondary">
-      {children}
-    </span>
-  );
+type ModalCloseProps = Omit<ComponentProps<typeof IconButton>, 'aria-label' | 'size' | 'icon'> & {
+  label?: string;
+  icon?: ComponentProps<typeof IconButton>['icon'];
+};
+
+export function ModalClose({ label = t('catalog:shared.close'), icon = RiCloseLine, ...props }: ModalCloseProps) {
+  return <IconButton {...props} data-modal-close="" size="small" icon={icon} aria-label={label} />;
+}
+
+const stageCloseGlyph = spriteGlyph('x');
+
+/** 播放舞台按 #closeStage 定位；叉号与播放器控件使用同一枚线条图标。 */
+export function StageClose({ onClose, label = t('catalog:shared.close') }: { onClose(): void; label?: string }) {
+  return <ModalClose data-stage-close="" id="closeStage" icon={stageCloseGlyph} label={label} title={label} onClick={onClose} />;
+}
+
+export function ModalHeader({ title, description, meta, leading, actions, onClose, closeLabel, closeDisabled, ...props }:
+  Omit<ComponentProps<'header'>, 'title' | 'children'> & {
+    title: ReactNode;
+    description?: ReactNode;
+    meta?: ReactNode;
+    leading?: ReactNode;
+    actions?: ReactNode;
+    onClose?: () => void;
+    closeLabel?: string;
+    closeDisabled?: boolean;
+  }) {
+  return <header {...props} data-modal-header="">
+    {leading}
+    <div data-modal-heading="">
+      <div data-modal-title-row="">
+        <Heading slot="title" data-modal-title="">{title}</Heading>
+        {meta}
+      </div>
+      {description && <div data-modal-description="">{description}</div>}
+    </div>
+    {actions}
+    {onClose && <ModalClose label={closeLabel} onClick={onClose} disabled={closeDisabled} />}
+  </header>;
 }

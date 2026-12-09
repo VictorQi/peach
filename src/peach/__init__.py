@@ -1,4 +1,4 @@
 """Peach application package."""
 
-__version__ = "0.63.0"
+__version__ = "0.65.0"
 RELEASE_REPOSITORY = "VictorQi/peach"

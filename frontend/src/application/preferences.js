@@ -2,6 +2,7 @@
 import { loadMediaSources } from './../query/media-sources';
 import { buildBars, catalogState, homePath, loadCatalog, paintCatalogFilter, repaintCatalogGrid, syncCatalogFilterScreen } from './catalog.js';
 import { appSettingsStore, wireGestureSettings } from './../appearance/settings';
+import { wireTopToolbar } from '../appearance/top-toolbar';
 import { interfaceLanguage, storedInterfaceLanguage, t } from '../i18n';
 import { entityDisplayName, setNameLanguage, setNameLocale } from '../core/entity-names';
 import { orientLabel } from '../core/stored-values';
@@ -24,7 +25,7 @@ import { DEFAULT_SFW_SHORTCUT, SFW_SHORTCUT_KEY, parseShortcut, serializeShortcu
 import { mediaState, repaintDetailPoster } from './media.js';
 import { loadingState } from './loading.js';
 import { updateManagedRoute } from './../history/managed';
-import { MEDIA_SOURCE_ICONS, emptyStateHtml, wireHorizontalScroller } from '../ui-kit';
+import { MEDIA_SOURCE_ICONS, wireHorizontalScroller } from '../ui-kit';
 import { tagLabel } from '../core/tags';
 import { codedText } from '../core/server-text';
 import { rereadPlaylists } from './playlists.js';
@@ -32,9 +33,9 @@ import { receiptsState } from './receipts.js';
 import { dropBars } from './../catalog-bars';
 import { applicationEffects } from './effects';
 import { syncPhotoWalls } from './entity.js';
-export const preferencesState = { sourceOnline: undefined, sourceProblems: undefined, sourceOffline: undefined, OFFLINE_HINT: undefined, OFFLINE_REASON: undefined, offlineReason: undefined, settingsStore: undefined, appSettings: undefined, saveSettings: undefined, catalogLoadWaiters: undefined, nextCatalogLoad: undefined, handOff: undefined, settingsEffects: undefined, syncGlassOptics: undefined, placeSidebarHead: undefined, SRCICON: undefined, srcBadge: undefined, emptyState: undefined, CENSOR_KEY: undefined };
+export const preferencesState = { sourceOnline: undefined, sourceProblems: undefined, sourceOffline: undefined, OFFLINE_HINT: undefined, OFFLINE_REASON: undefined, offlineReason: undefined, settingsStore: undefined, appSettings: undefined, saveSettings: undefined, catalogLoadWaiters: undefined, nextCatalogLoad: undefined, handOff: undefined, settingsEffects: undefined, syncGlassOptics: undefined, placeSidebarHead: undefined, sidebarChrome: null, SRCICON: undefined, srcBadge: undefined, CENSOR_KEY: undefined };
 
-export async function loadSourceStatus(){
+export async function loadSourceStatus(throwOnError=false){
   const effects=applicationEffects;
   try{
     const d=await loadMediaSources(effects.signal);
@@ -42,7 +43,10 @@ export async function loadSourceStatus(){
     const roots=(d.sources||[]).flatMap(s=>s.roots||[]).filter(r=>r.root_id);
     preferencesState.sourceOnline=Object.fromEntries([...(d.sources||[]).map(s=>[s.location,s.online]),...roots.map(r=>[r.root_id,r.online])]);
     preferencesState.sourceProblems=Object.fromEntries([...(d.sources||[]).map(s=>[s.location,s.message||'']),...roots.map(r=>[r.root_id,r.message||''])]);
-  }catch{if(!effects.isActive)return preferencesState.sourceOnline;preferencesState.sourceOnline={};preferencesState.sourceProblems={}}
+  }catch(error){
+    if(throwOnError)throw error;
+    return preferencesState.sourceOnline;
+  }
   document.body.classList.toggle('offline-source',Object.values(preferencesState.sourceOnline).includes(false));
   return preferencesState.sourceOnline;
 }
@@ -164,6 +168,7 @@ preferencesState.offlineReason = key=>preferencesState.sourceProblems[key]||pref
 preferencesState.settingsStore = appSettingsStore();
 preferencesState.appSettings = preferencesState.settingsStore.value;
 wireGestureSettings(preferencesState.settingsStore);
+applicationEffects.own(wireTopToolbar(preferencesState.settingsStore));
 setNameLocale(interfaceLanguage);
 setNameLanguage(preferencesState.appSettings.performerNameLanguage);
 preferencesState.saveSettings = ()=>preferencesState.settingsStore.save();
@@ -267,7 +272,6 @@ preferencesState.SRCICON = {
 preferencesState.srcBadge = (loc,cost,cls)=>{const label=cost==='metered'?t('shell:storageLabel.metered', { label: LOC[loc]||loc }):LOC[loc]||loc;
   return `<span class="${cls||'src'} ${cost==='metered'?'metered':'free'}" title="${esc(label)}" aria-label="${esc(label)}">`
     +(preferencesState.SRCICON[loc]||'')+'</span>'};
-preferencesState.emptyState = emptyStateHtml;
 }
 
 export function installPreferences23() {

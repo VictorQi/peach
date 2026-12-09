@@ -226,6 +226,34 @@ class AgentWorktreeTests(_WorktreeCase):
         self.assertEqual((self.repo / "worker.txt").read_text(encoding="utf-8"), "base\n")
         self.assertFalse((self.repo / "README.md").exists())
 
+    def test_code_integration_queues_for_the_full_suite_lock_without_a_limit(self):
+        """和测试入口一样按先后一直等；以前写死 1800 秒，排在一轮全量后面注定超时、票作废重排到队尾。"""
+        result = create(self.repo, "Codex", "queued", self.root / "worktrees")
+        worker = Path(result["path"])
+        (worker / "worker.txt").write_text("worker\n", encoding="utf-8")
+        commit(worker, "worker change")
+        folder = agent_worktree.test_evidence.evidence_dir(self.repo)
+        held = agent_worktree.test_evidence.held
+        waits = []
+
+        @contextmanager
+        def observed(lock, **kwargs):
+            if lock.name == "full-suite.lock":
+                waits.append(kwargs.get("wait_seconds"))
+            with held(lock, **kwargs):
+                yield
+
+        with ThreadPoolExecutor() as executor, mock.patch.object(agent_worktree.test_evidence, "held", observed):
+            with held(folder / "full-suite.lock", scope="full"):
+                future = executor.submit(integrate, self.repo, str(result["branch"]))
+                deadline = time.monotonic() + 5
+                while not waits and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                time.sleep(0.5)
+                self.assertFalse(future.done())
+            self.assertEqual(future.result(timeout=60)["files"], ["worker.txt"])
+        self.assertEqual(waits, [float("inf")])
+
     def test_create_ready_and_integrate_non_overlapping_branch(self):
         result = create(self.repo, "Claude", "metadata batch", self.root / "worktrees")
         worker = Path(result["path"])
@@ -403,6 +431,42 @@ class QueuedRebaseTests(_WorktreeCase):
         self.assertIn("- main entry\n", merged)
         self.assertNotIn("<<<<<<<", merged)
 
+    #: 定版后空着的未发布节，以及主线、分支各自往里写的分组和两边并起来该有的样子。
+    EMPTY = "## [Unreleased]\n\n## [0.1.0] - 2026-11-01\n"
+    WORKER_GROUPS = "### Added / 新增\n\n- worker added\n\n### Fixed / 修复\n\n- worker fixed\n\n## [0.1.0]"
+    MAIN_GROUPS = "### Changed / 变更\n\n- main changed\n\n### Fixed / 修复\n\n- main fixed\n\n## [0.1.0]"
+    TIDY = ("## [Unreleased]\n\n### Added / 新增\n\n- worker added\n\n### Changed / 变更\n\n- main changed\n\n"
+            "### Fixed / 修复\n\n- main fixed\n- worker fixed\n\n## [0.1.0] - 2026-11-01\n")
+
+    def changelog_on_both_sides(self, name: str, path: str) -> tuple[Path, str]:
+        self.on_main(".gitattributes", "CHANGELOG.md merge=union\n", "chore: 合并方式")
+        self.on_main("CHANGELOG.md", self.EMPTY, "docs: 变更日志")
+        worker, branch = self.worker(name, path, "worker\n")
+        (worker / "CHANGELOG.md").write_text(self.EMPTY.replace("## [0.1.0]", self.WORKER_GROUPS), encoding="utf-8")
+        _git(worker, "add", "CHANGELOG.md")
+        _git(worker, "commit", "-m", f"docs(changelog): {name}", "-m", AUTHOR)
+        _git(worker, "push", "-q", "origin", branch)
+        self.on_main("CHANGELOG.md", self.EMPTY.replace("## [0.1.0]", self.MAIN_GROUPS), "docs(changelog): 主线条目")
+        return worker, branch
+
+    def test_groups_repeated_by_the_union_are_tidied_before_reverification(self):
+        """两边各往空的未发布节写分组：rebase 后并成一组再补验，主线上不留重复标题。"""
+        worker, branch = self.changelog_on_both_sides("groups", "worker.txt")
+        self.assertIsNotNone(integrate(self.repo, branch)["refreshed"])
+        self.assertEqual((self.repo / "CHANGELOG.md").read_text(encoding="utf-8"), self.TIDY)
+        tidied = _git(worker, "log", "-1", "--format=%s%n%(trailers:key=Co-Authored-By,valueonly)").stdout
+        self.assertEqual(tidied.split(), ["docs(changelog):", "合并未发布节的重复分组", *AUTHOR.split()[1:]])
+        self.verify.assert_called_once()
+
+    def test_a_documents_branch_folds_the_tidied_changelog_into_its_merge(self):
+        """文档分支不 rebase，并集合并发生在 merge 里：整理结果进同一个合并提交。"""
+        _, branch = self.changelog_on_both_sides("doc-groups", "README.md")
+        self.assertIsNone(integrate(self.repo, branch)["refreshed"])
+        self.assertEqual((self.repo / "CHANGELOG.md").read_text(encoding="utf-8"), self.TIDY)
+        self.assertEqual(_git(self.repo, "status", "--porcelain").stdout, "")
+        self.assertEqual(len(_git(self.repo, "log", "-1", "--format=%P").stdout.split()), 2)
+        self.assertRegex(_git(self.repo, "log", "-1", "--format=%s").stdout, r"^Merge branch ")
+
     def test_reverification_follows_the_test_entry_and_keeps_the_full_lock(self):
         self.verifier.stop()
         worker = self.root / "worker"
@@ -545,11 +609,12 @@ class PullRequestIntegrationTests(_WorktreeCase):
     def test_issue_link_lines_in_the_body_follow_into_the_merge_commit(self):
         body = ("排查记录里顺带提到 #3，不算关联。\n\nRefs #45\r\n"
                 "  Refs peach-mitao/peach-roadmap#7\n"
+                "Completes #46\n"
                 "Fixes https://github.com/example/peach/issues/8\n"
                 "Refs Telegram 用户反馈（非 GitHub issue）\n")
         with self.github(json.dumps({**self.pr, "body": body})):
             result = integrate(self.repo, self.branch)
-        refs = ["Refs #45", "Refs peach-mitao/peach-roadmap#7",
+        refs = ["Refs #45", "Refs peach-mitao/peach-roadmap#7", "Completes #46",
                 "Fixes https://github.com/example/peach/issues/8"]
         self.assertEqual(result["pull_request"]["refs"], refs)
         self.assertEqual(_git(self.repo, "log", "-1", "--format=%B").stdout.strip(),
@@ -940,6 +1005,55 @@ class PruneTests(_WorktreeCase):
                          _git(self.repo, "branch", "--list", "agent/codex/reclaimable").stdout,
                          "已并入的分支也应一并删掉")
 
+    def test_branch_closeout_archives_session_files_and_leaves_other_worktrees(self):
+        worker = self._integrated("closeout")
+        other = self._integrated("another")
+        report_file = worker / "build" / "report.md"
+        report_file.parent.mkdir()
+        report_file.write_text("复盘报告\n", encoding="utf-8")
+        args = ["agent_worktree.py", "--repo", str(self.repo), "prune",
+                "--branch", "agent/codex/closeout", "--apply"]
+        output = io.StringIO()
+        with mock.patch.object(sys, "argv", args), redirect_stdout(output):
+            self.assertEqual(agent_worktree.main(), 0)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["reclaimed"], [str(worker)])
+        self.assertFalse(worker.exists())
+        self.assertTrue(other.is_dir())
+        archive = Path(report["archived"][0]["to"])
+        self.assertEqual((archive / report_file.name).read_text(encoding="utf-8"), "复盘报告\n")
+
+    def test_git_status_failure_keeps_the_worktree_and_its_session_files(self):
+        worker = self._integrated("status-failed")
+        report_file = worker / "build" / "report.md"
+        report_file.parent.mkdir()
+        report_file.touch()
+        git = agent_worktree._git
+
+        def fail_status(repo, *args, **kwargs):
+            if repo == worker and args[:1] == ("status",):
+                return_code = subprocess.CompletedProcess(args, 128, "", "index is unreadable")
+                if kwargs.get("check", True):
+                    raise WorkspaceError(return_code.stderr)
+                return return_code
+            return git(repo, *args, **kwargs)
+
+        with mock.patch.object(agent_worktree, "_git", side_effect=fail_status):
+            report = prune(self.repo, apply=True, worker_branch="agent/codex/status-failed")
+        self.assertEqual(report["reclaimed"], [])
+        self.assertEqual(report["archived"], [])
+        self.assertEqual([row["path"] for row in report["failed"]], [str(worker)])
+        self.assertIn("index is unreadable", report["failed"][0]["why"])
+        self.assertTrue(report_file.is_file())
+
+    def test_worktree_missing_its_git_pointer_is_reported_as_unverified(self):
+        worker = self._integrated("missing-git-pointer")
+        (worker / ".git").unlink()
+        report = prune(self.repo)
+        self.assertEqual(report["reclaimed"], [])
+        self.assertEqual([row["path"] for row in report["failed"]], [str(worker)])
+        self.assertTrue(worker.is_dir())
+
     def test_a_worktree_with_files_under_build_is_kept_even_when_clean_and_merged(self):
         """`build/` 被 Git 忽略，`status` 看不见它；里面却是会话的日志、报告和派单，删了没有备份。"""
         (self.repo / ".git" / "info").mkdir(exist_ok=True)
@@ -955,14 +1069,19 @@ class PruneTests(_WorktreeCase):
     def test_a_worktree_a_process_is_working_in_is_kept(self):
         """会话、终端或预览服务还开在里面的工作树不回收：分支合入了，人还在用。"""
         worker = self._integrated("in-use")
+        report_file = worker / "build" / "session.txt"
+        report_file.parent.mkdir()
+        report_file.touch()
         process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
                                    cwd=worker, stdin=subprocess.PIPE)
         try:
-            report = prune(self.repo, apply=True)
+            report = prune(self.repo, apply=True, worker_branch="agent/codex/in-use")
             pids = process_tree_ids(process)
         finally:
             process.communicate(timeout=15)
         self.assertTrue(worker.is_dir())
+        self.assertTrue(report_file.is_file())
+        self.assertEqual(report["archived"], [])
         why = next(row["why"] for row in report["kept"] if row["path"] == str(worker))
         self.assertTrue(any(f"PID {pid}" in why for pid in pids), why)
 
@@ -1172,11 +1291,41 @@ class IdleWorktreeTests(_WorktreeCase):
         modules = worker / "frontend" / "node_modules" / "left-pad"
         modules.mkdir(parents=True)
         (modules / "index.js").write_text("module.exports = 1\n", encoding="utf-8")
+        root_modules = worker / "node_modules"
+        root_modules.mkdir()
+        for manifest in (worker / "package.json", worker / "package-lock.json", root_modules / ".package-lock.json"):
+            manifest.write_text("{}", encoding="utf-8")
         self._age(worker)
         report = prune(self.repo, apply=True)
         self.assertTrue((worker / "worker.txt").is_file())
         self.assertFalse((worker / "frontend" / "node_modules").exists())
-        self.assertEqual(report["slimmed"], [str(worker / "frontend" / "node_modules")])
+        self.assertFalse(root_modules.exists())
+        self.assertEqual(report["slimmed"], [str(worker / "frontend" / "node_modules"), str(root_modules)])
+
+    def test_an_idle_worktree_keeps_root_dependencies_without_install_evidence(self):
+        worker = self._created("custom-root-deps")
+        local_modules = worker / "node_modules"
+        local_modules.mkdir()
+        (local_modules / "manual.txt").touch()
+        self._age(worker)
+        report = prune(self.repo, apply=True)
+        self.assertEqual(report["slimmed"], [])
+        self.assertTrue((local_modules / "manual.txt").is_file())
+
+    def test_an_idle_worktree_keeps_tracked_files_in_an_npm_directory(self):
+        worker = self._created("tracked-root-deps")
+        modules = worker / "node_modules"
+        modules.mkdir()
+        for manifest in (worker / "package.json", worker / "package-lock.json", modules / ".package-lock.json"):
+            manifest.write_text("{}", encoding="utf-8")
+        tracked = modules / "manual.txt"
+        tracked.touch()
+        _git(worker, "add", tracked.relative_to(worker).as_posix())
+        _git(worker, "commit", "-m", "keep local file")
+        self._age(worker)
+        report = prune(self.repo, apply=True)
+        self.assertEqual(report["slimmed"], [])
+        self.assertTrue(tracked.is_file())
 
     def test_create_prunes_at_most_once_a_day(self):
         abandoned = self._created("first")
@@ -1186,6 +1335,19 @@ class IdleWorktreeTests(_WorktreeCase):
         self.assertEqual(second["pruned"]["reclaimed"], 1)
         self.assertFalse(abandoned.exists())
         self.assertIsNone(create(self.repo, "Codex", "third", self.root / "worktrees")["pruned"])
+
+    def test_failed_daily_prune_does_not_consume_the_next_attempt(self):
+        abandoned = self._created("retry")
+        self._age(abandoned)
+        stamp = self.repo / ".git" / agent_worktree.PRUNE_STAMP
+        stamp.unlink()
+        with mock.patch.object(agent_worktree, "_prune", side_effect=RuntimeError("interrupted")):
+            second = create(self.repo, "Codex", "before-retry", self.root / "worktrees")
+        self.assertFalse(second["pruned"]["ok"])
+        self.assertFalse(stamp.exists())
+        third = create(self.repo, "Codex", "after-retry", self.root / "worktrees")
+        self.assertEqual(third["pruned"]["reclaimed"], 1)
+        self.assertTrue(stamp.is_file())
 
 
 class UnregisteredLeftoverTests(_WorktreeCase):

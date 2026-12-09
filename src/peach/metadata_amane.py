@@ -8,7 +8,7 @@
 三档，上游原样的 reason 留在 `detail` 里给冷却与快照回溯用。链上 `LibraryMetadataProvider` 拿到的
 形状因此与自写站一致。
 
-已复核 v0.29.0 的 Prestige SKU 检索与 AVSOX 身份判断，字段、失败分档与总时限契约相同。
+v0.30.0 的 Prestige 与 MGS 目录匹配仍由薄桥核对返回记录的身份、字段和失败分档。
 完整复核见 `docs/reference-snapshots/upstream-review.md`。
 
 聚合不在这里：一站一份 payload 交给 `metadata_policy` / ADR-0038 的结算，不复制 amane 的
@@ -186,7 +186,11 @@ def bridge_home(tools_root: Path) -> Path:
 
 
 def lock_fingerprint(root: Path = BRIDGE_ROOT) -> str:
-    """独立运行环境所需的完整依赖锁标识。"""
+    """独立运行环境所需的完整依赖锁标识。
+
+    安装回执除了 revision 还要比它：同一 amane revision 下只升传递依赖时 revision 不变，
+    只比 revision 的话旧环境不会重建，升级不生效。
+    """
     return hashlib.sha256((root / "uv.lock").read_bytes()).hexdigest()
 
 

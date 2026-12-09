@@ -236,7 +236,9 @@ export async function visit(browser: Browser, path: string, viewport: Viewport,
   });
   // 详情页默认自动播放；这台机器旁边有人，冒烟不出声。
   await context.addInitScript(() => {
-    localStorage.setItem('peach.settings.v1', JSON.stringify({ detailAutoplay: false }));
+    if (!localStorage.getItem('peach.settings.v1')) {
+      localStorage.setItem('peach.settings.v1', JSON.stringify({ detailAutoplay: false }));
+    }
   });
   const page = await context.newPage();
   const problems: string[] = [];
@@ -261,6 +263,8 @@ export async function visit(browser: Browser, path: string, viewport: Viewport,
   // 只打开到 load：等哪块主体、何时 settle 由用例决定，见 `settle` 的说明。
   try {
     await isolateBrowseSettings(page);
+    // 当前脚本发行信息来自外部服务；需要特定版本的浏览器用例在 prepare 中覆盖。
+    await page.route('**/api/configuration/jav-browser/release', route => route.fulfill({ json: { version: null } }));
     await prepare?.(page);
     await page.goto(origin + path, { waitUntil: 'load' });
   } catch (error) {

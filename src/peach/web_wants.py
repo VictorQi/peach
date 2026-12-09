@@ -45,7 +45,7 @@ def backlog(connection, cover_root, *, exclude=(), now: datetime | None = None,
         if int(want_id) in skip:
             continue
         needs_fields = scraped_at is None or scrape_error is not None
-        if needs_fields or not feed_followup.has_local_cover(cover_root, code):
+        if needs_fields or not feed_followup.cover_search_finished(cover_root, code):
             found.append(int(want_id))
     return found
 
@@ -59,7 +59,7 @@ def _scrape_one(contract, provider_factory, want_id: int) -> tuple[bool, bool]:
     fetched = False
     if row["scraped_at"] is None or row["scrape_error"] is not None:
         try:
-            fields, cover_url = feed_followup.collect(provider_factory(), row["code"])
+            fields, cover_url = feed_followup.collect(provider_factory(), row["code"], cover_root=contract.cover_root)
         except Exception as error:  # noqa: BLE001 - 原因写到行上给人看
             with contract.database.write_transaction() as connection:
                 connection.execute("UPDATE want_item SET scrape_error=?,scraped_at=?,updated_at=?"
@@ -384,11 +384,13 @@ def q_want_magnets(contract, args) -> dict:
         raise KeyError("want not found")
     if not row["code"] or wants.phase(row, date.today()) in {"unreleased", "acquired"}:
         return {"ok": True, "state": "unavailable", "items": [], "error": "", "checked_at": None}
+    retry_source = str(args.get("retry_source") or "")
+    options = {"retry_source": retry_source} if retry_source else {}
     # JavDB 匿名资料与详情页共用快照目录。
     with public_cache_scope(contract.cover_root.parent / 'jav-public'):
         return search_for(contract.follow_secrets_root).query(
             row["code"], refresh=str(args.get('refresh') or '') == '1', released=row['release_date'],
-            edition_preferences=_edition_preferences(contract))
+            edition_preferences=_edition_preferences(contract), **options)
 
 
 def _add(connection, body) -> dict:

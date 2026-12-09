@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { apiGet, apiSend, errorMessage } from '../../api';
+import { queryOptions, useQuery } from '@tanstack/react-query';
+import { ApiError, apiGet, apiSend, errorMessage } from '../../api';
 
 export const AI_ASSET_TASKS = ['translate', 'tags', 'vision'] as const;
 export const AI_LIBRARY_TASKS = [...AI_ASSET_TASKS, 'search'] as const;
@@ -9,17 +9,32 @@ export type AIEffort = 'default' | 'none' | 'low' | 'medium' | 'high' | 'xhigh' 
 export interface ModelChoices { efforts: AIEffort[]; default_efforts: Record<AITask, AIEffort>; effort_reported?: boolean }
 export interface AIModel extends ModelChoices { id: string; label: string; vision?: boolean }
 export interface AIModelCatalog { models: AIModel[]; loading: boolean; error: string }
-export interface AIApiTarget { base_url: string; port: string; protocol?: 'openai' | 'anthropic' }
+export interface AIApiTarget { base_url: string; protocol?: 'openai' | 'anthropic' }
+export const AI_CONNECTIONS_KEY = ['ai-library-connections'];
 export const aiSearchModelsKey = (provider: string) => ['ai-search-models', provider];
 
-export function useAIConnectionModels(provider: string, enabled = true) {
-  return useQuery({
+export function isAIConnectionUnconfigured(error: unknown): boolean {
+  return error instanceof ApiError
+    && (error.body as { message_code?: string } | null)?.message_code === 'api.aiLibrary.unconfigured';
+}
+
+export function aiConnectionModelOptions(provider: string) {
+  return queryOptions({
     queryKey: aiSearchModelsKey(provider),
-    queryFn: ({ signal }) => apiGet<{ models: AIModel[] }>(
-      '/api/ai-library/search-models?' + new URLSearchParams({ provider }), signal),
+    queryFn: async ({ client, signal }) => {
+      try {
+        return await apiGet<{ models: AIModel[] }>('/api/ai-library/search-models?' + new URLSearchParams({ provider }), signal);
+      } catch (error) {
+        if (isAIConnectionUnconfigured(error)) void client.invalidateQueries({ queryKey: AI_CONNECTIONS_KEY });
+        throw error;
+      }
+    },
     staleTime: 300_000,
-    enabled,
   });
+}
+
+export function useAIConnectionModels(provider: string, enabled = true) {
+  return useQuery({ ...aiConnectionModelOptions(provider), enabled });
 }
 
 export function matchesAIModel(model: AIModel, query: string) {

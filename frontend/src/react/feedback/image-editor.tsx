@@ -6,10 +6,12 @@ import { Radio } from 'react-aria-components';
 import { Button } from '@/components/base/buttons/button';
 import { t } from '../../i18n';
 import { SEGMENT, SEGMENTED_TRACK, SegmentedRadioGroup } from '../components/segmented';
+import { ModalHeader } from '../components/modal-frame';
 import type { CropBox } from '../../crop-geometry';
 import { CropFrame } from '../crop/crop-frame';
 import { encodeCanvas, type FeedbackImage } from './capture';
 import { editBounds, paintImage, type ImageMark, type MarkTool } from './image-edit';
+import { Note } from '../components/note';
 
 const tools = [
   ['crop', RiCropLine],
@@ -130,15 +132,12 @@ export function FeedbackImageEditor({ item, label, saving, onSavingChange, onCan
     }
   }
 
-  return <section ref={editor} className="flex flex-col gap-3 p-4 sm:gap-4 sm:p-6" data-feedback-image-editor="">
-    <header className="flex min-w-0 items-start justify-between gap-2">
-      <div className="min-w-0">
-        <h2 className="text-title-2-medium text-text-primary">{copy('title')}</h2>
-        <p className="truncate text-caption-1-regular text-text-secondary" title={label}>{label}</p>
-      </div>
-      <span className="mt-1 whitespace-nowrap text-caption-1-regular tabular-nums text-text-secondary"
-        aria-live="polite">{width} × {height}</span>
-    </header>
+  return <section ref={editor} className="flex min-h-0 flex-col" data-feedback-image-editor="">
+    <ModalHeader title={copy('title')} description={<p className="truncate" title={label}>{label}</p>}
+      actions={<span className="mt-2 whitespace-nowrap text-caption-1-regular tabular-nums text-text-secondary"
+        aria-live="polite">{width} × {height}</span>}
+      onClose={onCancel} closeLabel={t('shell:shared.close')} closeDisabled={saving} />
+    <div data-modal-body="footer" data-modal-content="" className="flex flex-col gap-3 overflow-y-auto">
     <SegmentedRadioGroup className={SEGMENTED_TRACK} orientation="horizontal" aria-label={message('tools')}
       value={tool} isDisabled={saving} onChange={value => {
         cancelStroke();
@@ -160,8 +159,9 @@ export function FeedbackImageEditor({ item, label, saving, onSavingChange, onCan
     <p className="text-caption-1-regular text-text-secondary">{copy(
       tool === 'crop' ? 'cropHelp' : tool === 'redact' ? 'redactHelp' : 'markHelp',
     )}</p>
-    {error && <p role="alert" className="text-caption-1-regular text-text-error-primary">{copy(error)}</p>}
-    <footer className="flex flex-wrap items-center justify-between gap-2">
+    {error && <Note tone="error">{copy(error)}</Note>}
+    </div>
+    <footer data-modal-footer="spread">
       <div className="flex flex-wrap items-center gap-1">
         <Button type="button" size="small" variant="secondary" data-feedback-action="" leadingIcon={RiArrowGoBackLine}
           disabled={saving || !marks.length} onClick={() => setMarks(current => current.slice(0, -1))}>{copy('undo')}</Button>

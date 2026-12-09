@@ -10,7 +10,7 @@ import { feedNewSkeletonHtml } from '../feed-new-skeleton';
 import { state } from '../shell/index';
 import { managedTaken, openManagedRoute, releaseManagedRoute, updateManagedRoute } from './../history/managed';
 import { appSettingsStore } from './../appearance/settings';
-import { noteHtml, stopAutoScroll, wireAutoScroll, wireHorizontalScroller } from '../ui-kit';
+import { stopAutoScroll, wireAutoScroll, wireHorizontalScroller } from '../ui-kit';
 import { preferencesState } from './preferences.js';
 import { pushEntityPage } from './entity.js';
 import { applicationEffects } from './effects';
@@ -28,8 +28,7 @@ export function feedNewCoverHtml(item){
 }
 
 export function feedNewCardHtml(item){
-  // 署名与日期各占一行，长出演名单可从悬停说明查看。
-  const label=[item.performers&&`<span class="feednewperformers" title="${esc(item.performers)}">${esc(item.performers)}</span>`,
+  const label=[(item.performers||item.performer_refs?.length)&&'<span class="feednewcredits peach-react" data-feed-credits></span>',
     item.release_date&&`<time class="feednewdate" datetime="${esc(item.release_date)}">${esc(item.release_date)}</time>`].filter(Boolean)
     .join('');
   const cover=feedNewCoverHtml(item);
@@ -94,19 +93,12 @@ export function prepareHomeFeed(host){
   if(!host.querySelector('.feednewskeleton'))host.innerHTML=feedState.feedNewSkeletonHtml();
 }
 
-export function feedNetworkNote(unreachable,items){
-  if(!(unreachable>0)||!items.some(item=>!item.has_cover))return '';
-  return noteHtml(t('shell:feedNew.dmmUnreachable', { count: unreachable }),
-    {variant:'warning',className:'feednetwork',actionLabel:t('shell:feedNew.configureConnection'),actionHref:'/sources'});
-}
-
 /* `allHref` 给了就在行尾多一张「查看全部新作」卡，跳到 JAV 页的新作分区；首页那一行给，资料页那一行不给。 */
 export function feedRowHtml(data,allHref=''){
   const items=data&&!data.error?(data.items||[]):[];
   const all=allHref&&items.length
     ?`<a class="feednewall" href="${esc(allHref)}" style="--card-ratio:${COVER_FRONT_RATIO}"><span>${t('shell:feedNew.viewAll')}</span>${icon('chevron-right')}</a>`:'';
-  return feedNetworkNote(data?.cover_network,items)
-    +`<div class="feednewrow srow">${items.map(feedNewCardHtml).join('')}${all}</div>`;
+  return `<div class="feednewrow srow">${items.map(feedNewCardHtml).join('')}${all}</div>`;
 }
 
 export function wireFeedNewRow(row){

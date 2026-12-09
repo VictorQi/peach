@@ -57,6 +57,7 @@ SEPARATOR = " / "
 CHINESE_SUMMARY = release_words.CHINESE_SUMMARY
 DOWNLOADS_SUMMARY = release_words.DOWNLOAD_SUMMARIES
 HIGHLIGHTS = release_words.HIGHLIGHTS
+HIGHLIGHT_MARKER = " <!-- release-highlight -->"
 
 #: Conventional Commits 的主题形状：`type(scope)!: 描述`。
 SUBJECT = re.compile(r"^(?P<type>[a-z]+)(?:\((?P<scope>[^)]*)\))?(?P<bang>!)?:\s*(?P<text>.+)$")
@@ -185,6 +186,7 @@ def _label(scope: str, text: str) -> str:
 
 def split(line: str) -> tuple[str, str]:
     """一行双语文字按第一个 ` / ` 拆成（英文，中文）；没有分隔的两边相同。"""
+    line = line.removesuffix(HIGHLIGHT_MARKER)
     english, found, chinese = line.partition(SEPARATOR)
     return (english.strip(), chinese.strip()) if found else (line.strip(), line.strip())
 
@@ -282,6 +284,17 @@ def cited(text: str) -> set[str]:
     return {found.strip(" (,（、，") for found in REFERENCE.findall(text)}
 
 
+#: 单独发版的兄弟仓库：用户从它们自己的渠道拿到更新，变化记在它们自己的更新日志里。
+#: 用户脚本的安装和更新由 Sleazy 分发。
+SEPARATE_RELEASES = ("peach-mitao/peach-userscript#", "peach-mitao/peach-site#", "peach-mitao/peach-demo#")
+
+
+def elsewhere(text: str) -> bool:
+    """条目只引用单独发版的仓库，说明这是那边的变化，不是 Peach 的。"""
+    found = cited(text)
+    return bool(found) and all(ref.startswith(SEPARATE_RELEASES) for ref in found)
+
+
 #: 一条条目：`- **英文标签**: 英文 / **中文标签**：中文`。
 ENTRY = re.compile(r"^- \*\*(?P<english_area>[^*]+)\*\*: (?P<english>.+?) / \*\*(?P<area>[^*]+)\*\*：(?P<chinese>.+)$")
 
@@ -310,7 +323,7 @@ def require_labeled_entries(document: str, version: str) -> None:
     不能把提交 scope 或 `TODO` 直接发给使用者。全部已发布版本的条目都不超过长度上限，改旧版本时也守住。"""
     lines = [line for line in section_of(document, version).splitlines() if line.strip()]
     entries = [line for line in lines if line.startswith("- ")]
-    matched = [(line, ENTRY.match(line)) for line in entries]
+    matched = [(line, ENTRY.match(line.removesuffix(HIGHLIGHT_MARKER))) for line in entries]
     _refuse("changelog.unlabeledEntries", [line for line, found in matched
                                            if found is None or found["area"] not in AREAS
                                            or AREAS[found["area"]] != found["english_area"]], version=version)
@@ -327,6 +340,8 @@ def require_labeled_entries(document: str, version: str) -> None:
             [line for line, found in matched
              if (required and not cited(found["english"])) or cited(found["english"]) != cited(found["chinese"])],
             width=40, version=version)
+    _refuse("changelog.entriesFromOtherReleases", [line for line, found in matched if elsewhere(found["english"])],
+            width=60, version=version)
     _refuse("changelog.entriesTooLong", _long_entries(document), limit=ENTRY_LIMIT, english_limit=ENGLISH_LIMIT)
 
 
@@ -453,20 +468,35 @@ def fold(summary: str, body: str) -> str:
     return f"<details>\n<summary>{summary}</summary>\n\n{body.strip()}\n\n</details>"
 
 
-def highlights(version: str) -> tuple[str, str] | None:
-    """这一版升级公告的 `features` 写成英文、中文两段重点；没有公告条目时返回 None。
+def highlights(version: str, section: str) -> tuple[str, str] | None:
+    """重点包含破坏性变化、安全条目、标记的变更和升级公告的 `features`。
 
     每条是 `- **标题**: 说明 (#1).`，带 `refs` 的在句末附编号，GitHub 会把编号显示成链接。
     """
+    urgent_headings = {f"### {group}{SEPARATOR}{GROUPS[group]}" for group in URGENT}
+    urgent, selected = [], []
+    heading = ""
+    for line in section.splitlines():
+        if line.startswith("### "):
+            heading = line
+        elif ENTRY.match(line.removesuffix(HIGHLIGHT_MARKER)):
+            if heading in urgent_headings:
+                urgent.append(line)
+            elif line.endswith(HIGHLIGHT_MARKER):
+                selected.append(line)
+    important = bilingual("\n".join(urgent + selected))
     features = release_notices.NOTICES.get(version, {}).get("features") or []
-    if not features:
+    if not (urgent or selected or features):
         return None
     base = f"server:releaseNotes.v{version.replace('.', '-')}.items"
     parts = []
-    for language, heading, colon, refs, end in (("en", HIGHLIGHTS[0], ": ", " ({})", "."),
-                                                ("zh-CN", HIGHLIGHTS[1], "：", "（{}）", "。")):
+    for (language, heading, colon, refs, end), entries in zip(
+        (("en", HIGHLIGHTS[0], ": ", " ({})", "."), ("zh-CN", HIGHLIGHTS[1], "：", "（{}）", "。")),
+        important, strict=True,
+    ):
         joiner = ", " if language == "en" else "、"
         lines = [f"### {heading}", ""]
+        lines.extend(entries.splitlines())
         for item in features:
             title = interface_text.text(f"{base}.{item['id']}.title", language=language)
             body = interface_text.text(f"{base}.{item['id']}.body", language=language)
@@ -488,7 +518,7 @@ def _before_groups(section: str, inserted: str) -> str:
 def notes(document: str, version: str, downloads: tuple[str, str] | None = None) -> str:
     """Release 页的正文，按语言分开：外面是英文更新说明与折叠的 Downloads，中文更新说明与折叠的
     「下载」一起放进折叠的「简体中文」段，末尾是到上一版的完整变更链接。更新说明在开头说明段之后
-    先列这一版公告的重点（`highlights()`），检查更新只显示这一组。
+    先列这一版的重点（`highlights()`），检查更新只显示这一组。
 
     `downloads` 是下载段的（英文，中文），由 `package_windows_release.download_sections()` 生成。
     使用者在 GitHub 上读到的就是这段，所以那一节或它的链接缺了不能静默发一段固定文案顶上，
@@ -501,7 +531,7 @@ def notes(document: str, version: str, downloads: tuple[str, str] | None = None)
     if link is None:
         raise version_bump.VersionError(t("changelog.noLinkForNotes", file=CHANGELOG, version=version))
     english, chinese = bilingual(section)
-    picked = highlights(version)
+    picked = highlights(version, section)
     if picked:
         english, chinese = _before_groups(english, picked[0]), _before_groups(chinese, picked[1])
     if downloads:
@@ -511,39 +541,67 @@ def notes(document: str, version: str, downloads: tuple[str, str] | None = None)
 
 
 def regroup(body: str) -> str:
-    """同一分组标题出现多次时并成一组，按 `GROUP_ORDER` 排；没有重复时原样返回。
+    """整理成定版的形状：分组之间空一行；同名分组出现多次时并成一组、按 `GROUP_ORDER` 排。
 
-    几个分支各自往未发布节加同一个分组，合并后标题会重复（`CHANGELOG.md` 按并集合并，
-    两边的行都留下）。条目保持出现的先后，分组外的段落留在最前面。
+    几个分支各自往未发布节加同一个分组，合并后标题会重复，接缝处还会少一行空行
+    （`CHANGELOG.md` 按并集合并，两边的行原样拼接）。两边都挪动过的条目会被拼成两份，
+    逐字相同的只留第一份。没有重复时保留作者排的分组顺序。条目保持出现的先后，分组外的
+    段落原样留在最前面。
     """
-    lines = body.splitlines()
-    headings = [line for line in lines if line.startswith("### ")]
-    if len(headings) == len(set(headings)):
-        return body
+    lines = body.strip("\n").splitlines()
     order = {f"### {name}{SEPARATOR}{chinese}": index for index, (name, chinese) in enumerate(GROUPS.items())}
     lead: list[str] = []
     groups: dict[str, list[str]] = {}
-    current = lead
+    seen: set[str] = set()
+    current = None
     for line in lines:
         if line.startswith("### "):
             current = groups.setdefault(line, [])
-        elif line.strip():
+        elif current is None:
+            lead.append(line)
+        elif line.strip() and line not in seen:
+            seen.add(line)
             current.append(line)
-    parts = list(lead) + ([""] if lead else [])
-    for heading in sorted(groups, key=lambda item: order.get(item, len(order))):
+    lead_text = "\n".join(lead).strip("\n")
+    parts = [lead_text, ""] if lead_text else []
+    repeated = sum(line.startswith("### ") for line in lines) > len(groups)
+    for heading in sorted(groups, key=lambda item: order.get(item, len(order))) if repeated else groups:
         parts.extend((heading, "", *groups[heading], ""))
     return "\n".join(parts).rstrip("\n")
 
 
+def tidy_unreleased(document: str) -> str:
+    """把未发布节整理成定版的形状；已经整齐时原样返回。"""
+    match = UNRELEASED_BLOCK.search(document)
+    if match is None:
+        return document
+    body = regroup(match["body"])
+    rest = document[match.end():]
+    block = f"## [{UNRELEASED}]\n" + (f"\n{body}\n" if body else "") + ("\n" if rest else "")
+    return document[:match.start()] + block + rest
+
+
+def tidy(root: Path) -> bool:
+    """整理 `root` 下变更日志的未发布节，返回文件是否有改动。"""
+    path = root / CHANGELOG
+    document = path.read_text(encoding="utf-8")
+    tidied = tidy_unreleased(document)
+    if tidied == document:
+        return False
+    path.write_bytes(tidied.encode("utf-8"))
+    return True
+
+
 def with_reference(line: str, number: str) -> str:
     """给一条没有来源编号的条目两半句末补上 `#编号`，放在句号之前。"""
-    found = ENTRY.match(line)
+    entry = line.removesuffix(HIGHLIGHT_MARKER)
+    found = ENTRY.match(entry)
     if found is None:
         return line
     english, chinese = found["english"].rstrip(), found["chinese"].rstrip()
     english = f"{english[:-1]} (#{number})." if english.endswith(".") else f"{english} (#{number})"
     chinese = f"{chinese[:-1]}（#{number}）。" if chinese.endswith("。") else f"{chinese}（#{number}）"
-    return f"- **{found['english_area']}**: {english}{SEPARATOR}**{found['area']}**：{chinese}"
+    return f"- **{found['english_area']}**: {english}{SEPARATOR}**{found['area']}**：{chinese}{line[len(entry):]}"
 
 
 def merged_reference(root: Path, line: str) -> str | None:
@@ -568,7 +626,7 @@ def cite_entries(body: str, reference) -> str:
         found = ENTRY.match(line)
         if found is None or cited(found["english"]) or cited(found["chinese"]):
             continue
-        number = reference(line) if reference else None
+        number = reference(line.removesuffix(HIGHLIGHT_MARKER)) if reference else None
         if number is None:
             missing.append(line)
         else:
@@ -634,8 +692,13 @@ def main(argv=None) -> int:
     parser.add_argument("--review", metavar="VERSION", help=t("changelog.helpReview"))
     parser.add_argument("--review-ref", metavar="SHA", help=t("changelog.helpReviewRef"))
     parser.add_argument("--to", metavar="PATH", help=t("changelog.helpTo"))
+    parser.add_argument("--tidy", action="store_true", help=t("changelog.helpTidy", unreleased=UNRELEASED))
     args = parser.parse_args(argv)
     try:
+        if args.tidy:
+            changed = tidy(ROOT)
+            print(t("changelog.tidied" if changed else "changelog.alreadyTidy", file=CHANGELOG, unreleased=UNRELEASED))
+            return 0
         if args.review:
             document = (version_bump.git(ROOT, "show", f"{args.review_ref}:{CHANGELOG}") if args.review_ref
                         else (ROOT / CHANGELOG).read_text(encoding="utf-8"))

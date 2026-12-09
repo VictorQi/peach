@@ -9,14 +9,14 @@ Peach 与 qBittorrent 可以在不同机器。这里只负责提交与查询，�
 """
 from __future__ import annotations
 
-from pathlib import PurePosixPath
+import re
 
 import httpx
 
 from . import interface_text
 from .downloads import (
     DONE, ERROR, MISSING, RUNNING, DownloadError, DownloadTask, Magnet, Problem, RemoteStatus,
-    clean_address, normalise_local_target, problem_codes,
+    clean_address, local_target_relative, normalise_local_target, problem_codes,
 )
 from .user_messages import UserFacingError
 
@@ -51,15 +51,13 @@ def _content_name(item: dict) -> str:
     if not content:
         return str(item.get("name") or "")
     try:
-        root = PurePosixPath(normalise_local_target(target))
-        path = PurePosixPath(normalise_local_target(content))
-        relative = path.relative_to(root)
+        relative = local_target_relative(content, target)
         if not relative.parts:
             raise ValueError("content is the download root")
     except ValueError:
         raise DownloadError("mismatch", "errors.downloads.localTargetMismatch",
                             {"target": content, "root": target}) from None
-    return str(relative)
+    return relative.as_posix()
 
 
 def _status(item: dict | None) -> RemoteStatus:
@@ -96,8 +94,6 @@ class QbittorrentClient:
             raise DownloadError("config", error.code, error.params) from None
         if not self.address:
             raise DownloadError("config", "errors.downloadsQbittorrent.addressMissing")
-        if not username or not password:
-            raise DownloadError("config", "errors.downloadsQbittorrent.credentialsMissing")
         self.username, self.password = username, password
         self.transport, self.timeout = transport, timeout
         self._http: httpx.Client | None = None
@@ -109,7 +105,8 @@ class QbittorrentClient:
             follow_redirects=False, trust_env=False,
             headers={"Referer": self.address, "Origin": self.address})
         try:
-            self._login()
+            if self.password:
+                self._login()
         except BaseException:
             self._http.close()
             self._http = None
@@ -133,6 +130,8 @@ class QbittorrentClient:
         except httpx.HTTPError as error:
             raise DownloadError("network", "errors.downloadsQbittorrent.unreachable",
                                 {"action": _action_label(action), "details": str(error)}) from None
+        if response.status_code in (401, 403) and not self.password:
+            raise DownloadError("config", "errors.downloadsQbittorrent.credentialsMissing")
         if response.status_code == 403:
             raise DownloadError("config", "errors.downloadsQbittorrent.forbidden",
                                 {"action": _action_label(action)})
@@ -160,6 +159,8 @@ class QbittorrentClient:
         response = self._request(
             "POST", "/api/v2/auth/login", action="login",
             data={"username": self.username, "password": self.password})
+        if response.status_code == 204 and any(cookie.value for cookie in response.cookies.jar):
+            return
         if response.text.strip().casefold().rstrip(".") != "ok":
             raise DownloadError("config", "errors.downloadsQbittorrent.loginFailed")
 
@@ -260,14 +261,14 @@ def check(address: str, username: str, password: str, *,
     if not report["address"]:
         _add_problem(report, Problem("labels.downloadsQbittorrent.addressMissing"))
         return report
-    if not username or not password:
-        _add_problem(report, Problem("labels.downloadsQbittorrent.credentialsMissing"))
-        return report
     try:
         with QbittorrentClient(address, username, password, transport=transport) as client:
             report["address"] = client.address
             report["version"] = client.version()
             report["webapi_version"] = client.webapi_version()
+            if not password and not re.fullmatch(r"\d+(?:\.\d+)+", report["webapi_version"]):
+                raise DownloadError("config", "errors.downloadsQbittorrent.apiNotFound",
+                                    {"action": _action_label("readWebapiVersion")})
             try:
                 report["save_path"] = str(client.preferences().get("save_path") or "")
             except DownloadError as error:

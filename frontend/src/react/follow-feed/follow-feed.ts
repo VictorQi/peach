@@ -21,6 +21,18 @@ import { queryClient } from '../query';
 import type { FollowJobView } from '../../jobs';
 import { t } from '../../i18n';
 
+const pendingItemWrites = new Set<number>();
+
+export function beginFollowItemWrite(id: number): boolean {
+  if (pendingItemWrites.has(id)) return false;
+  pendingItemWrites.add(id);
+  return true;
+}
+
+export function finishFollowItemWrite(id: number): void {
+  pendingItemWrites.delete(id);
+}
+
 /* ── 地址栏那一组 ── */
 
 /** 状态那一排。已看那一档不摆：看过就归档，要再翻出来是「全部」的事。 */
@@ -432,7 +444,7 @@ export function sortAriaLabel(key: string, label: string, current: string, dir: 
 /* ── 壳递进来的那几样 ── */
 
 /** 署名：名字、圆框里那段头像 HTML、「署名含」那一行。 */
-export interface FollowIdentity { author: string; avatar: string; credited: string; entityName: string }
+export interface FollowIdentity { author: string; avatar: string; credited: string; entityName: string; authorKey?: string }
 
 /** 这一页上下文：卡片与两排的身份、头像读的都是这一版的来源、别名与凭据，不读壳的全局。 */
 export interface FollowContext {

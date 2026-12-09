@@ -194,7 +194,7 @@ class FeedbackTests(unittest.TestCase):
         issue = requests["POST", f"{repo}/issues"]
         self.assertEqual((issue["title"], issue["type"]), ("Example", "Bug"))
         self.assertIn("1. Open a work.\n2. Select Preview.", issue["body"])
-        self.assertIn("- 安装方式 / Installation: Standalone", issue["body"])
+        self.assertIn("- Installation / 安装方式: Standalone", issue["body"])
         self.assertEqual(private.call_args.args[1], "Example\n\n" + issue["body"])
         self.assertEqual(requests["POST", f"{repo}/git/commits"]["parents"], [])
         self.assertEqual(requests["POST", f"{repo}/git/refs"]["ref"], f"refs/heads/{branch}")
@@ -242,7 +242,7 @@ class FeedbackTests(unittest.TestCase):
                     self.assertEqual(kind, expected_kind)
                     self.assertEqual(images, [])
                     if category == "bug":
-                        self.assertIn("Python version (source installs, optional): 3.14.8", body)
+                        self.assertIn("- Python version (source installs, optional) / Python 版本（源码部署，可选）: 3.14.8", body)
                         self.assertIn('  "ok": true', body)
                         self.assertTrue(body.endswith("Preview error"))
                     else:
@@ -290,13 +290,16 @@ class FeedbackTests(unittest.TestCase):
                 entry,
                 {**entry, "at": (now - timedelta(hours=1)).isoformat(), "stage": "too-old"},
                 {**entry, "stage": "failed-playback", "frames": [{"file": "/synthetic-root/hidden/file.py", "line": 8}]},
+                {"at": now.isoformat(), "stage": "browser-performance", "phase": "playback-buffer",
+                 "elapsed_ms": 5200, "pending": True, "asset_id": 754, "url": "private-path"},
             ]), encoding="utf-8")
             summary = support_bundle.feedback_error_summary(root)
         expected = f"{now:%H:%M:%S} UTC"
         self.assertEqual(
             set(summary.splitlines()),
             {f"{expected} · serve · PermissionError · routes_api.py:51",
-             f"{expected} · failed-playback · PermissionError"},
+             f"{expected} · failed-playback · PermissionError",
+             f"{expected} · playback-buffer · 5200+ ms"},
         )
 
     def test_github_retains_issue_when_repository_rejects_attachments(self):

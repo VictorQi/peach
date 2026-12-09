@@ -13,6 +13,7 @@ import httpx
 
 from . import ai_credentials
 from .follow_secrets import CredentialError
+from .migrations import readonly_uri
 
 _DAYS = 30
 _REPORTS = {
@@ -44,7 +45,7 @@ def response_usage(provider: str, response: dict) -> TokenUsage | None:
     raw = response.get("usage")
     if not isinstance(raw, dict):
         return None
-    if provider in ("openai", "deepseek"):
+    if provider in ("openai", "deepseek", "opencode"):
         inputs = [raw.get("prompt_tokens")]
         output = raw.get("completion_tokens")
     else:
@@ -74,7 +75,7 @@ def record(state_root: Path, provider: str, model: str, task: str, usage: TokenU
               usage.input_tokens if usage else 0, usage.output_tokens if usage else 0))
 
 
-def summary(state_root: Path, *, include_oauth: bool, days: int = _DAYS) -> dict:
+def summary(state_root: Path, *, include_oauth: bool, days: int = _DAYS, oauth_only=False) -> dict:
     path = state_root / "ai-usage.db"
     rows = []
     daily = []
@@ -82,14 +83,15 @@ def summary(state_root: Path, *, include_oauth: bool, days: int = _DAYS) -> dict
     end = today.isoformat()
     start = (today - timedelta(days=days - 1)).isoformat()
     if path.exists():
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        with closing(sqlite3.connect(readonly_uri(path.resolve()), uri=True)) as conn:
             conn.row_factory = sqlite3.Row
-            params = (start, end, include_oauth)
+            params = (start, end, include_oauth, oauth_only)
             rows = [dict(row) for row in conn.execute("""
                 SELECT provider, model, task, SUM(requests) AS requests, SUM(measured) AS measured,
                        CASE WHEN SUM(measured)>0 THEN SUM(input_tokens) END AS input_tokens,
                        CASE WHEN SUM(measured)>0 THEN SUM(output_tokens) END AS output_tokens
                 FROM ai_usage WHERE day BETWEEN ? AND ? AND (? OR provider <> 'openai-oauth')
+                    AND (NOT ? OR provider = 'openai-oauth')
                 GROUP BY provider, model, task ORDER BY provider, SUM(requests) DESC, model, task
             """, params)]
             daily = [dict(row) for row in conn.execute("""
@@ -97,6 +99,7 @@ def summary(state_root: Path, *, include_oauth: bool, days: int = _DAYS) -> dict
                        CASE WHEN SUM(measured)>0 THEN SUM(input_tokens) END AS input_tokens,
                        CASE WHEN SUM(measured)>0 THEN SUM(output_tokens) END AS output_tokens
                 FROM ai_usage WHERE day BETWEEN ? AND ? AND (? OR provider <> 'openai-oauth')
+                    AND (NOT ? OR provider = 'openai-oauth')
                 GROUP BY day, provider ORDER BY day, provider
             """, params)]
     return {"days": days, "start": start, "end": end, "rows": rows, "daily": daily}
@@ -141,7 +144,7 @@ def _organization_usage(client, provider, url, key, days):
         if not isinstance(cursor, str) or not cursor or params.get("page") == cursor:
             break
         params["page"] = cursor
-    return {"kind": "unavailable"}
+    return {"kind": "unavailable", "reason": "incomplete"}
 
 
 def _deepseek_balance(state, record):
@@ -158,7 +161,7 @@ def _deepseek_balance(state, record):
     balances = [{"currency": row["currency"], "amount": row["total_balance"]} for row in rows
                 if row["currency"] in ("CNY", "USD") and isinstance(row["total_balance"], str)
                 and re.fullmatch(r"-?\d{1,16}(?:\.\d{1,8})?", row["total_balance"])]
-    return {"kind": "balance", "balances": balances} if balances else {"kind": "unavailable"}
+    return {"kind": "balance", "balances": balances} if balances else {"kind": "unavailable", "reason": "incomplete"}
 
 
 def account_usage(state, provider, days):
@@ -169,10 +172,10 @@ def account_usage(state, provider, days):
             record = ai_credentials.store_for(state).load(provider)
             return {"kind": "custom" if record else "unconfigured"}
         if provider != "deepseek" and provider not in _REPORTS:
-            return {"kind": "unavailable"}
+            return {"kind": "unavailable", "reason": "unsupported"}
         record = ai_credentials.store_for(state).load(provider)
         if record and record.values.get("base_url"):
-            return {"kind": "unavailable"}
+            return {"kind": "unavailable", "reason": "custom_endpoint"}
         if provider == "deepseek":
             return _deepseek_balance(state, record)
         variable, url = _REPORTS[provider]
@@ -180,5 +183,13 @@ def account_usage(state, provider, days):
         if not key:
             return {"kind": "admin_required"}
         return _organization_usage(state.http_transport.client, provider, url, key, days)
-    except (httpx.HTTPError, CredentialError, OSError, KeyError, TypeError, ValueError):
-        return {"kind": "unavailable"}
+    except httpx.TimeoutException:
+        return {"kind": "unavailable", "reason": "timeout"}
+    except httpx.HTTPStatusError as exc:
+        return {"kind": "unavailable", "reason": "status", "status": exc.response.status_code}
+    except httpx.RequestError:
+        return {"kind": "unavailable", "reason": "connection"}
+    except (CredentialError, OSError):
+        return {"kind": "unavailable", "reason": "credentials"}
+    except (KeyError, TypeError, ValueError):
+        return {"kind": "unavailable", "reason": "incomplete"}

@@ -13,9 +13,9 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from . import distribution, interface_text, release_updates, standalone_update
+from . import distribution, interface_text, release_updates, sparkle_update, standalone_update
 from .fsutil import atomic_write_text
-from .user_messages import UserValueError
+from .user_messages import UserFacingError, UserValueError
 
 LOGGER = logging.getLogger(__name__)
 #: 另一个服务正持锁检查时，隔这么久再看它写下的检查时间。
@@ -26,6 +26,8 @@ WALL_CLOCK_RECHECK = 3600.0
 STARTUP_DELAY_SECONDS = 60.0
 #: 关停时最多等在途的一轮检查这么久，让它放下文件锁；网络卡住时不再等。
 STOP_JOIN_SECONDS = 5.0
+#: 数据目录所在盘写满、连检查记录都存不下时，隔这么久再试。
+DISK_FULL_RETRY_SECONDS = 3600.0
 
 
 class AutomaticUpdates:
@@ -57,10 +59,16 @@ class AutomaticUpdates:
                     and result.get("current_version") == release_updates.snapshot()["current_version"]
                     and result.get("publisher") == release_updates.REPOSITORY):
                 data["result"] = dict(result, checked_at=data.get("checked_at"))
+                if data.get('error') and data['mode'] == 'download':
+                    job = standalone_update.public()
+                    if (job.get('state') == 'ready' and job.get('version') == result.get('latest_version')
+                            and job.get('updated_at', 0) > data.get('checked_at', 0)):
+                        data.pop('error', None)
+                        data.pop('error_code', None)
             else:
                 data.pop("result")
         data.pop('listing_rule', None)
-        return dict(data, available=self.available, download_available=distribution.in_app_update())
+        return dict(data, available=self.available, download_available=distribution.in_app_update() or sparkle_update.available())
 
     def remember(self, result: dict) -> None:
         """手动检查与后台检查共享最近一次结果。"""
@@ -87,7 +95,7 @@ class AutomaticUpdates:
             raise UserValueError("errors.automaticUpdates.chooseMode")
         if type(hours) is not int or hours not in (6, 24, 168):
             raise UserValueError("errors.automaticUpdates.chooseInterval")
-        if mode == "download" and not distribution.in_app_update():
+        if mode == "download" and not (distribution.in_app_update() or sparkle_update.available()):
             raise UserValueError("errors.automaticUpdates.downloadUnsupported")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(str(self.path) + ".lock", timeout=0):
@@ -141,9 +149,13 @@ class AutomaticUpdates:
                     job = standalone_update.public()
                     if job["state"] not in standalone_update.ACTIVE | {"ready"}:
                         try:
+                            # 空间不够就不开始下载；提示留在记录里，下一次到期检查时再算。
+                            standalone_update.ensure_space(result)
                             standalone_update.start()
                         except (ValueError, Timeout) as exc:
-                            self.write(dict(data, error=str(exc)))
+                            coded = ({"error_code": exc.code, "error_params": exc.params}
+                                     if isinstance(exc, UserFacingError) else {})
+                            self.write(dict(data, error=str(exc), **coded))
                 return data["interval_hours"] * 3600.0
         except Timeout:
             return LOCK_RETRY_SECONDS
@@ -155,6 +167,14 @@ class AutomaticUpdates:
             self._wake.clear()
             try:
                 delay = self.tick()
+            except OSError as exc:
+                if not standalone_update.disk_full(exc):
+                    LOGGER.exception("Automatic update check failed")
+                    delay = LOCK_RETRY_SECONDS
+                else:
+                    # 磁盘写满是本机环境，不是代码故障：只留警告，过一阵再试。
+                    LOGGER.warning("Automatic update check skipped: disk full (%s)", exc)
+                    delay = DISK_FULL_RETRY_SECONDS
             except Exception:
                 LOGGER.exception("Automatic update check failed")
                 delay = LOCK_RETRY_SECONDS

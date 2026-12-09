@@ -9,8 +9,11 @@ const LOGOS: Partial<Record<string, typeof RiOpenaiFill>> = {
 };
 
 export function AIProviderLogo({ provider, className }: { provider: string; className?: string }) {
+  const size = cx('size-4 shrink-0', className);
+  if (provider === 'opencode') return <span aria-hidden="true" data-ai-provider-logo={provider}
+    className={cx('inline-flex items-center justify-center', size)} />;
   const Icon = LOGOS[provider] ?? (provider.startsWith('custom-') || provider === 'custom' ? RiServerLine : undefined);
-  return Icon ? <Icon aria-hidden="true" data-ai-provider-logo={provider} className={cx('size-4 shrink-0', className)} /> : null;
+  return Icon ? <Icon aria-hidden="true" data-ai-provider-logo={provider} className={size} /> : null;
 }
 
 export function AIProviderLabel({ provider, label }: { provider: string; label: string }) {

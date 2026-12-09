@@ -2,14 +2,18 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { EvilBarChart } from '@/registry/charts/recharts-bar-chart';
 import { Select, SelectItem } from '@/components/base/select/select';
-import { apiGet, errorMessage } from '../../api';
+import { apiGet } from '../../api';
 import { interfaceLanguage, t } from '../../i18n';
 import { CHART_COLORS, tone } from '../charts/chart-card';
 import { ChartTip } from '../charts/chart-tip';
 import { AIProviderLabel } from '../components/ai-provider-logo';
-import { ErrorText, ExternalLink, Help, Rows, Stack } from './section';
+import { QueryErrorNote } from '../components/query-error-note';
+import { Readout, Readouts } from '../components/readout';
+import { SegmentBar } from '../components/segment-bar';
+import { ExternalLink, Help, Rows, Stack } from './section';
 import { aiModelLabel } from './use-ai-models';
 import { ACCOUNT_DASHBOARDS, useAccountUsage } from './ai-account-usage';
+import { AIProviderPicker, aiProviderId, groupAIProviders } from './ai-provider-picker';
 import { SettingsRow } from '@/components/application/settings/settings-rows';
 
 const copy = (key: string, values: Record<string, unknown> = {}) => t('settings:aiLibrary.usage.' + key, values);
@@ -23,12 +27,12 @@ type DayRow = Counts & { day: string; provider: string };
 type Usage = { start: string; end: string; rows: UsageRow[]; daily: DayRow[] };
 type Provider = { id: string; label: string; configured: boolean };
 
-function UsageServicePicker({ label, providers, value, onChange, all = false }: {
-  label: string; providers: Provider[]; value: string | undefined; onChange(value: string): void; all?: boolean;
+function UsageServicePicker({ label, providers, value, onChange, disabled }: {
+  label: string; providers: Pick<Provider, 'id' | 'label'>[]; value: string; onChange(value: string): void; disabled: boolean;
 }) {
-  return <Select size="sm" aria-label={label} selectedKey={value}
+  return <Select size="sm" aria-label={label} selectedKey={value} isDisabled={disabled}
     onSelectionChange={key => { if (key !== null) onChange(String(key)); }}>
-    {all ? <SelectItem id="all">{copy('allServices')}</SelectItem> : null}
+    <SelectItem id="all">{copy('allServices')}</SelectItem>
     {providers.map(provider => <SelectItem key={provider.id} id={provider.id} textValue={provider.label}>
       <AIProviderLabel provider={provider.id} label={provider.label} />
     </SelectItem>)}
@@ -45,7 +49,7 @@ function totals(rows: Counts[]) {
 function series(usage: Usage, scope: string) {
   const grouped = new Map<string, DayRow[]>();
   for (const row of usage.daily) {
-    if (scope !== 'all' && row.provider !== scope) continue;
+    if (scope !== 'all' && aiProviderId(row.provider) !== scope) continue;
     const entries = grouped.get(row.day) ?? [];
     entries.push(row);
     grouped.set(row.day, entries);
@@ -59,7 +63,9 @@ function series(usage: Usage, scope: string) {
   return days;
 }
 
-export function AIUsageDashboard({ active, providers }: { active: boolean; providers: Provider[] }) {
+export function AIUsageDashboard({ active, available, accessRestricted, providers }: {
+  active: boolean; available: boolean; accessRestricted: boolean; providers: Provider[];
+}) {
   const [days, setDays] = useState(30);
   const [scope, setScope] = useState('all');
   const [metric, setMetric] = useState('tokens');
@@ -67,15 +73,16 @@ export function AIUsageDashboard({ active, providers }: { active: boolean; provi
   const query = useQuery({
     queryKey: ['ai-library-usage', days],
     queryFn: ({ signal }) => apiGet<Usage>('/api/ai-library/usage?days=' + days, signal),
-    enabled: active,
+    enabled: active && available,
   });
-  const usage = query.data;
+  const usage = available ? query.data : undefined;
   const accountProvider = providers.find(row => row.id === accountSelection)?.id
     ?? providers.find(row => row.configured)?.id
     ?? providers.find(row => usage?.rows.some(item => item.provider === row.id))?.id
     ?? providers[0]?.id;
-  const byProvider = new Map(providers.map(provider => [provider.id, provider.label]));
-  const selected = usage?.rows.filter(row => scope === 'all' || row.provider === scope) ?? [];
+  const groups = groupAIProviders(providers);
+  const byProvider = new Map(groups.map(provider => [provider.id, provider.label]));
+  const selected = usage?.rows.filter(row => scope === 'all' || aiProviderId(row.provider) === scope) ?? [];
   const accountRows = usage?.rows.filter(row => row.provider === accountProvider) ?? [];
   const total = totals(selected);
   const history = usage ? series(usage, scope) : [];
@@ -86,23 +93,26 @@ export function AIUsageDashboard({ active, providers }: { active: boolean; provi
   return <>
     <Stack>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Select size="sm" aria-label={copy('range')} selectedKey={String(days)}
+        <Select size="sm" aria-label={copy('range')} selectedKey={String(days)} isDisabled={!available}
           onSelectionChange={key => { if (key) setDays(Number(key)); }}>
           {[7, 30, 90].map(value => <SelectItem key={value} id={String(value)}>{copy('rangeDays', { days: value })}</SelectItem>)}
         </Select>
-        <UsageServicePicker label={copy('service')} providers={providers} value={scope} onChange={setScope} all />
-        <Select size="sm" aria-label={copy('metric')} selectedKey={metric}
+        <UsageServicePicker label={copy('service')} providers={groups} value={scope} onChange={setScope} disabled={!available} />
+        <Select size="sm" aria-label={copy('metric')} selectedKey={metric} isDisabled={!available}
           onSelectionChange={key => { if (key) setMetric(String(key)); }}>
           <SelectItem id="tokens">Token</SelectItem>
           <SelectItem id="requests">{copy('requestSeries')}</SelectItem>
         </Select>
       </div>
-      {query.isError ? <ErrorText>{errorMessage(query.error)}</ErrorText> : !usage ? <Help role="status">{copy('loading')}</Help> : <>
-        <dl className="inline-grid w-full grid-cols-2 gap-2 @min-[34rem]:grid-cols-3">
+      {!available ? <Help><span data-copy-key={accessRestricted ? 'settings.aiLibrary.usage.accessUnavailable' : 'settings.aiLibrary.usage.loadUnavailable'}>
+        {copy(accessRestricted ? 'accessUnavailable' : 'loadUnavailable')}
+      </span></Help>
+        : query.isError ? <QueryErrorNote titleKey="settings:aiLibrary.usage.historyLoadFailed" query={query} /> : !usage ? <Help role="status">{copy('loading')}</Help> : <>
+        <Readouts className="grid-cols-2 @min-[34rem]:grid-cols-3">
           <UsageStat label="peach" value={total.requests && !total.measured ? copy('unreported') : tokens(total.input + total.output)} />
           <UsageStat label="requestSeries" value={number.format(total.requests)} />
           <UsageStat label="meteredRequests" value={number.format(total.measured) + ' / ' + number.format(total.requests)} />
-        </dl>
+        </Readouts>
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           <h3 className="text-body-medium text-text-primary" data-copy-key="settings.aiLibrary.usage.history">{copy('history')}</h3>
           <Help>{usage.start} – {usage.end}</Help>
@@ -130,7 +140,7 @@ export function AIUsageDashboard({ active, providers }: { active: boolean; provi
         <div className="flex flex-col gap-3 border-t border-separator-border pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-body-medium text-text-primary" data-copy-key="settings.aiLibrary.usage.compare">{copy('compare')}</h3>
-            {providers.length ? <UsageServicePicker label={copy('accountService')} providers={providers}
+            {providers.length ? <AIProviderPicker label={copy('accountService')} connections={providers}
               value={accountProvider} onChange={setAccountSelection} /> : null}
           </div>
           {accountProvider ? <AccountComparison provider={accountProvider} days={days} active={active} usage={totals(accountRows)} /> : null}
@@ -138,7 +148,8 @@ export function AIUsageDashboard({ active, providers }: { active: boolean; provi
       </>}
     </Stack>
     {selected.length ? <Rows>{selected.map(row => <SettingsRow key={JSON.stringify([row.provider, row.model, row.task])}
-      label={t('catalog:aiLibrary.' + row.task)} description={(byProvider.get(row.provider) ?? row.provider) + ' · ' + aiModelLabel(row.model)}>
+      label={t('catalog:aiLibrary.' + row.task)}
+      description={(byProvider.get(aiProviderId(row.provider)) ?? aiProviderId(row.provider)) + ' · ' + aiModelLabel(row.model)}>
       <div className="max-w-1/2 text-right text-body-2-regular text-text-secondary tabular-nums">
         <p className="text-text-primary">{row.measured ? tokens((row.input_tokens ?? 0) + (row.output_tokens ?? 0)) : copy('unreported')}</p>
         <p>{copy('requests', { count: number.format(row.requests) })}</p>
@@ -148,10 +159,7 @@ export function AIUsageDashboard({ active, providers }: { active: boolean; provi
 }
 
 function UsageStat({ label, value }: { label: string; value: string }) {
-  return <div className="flex min-w-0 flex-col gap-1 rounded-xl bg-background-primary-default p-3">
-    <dt className="text-caption-1-regular text-text-secondary" data-copy-key={'settings.aiLibrary.usage.' + label}>{copy(label)}</dt>
-    <dd className="text-title-2-medium text-text-primary tabular-nums wrap-anywhere">{value}</dd>
-  </div>;
+  return <Readout term={<span data-copy-key={'settings.aiLibrary.usage.' + label}>{copy(label)}</span>} value={value} />;
 }
 
 function AccountComparison({ provider, days, active, usage }: {
@@ -159,27 +167,26 @@ function AccountComparison({ provider, days, active, usage }: {
 }) {
   const peach = usage.input + usage.output;
   const known = !usage.requests || usage.measured > 0;
-  const { organization, balance, note } = useAccountUsage(provider, days, active);
+  const { organization, balance, note, query, problem, canRetry } = useAccountUsage(provider, days, active);
   const comparison = organization !== null && known;
-  const config = { peach: { label: copy('peach'), colors: tone(CHART_COLORS[0]) },
-    organization: { label: copy('organizationUsed'), colors: tone(CHART_COLORS[1]) } };
   const accountLabel = provider === 'deepseek' ? 'balance' : provider === 'openai-oauth' ? 'subscription' : 'organizationUsed';
   return <div className="flex min-w-0 flex-col gap-3" data-ai-account-usage="">
-    <dl className="inline-grid w-full grid-cols-2 gap-2">
+    <Readouts className="grid-cols-2">
       <UsageStat label="peach" value={known ? tokens(peach) : copy('unreported')} />
       <UsageStat label={accountLabel} value={organization !== null ? tokens(organization) : balance || copy('accountUnknown')} />
-    </dl>
-    {comparison ? <EvilBarChart data={[{ range: copy('rangeDays', { days }), peach, organization }]}
-      config={config} layout="horizontal" barRadius={3} className="aspect-auto h-20 min-w-0 flex-none">
-      <EvilBarChart.YAxis dataKey="range" hide />
-      <EvilBarChart.XAxis hide domain={[0, Math.max(1, peach, organization)]} />
-      <EvilBarChart.Bar dataKey="peach" /><EvilBarChart.Bar dataKey="organization" />
-      <EvilBarChart.Legend />
-      <ChartTip hideLabel format={tokens} />
-    </EvilBarChart> : null}
-    <Help><span data-copy-key={'settings.aiLibrary.usage.' + note}>
-      {copy(note, { key: provider === 'openai' ? 'OPENAI_ADMIN_KEY' : 'ANTHROPIC_ADMIN_KEY' })}
-    </span></Help>
+    </Readouts>
+    {/* 组织用量拆成 Peach 与其余两段，和会话用量浮层同一副分段条。账户数有延迟，
+        Peach 记到的比账户报的多时，其余那段按 0 算。 */}
+    {comparison ? <SegmentBar format={tokens} segments={[
+      { key: 'peach', value: peach, color: 'bg-chart-4',
+        name: <span data-copy-key="settings.aiLibrary.usage.peach">{copy('peach')}</span> },
+      { key: 'organizationOther', value: Math.max(0, organization - peach), color: 'bg-chart-5',
+        name: <span data-copy-key="settings.aiLibrary.usage.organizationOther">{copy('organizationOther')}</span> },
+    ]} /> : null}
+    {canRetry ? <QueryErrorNote titleKey="settings:aiLibrary.usage.accountFailed" query={query} reason={problem} />
+      : <Help>{problem ?? <span data-copy-key={'settings.aiLibrary.usage.' + note}>
+        {copy(note, { key: provider === 'openai' ? 'OPENAI_ADMIN_KEY' : 'ANTHROPIC_ADMIN_KEY' })}
+      </span>}</Help>}
     {ACCOUNT_DASHBOARDS[provider] ? <div><ExternalLink href={ACCOUNT_DASHBOARDS[provider]}>
       {copy(provider === 'openai-oauth' ? 'planLink' : 'accountDashboard')}
     </ExternalLink></div> : null}

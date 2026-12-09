@@ -535,8 +535,19 @@ class StandaloneUpdateTests(unittest.TestCase):
             self.assertEqual(prepare_install_tools(target, output, error, stage=stage), 0)
         download.assert_not_called()
         self.assertFalse(target.exists())
-        for bundle in manifest['tools'].values():
-            self.assertTrue(update_packages.matches(stage, bundle['files']))
+        for name, bundle in manifest['tools'].items():
+            self.assertEqual(update_packages.matches(stage, bundle['files']),
+                             name not in update_packages.SELF_PROVISIONED)
+        self.assertFalse((stage / "tools/face-models").exists())
+
+    def test_split_update_preserves_an_install_that_defers_face_models(self):
+        source, output, manifest, target, archive, release = self.release_fixture()
+        shutil.rmtree(target / "tools/face-models")
+        state, requests = self.prepare_fixture(target, output, release)
+        self.assertEqual(state["state"], "ready", state)
+        self.assertEqual(requests, [archive.name])
+        self.assertFalse((Path(state["stage"]) / "tools/face-models").exists())
+        self.assertEqual({p.name for p in Path(state["helper"]).iterdir()}, {"Peach.exe", "_internal"})
 
     def test_lite_installer_downloads_only_a_tool_that_fails_file_verification(self):
         from peach.desktop_installer import prepare_install_tools
@@ -587,10 +598,11 @@ class StandaloneUpdateTests(unittest.TestCase):
     def test_lite_installer_prepares_from_github_with_no_r2_or_adjacent_archives(self):
         result, requests, manifest, stage, error = self.prepare_online_lite()
         self.assertEqual(result, 0, error.read_text(encoding='utf-8') if error.exists() else '')
-        self.assertEqual(len(requests), len(update_packages.TOOL_PATHS))
+        required_tools = update_packages.TOOL_PATHS.keys() - update_packages.SELF_PROVISIONED
+        self.assertEqual(len(requests), len(required_tools))
         self.assertTrue(all(url.startswith(update.release_updates.RELEASES_URL + '/download/v1.0.0/') for url in requests))
-        for bundle in manifest['tools'].values():
-            self.assertTrue(update_packages.matches(stage, bundle['files']))
+        for tool in required_tools:
+            self.assertTrue(update_packages.matches(stage, manifest['tools'][tool]['files']))
 
     def test_lite_installer_reports_unavailable_fork_without_using_upstream_mirror(self):
         result, requests, _manifest, _stage, error = self.prepare_online_lite('unavailable')
@@ -712,6 +724,50 @@ class StandaloneUpdateTests(unittest.TestCase):
         self.assertEqual(state["state"], "ready", state)
         self.assertEqual(requests[:3], [release_signing.SUMS, release_signing.SIGNATURE, archive.name])
 
+    def delta_fixture(self):
+        from scripts.windows_update_delta import create
+
+        source, output, manifest, target, archive, release = self.release_fixture()
+        unchanged = hashlib.shake_256(b"unchanged runtime").digest(128 * 1024)
+        (source / "_internal/common.dll").write_bytes(unchanged)
+        (target / "_internal/common.dll").write_bytes(unchanged)
+        (target / "_internal/obsolete.dll").write_bytes(b"old file")
+        package_release(source, output, "1.0.0")
+        previous = self.root / "old.zip"
+        with zipfile.ZipFile(previous, "w", zipfile.ZIP_DEFLATED) as old:
+            for path in target.rglob("*"):
+                if path.is_file():
+                    old.write(path, "Peach/" + path.relative_to(target).as_posix())
+        delta = create(previous, archive, output, "0.9.0", "1.0.0")
+        release.update(asset_size=archive.stat().st_size,
+                       asset_digest="sha256:" + update_packages.digest(archive),
+                       delta={"url": release["asset_url"].rsplit("/", 1)[0] + "/" + delta.name,
+                              "size": delta.stat().st_size, "digest": "sha256:" + "0" * 64})
+        return output, target, archive, delta, release
+
+    def test_signed_delta_reuses_matching_files_and_omits_obsolete_files(self):
+        output, target, archive, delta, release = self.delta_fixture()
+        public = self.sign_output(output)
+        with patch.object(update.release_signing, "PUBLIC_KEYS", (public,)), patch.object(update, "__version__", "0.9.0"):
+            state, requests = self.prepare_fixture(target, output, release)
+        self.assertEqual(state["state"], "ready", state)
+        self.assertEqual(requests, [release_signing.SUMS, release_signing.SIGNATURE, delta.name])
+        self.assertEqual(state["downloaded"], delta.stat().st_size)
+        self.assertFalse((Path(state["stage"]) / "_internal/obsolete.dll").exists())
+        self.assertTrue((target / "_internal/obsolete.dll").is_file())
+
+    def test_delta_with_modified_local_file_retries_the_split_application_package(self):
+        output, target, archive, delta, release = self.delta_fixture()
+        (target / "_internal/common.dll").write_bytes(b"modified")
+        public = self.sign_output(output)
+        with patch.object(update.release_signing, "PUBLIC_KEYS", (public,)), patch.object(update, "__version__", "0.9.0"):
+            state, requests = self.prepare_fixture(target, output, release)
+        self.assertEqual(state["state"], "ready", state)
+        self.assertEqual(requests[-2:], [delta.name, archive.name])
+        self.assertEqual(state["total"], delta.stat().st_size + archive.stat().st_size)
+        self.assertEqual(state["downloaded"], state["total"])
+        self.assertEqual((target / "_internal/common.dll").read_bytes(), b"modified")
+
     def test_a_package_swapped_together_with_its_listed_digest_is_refused(self):
         source, output, manifest, target, archive, release = self.release_fixture()
         public = self.sign_output(output)
@@ -741,6 +797,52 @@ class StandaloneUpdateTests(unittest.TestCase):
                 self.assertEqual((target / "Peach.exe").read_bytes(), b"old application")
                 for folder in (self.root / "dist", output, target):
                     shutil.rmtree(folder)
+
+    def test_space_estimate_counts_downloads_the_staged_program_and_the_helper_copy(self):
+        target = self.root / "installed"
+        (target / "_internal").mkdir(parents=True)
+        (target / "tools").mkdir()
+        (target / "Peach.exe").write_bytes(b"x" * 100)
+        (target / "_internal/python.dll").write_bytes(b"x" * 1000)
+        (target / "tools/ffmpeg.exe").write_bytes(b"x" * 5000)
+        release = {"asset_size": 300, "delta": {"size": 50}}
+        # 暂存程序按整个现装目录算，助手只复制 Peach.exe 与 _internal。
+        self.assertEqual(update.required_space(release, target), 300 + 50 + 6100 + 1100 + update.SPACE_MARGIN)
+
+    def test_insufficient_space_stops_before_any_download_and_names_the_disk(self):
+        source, output, manifest, target, archive, release = self.release_fixture()
+        usage = shutil.disk_usage(self.root)._replace(free=1 << 20)
+        with patch.object(update.shutil, "disk_usage", return_value=usage):
+            state, requests = self.prepare_fixture(target, output, release)
+        self.assertEqual(state["state"], "error", state)
+        self.assertEqual(state["message_code"], "errors.standaloneUpdate.notEnoughSpace")
+        self.assertEqual(state["message_params"]["path"], str(target.parent))
+        self.assertEqual(state["message_params"]["free"], "1 MB")
+        self.assertEqual(requests, [])
+        self.assertEqual(list(target.parent.glob(f".{target.name}-update-*")), [])
+        self.assertEqual((target / "Peach.exe").read_bytes(), b"old application")
+
+    def test_disk_full_while_downloading_removes_the_unfinished_transaction(self):
+        import errno
+        source, output, manifest, target, archive, release = self.release_fixture()
+        with patch.object(update, "_preferred_package",
+                          side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            state, _requests = self.prepare_fixture(target, output, release)
+        self.assertEqual(state["state"], "error", state)
+        self.assertEqual(state["message_code"], "errors.standaloneUpdate.diskFull")
+        self.assertEqual(state["message_params"]["path"], str(target.parent))
+        self.assertEqual(list(target.parent.glob(f".{target.name}-update-*")), [])
+        self.assertEqual((target / "Peach.exe").read_bytes(), b"old application")
+
+    def test_windows_disk_full_codes_count_as_a_full_disk(self):
+        import errno
+        for code in (39, 112):
+            error = OSError(errno.EIO, "disk full")
+            error.winerror = code
+            self.assertTrue(update.disk_full(error))
+        self.assertTrue(update.disk_full(OSError(errno.ENOSPC, "No space left on device")))
+        self.assertFalse(update.disk_full(OSError(errno.EACCES, "denied")))
+        self.assertFalse(update.disk_full(ValueError("not an OS error")))
 
     def test_supported_older_clients_can_install_this_release(self):
         """旧版本标签里的更新代码原样读这一版的发布条目与更新包（ADR-0120）。"""

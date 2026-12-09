@@ -1,16 +1,19 @@
 /* 文件面板的目录状态只在面板内变化，背景页面不参与导航。 */
+import { writeClipboardText } from '../../ui-kit/clipboard';
 import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { SortingState } from '@tanstack/react-table';
 import { useLocation } from 'react-router';
-import { Heading } from 'react-aria-components';
-import { RiArrowUpLine, RiDeleteBin6Line, RiFullscreenExitLine, RiFileLine, RiFolder3Line, RiFolderAddLine,
-  RiFullscreenLine, RiRefreshLine, RiSearchLine } from '@remixicon/react';
+import { RiArrowUpLine, RiEditLine, RiFileCopyLine, RiFileLine, RiFolder3Line, RiFolderAddLine,
+  RiFolderOpenLine, RiFolderTransferLine, RiFullscreenExitLine, RiFullscreenLine, RiRefreshLine } from '@remixicon/react';
+import { DeleteIcon, OpenDetailsIcon } from '../components/action-icons';
+import { UNSAFE_PortalProvider } from 'react-aria';
 import { Button } from '@/components/base/buttons/button';
 import { IconButton } from '@/components/base/buttons/icon-button';
 import { Checkbox } from '@/components/base/checkbox/checkbox';
-import { Input } from '@/components/base/input/input';
+import { TableToolbar } from '../components/table-toolbar';
+import { SearchField } from '@/components/base/search-field/search-field';
 import { Breadcrumb, BreadcrumbItem } from '@/components/base/breadcrumb/breadcrumb';
 import { Table, TableBody, TableCell, TableColumn, TableHeader, TableRow } from '@/components/base/table/table';
 import { ChevronSortDown } from '@/components/foundations/icons/chevrons';
@@ -30,17 +33,18 @@ import { SelectionDock } from '../components/selection-dock';
 import { ColumnFilterPopover } from '../components/table-column-filter';
 import { MenuDialog } from '../components/menu-dialog';
 import { useTableFilters, type TableFacets, type TableFilter, type TableFilters } from '../components/use-table-filters';
-import { ModalFrame } from '../components/modal-frame';
+import { ModalFrame, ModalHeader } from '../components/modal-frame';
 import { overlayHost } from '../components/overlay-host';
 import { EmptyState } from '../components/empty-state';
 import { Note } from '../components/note';
-import { SettingsDialogClose } from '../components/settings-dialog-close';
+import { rowSelectionOperation, useRowWorkContext, type WorkContextOperation } from '../components/work-context-menu';
 import { ShellActionsContext } from '../router/router';
 import { Disclosure, SourceMark } from '../settings/section';
 import { busyProps } from '../settings/busy-props';
 import { FileNameDialog, FileTrashDialog, fileOperation, resultError, type FileEntry, type FileRequest, type FileTrashEntry } from './file-browser-actions';
 import './media-directory.css';
 import { closeMediaDirectory, directorySnapshot, subscribeDirectory } from './media-directory-navigation';
+import { ActionSpinner } from '../components/action-spinner';
 
 interface DirectoryRoot { id: string; name: string; mount: string; icon: string }
 interface DirectoryEntry { name: string; modified_at: number | null; created_at: number | null }
@@ -64,7 +68,7 @@ interface DirectoryPage {
 const COLUMNS: (TableColumnSpec & { copyKey?: string })[] = [
   { id: 'select', label: t('shell:dataTable.selectColumn'), width: 44, min: 44, max: 44, required: true },
   { id: 'name', label: t('shell:mediaDirectory.name'), width: 204, min: 136, required: true, flex: true, copyKey: 'mediaDirectory.name' },
-  { id: 'type', label: t('shell:mediaDirectory.type'), width: 120, min: 108, copyKey: 'mediaDirectory.type' },
+  { id: 'type', label: t('shell:mediaDirectory.type'), width: 120, min: 112, copyKey: 'mediaDirectory.type' },
   { id: 'size', label: t('settings:shared.fileSize'), width: 116, min: 104, copyKey: 'mediaDirectory.size' },
   { id: 'modified', label: t('shell:mediaDirectory.modifiedAt'), width: 176, min: 160, copyKey: 'mediaDirectory.modifiedAt' },
   { id: 'duration', label: t('catalog:catalogList.duration'), width: 136, min: 128, copyKey: 'mediaDirectory.duration' },
@@ -128,11 +132,14 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
   const rangeStart = useRef<string | null>(null);
   const shiftCheck = useRef(false);
   const [moveFrom, setMoveFrom] = useState<{ root: string; relative: string; params: URLSearchParams } | null>(null);
+  const [directoryListSearch, setDirectoryListSearch] = useState('');
   const [trashView, setTrashView] = useState(false);
   const [trashSelection, setTrashSelection] = useState(new Set<string>());
   const [nameDialog, setNameDialog] = useState<{ mode: 'mkdir' | 'rename'; item?: FileEntry } | null>(null);
   const [confirmTrash, setConfirmTrash] = useState(false);
   const [busy, setBusy] = useState(false);
+  const pendingWrite = useRef(false);
+  const [trashingFile, setTrashingFile] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [failure, setFailure] = useState<string[]>([]);
   const [receipt, setReceipt] = useState('');
@@ -177,7 +184,10 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
   const trash = useQuery({ queryKey: ['media-directory-trash'], enabled: trashView, retry: false,
     queryFn: ({ signal }) => apiGet<{ items: FileTrashEntry[] }>('/api/media-directory/trash', signal) });
   const trashItems = trash.data?.items ?? [];
-  const availableTrash = trashItems.filter(item => item.available);
+  const listTerm = directoryListSearch.trim().toLocaleLowerCase();
+  const visibleTrash = trashItems.filter(item => [item.name, item.library, item.relative].some(value => value?.toLocaleLowerCase().includes(listTerm)));
+  const visibleRoots = data?.roots.filter(item => [item.name, item.mount].some(value => value.toLocaleLowerCase().includes(listTerm))) ?? [];
+  const availableTrash = visibleTrash.filter(item => item.available);
   useEffect(() => { focused.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }, [data]);
   useEffect(() => {
     if (leftOrigin) closeMediaDirectory();
@@ -206,7 +216,7 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
   };
   const browse = (root?: string, relative = '') => {
     if (!moveFrom) { clearSelection(); setColumnFilters({}) }
-    setTrashSelection(new Set()); setTrashView(false);
+    setDirectoryListSearch(''); setTrashSelection(new Set()); setTrashView(false);
     setSearch(''); setTerm(''); setFailure([]); setReceipt('');
     change(root, relative);
   };
@@ -235,22 +245,43 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
       row, top: scroller?.scrollTop ?? 0, left: scroller?.scrollLeft ?? 0 });
     actions.openItem(id);
   };
-  const selectedMissing = data?.state === 'ready' && data.focus_name && !data.files.some(item => item.name === data.focus_name);
+  const filtering = Boolean(term || encodedFilters !== '{}');
+  const selectedMissing = data?.state === 'ready' && !query.isPlaceholderData && !filtering
+    && data.focus_name && !data.files.some(item => item.name === data.focus_name);
   const path = data?.last_path || data?.path;
   const hasRoots = data?.state === 'roots' && data.roots.length > 0;
   const readyFiles = data?.state === 'ready';
-  const shown = preferences.columns.filter(column => preferences.visibility[column.id] !== false && (column.id !== 'select' || (selecting && !moveFrom)));
   const visibleFiles = moveFrom ? [] : (data?.files ?? []);
   const pageEntries: FileEntry[] = [
     ...(data?.directories ?? []).map(({ name }) => ({ name, directory: true })),
     ...visibleFiles.map(({ name, asset_id }) => ({ name, directory: false, asset_id })),
   ];
+  const emptyDirectory = readyFiles && !query.isPlaceholderData && !pageEntries.length;
+  const shown = preferences.columns.filter(column => preferences.visibility[column.id] !== false
+    && (column.id !== 'select' || (selecting && !moveFrom && !emptyDirectory)));
+  const emptyTitle = trashView
+    ? trash.data && !trash.isError && !trashItems.length ? 'shell:mediaDirectory.trashEmpty' : undefined
+    : data?.state === 'roots' && !hasRoots ? 'shell:serverPath.noRoots'
+      : emptyDirectory
+        ? filtering && !moveFrom ? 'shell:mediaDirectory.noMatches' : 'shell:mediaDirectory.empty'
+        : undefined;
   const picked = [...selection.values()];
   const allPage = pageEntries.length > 0 && pageEntries.every(item => selection.has(entryKey(item)));
   const pageHasSelected = pageEntries.some(item => selection.has(entryKey(item)));
   const canWriteLedger = permission.data?.ledger_read_only === false;
   const canWrite = canWriteLedger && !data?.read_only;
   const entriesLabel = t('shell:mediaDirectory.entries');
+  const tableLabel = trashView ? t('shell:mediaDirectory.trash') : hasRoots ? t('shell:mediaDirectory.libraries') : entriesLabel;
+  const searchLabel = readyFiles && !trashView ? t('shell:mediaDirectory.search') : t('shell:dataTable.searchIn', { label: tableLabel });
+  const directorySearch = <SearchField data-directory-search="" clearLabel={t('catalog:shared.clearSearch')}
+    aria-label={searchLabel} placeholder={searchLabel} size="small"
+    value={trashView || hasRoots ? directoryListSearch : search}
+    onChange={value => {
+      if (trashView || hasRoots) {
+        setDirectoryListSearch(value);
+        if (trashView) setTrashSelection(new Set());
+      } else setSearch(value);
+    }} />;
   const applySelection = (items: FileEntry[], add: boolean, checked = true) => {
     setSelecting(true);
     setSelection(current => {
@@ -282,24 +313,26 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
     setRefreshing(true); setFailure([]); setReceipt('');
     try {
       if (trashView) {
-        await trash.refetch({ throwOnError: true });
+        if ((await trash.refetch()).isError) return;
       } else {
-        const result = await query.refetch({ throwOnError: true });
-        if (!result.data || !['roots', 'ready'].includes(result.data.state)) return;
+        const result = await query.refetch();
+        if (result.isError || !result.data || !['roots', 'ready'].includes(result.data.state)) return;
       }
       setReceipt(t(trashView ? 'shell:mediaDirectory.trashRefreshed' : 'shell:mediaDirectory.refreshed'));
-    } catch (error) {
-      setFailure([errorMessage(error)]);
     } finally { setRefreshing(false) }
   };
   const toggleTrash = (open: boolean) => {
-    setTrashView(open); setTrashSelection(new Set()); setFailure([]); setReceipt('');
+    setDirectoryListSearch(''); setTrashView(open); setTrashSelection(new Set()); setFailure([]); setReceipt('');
   };
   const dismissMove = () => {
     if (moveFrom) setParams(moveFrom.params);
     setMoveFrom(null);
   };
   const submit = async (request: FileRequest) => {
+    if (pendingWrite.current) return;
+    pendingWrite.current = true;
+    const singleFile = request.operation === 'trash' && request.entries?.length === 1 && !request.entries[0]?.directory;
+    setTrashingFile(singleFile);
     setBusy(true); setFailure([]); setReceipt('');
     try {
       const results = await fileOperation(request);
@@ -307,7 +340,16 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
       const failed = results.filter(row => !row.ok);
       setFailure(failed.map(row => `${row.name} · ${resultError(row)}`));
       if (!succeeded.length) return;
-      setReceipt(t('shell:mediaDirectory.operationDone', { count: succeeded.length }));
+      const message = t('shell:mediaDirectory.operationDone', { count: succeeded.length });
+      const trashId = singleFile ? succeeded[0]?.id : undefined;
+      if (trashId && actions) {
+        actions.receipt(message, { undo: async () => {
+          const [restored] = await fileOperation({ operation: 'restore', root: request.root, ids: [trashId] });
+          if (!restored?.ok) throw new Error(restored ? resultError(restored) : t('shell:mediaCard.operationFailed'));
+          refreshDirectory();
+          void client.invalidateQueries({ queryKey: ['media-directory-trash'] });
+        } });
+      } else setReceipt(message);
       if (request.operation !== 'mkdir') {
         setSelection(current => new Map([...current].filter(([, item]) => !succeeded.some(row => row.name === item.name))));
       }
@@ -320,7 +362,7 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
       refreshDirectory();
     } catch (error) {
       setFailure([errorMessage(error)]);
-    } finally { setBusy(false) }
+    } finally { pendingWrite.current = false; setTrashingFile(false); setBusy(false) }
   };
   const restoreTrash = async () => {
     const items = availableTrash.filter(item => trashSelection.has(item.id));
@@ -359,13 +401,13 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
       }
     } finally { setBusy(false) }
   };
-  const copy = async () => {
+  const copy = async (items: FileEntry[]) => {
     if (!path) return;
     const separator = data?.path_separator ?? '/';
     const base = path.endsWith(separator) ? path : path + separator;
     try {
-      await navigator.clipboard.writeText(picked.map(item => base + item.name).join('\n'));
-      setReceipt(t('shell:mediaDirectory.pathsCopied', { count: picked.length }));
+      await writeClipboardText(items.map(item => base + item.name).join('\n'));
+      setReceipt(t('shell:mediaDirectory.pathsCopied', { count: items.length }));
     } catch (error) { setFailure([errorMessage(error)]) }
   };
   const mark = (operation: 'like' | 'seen' | 'later', button: HTMLElement) => {
@@ -377,8 +419,53 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
     void submit({ operation: 'move', root: moveFrom.root, relative: moveFrom.relative,
       destination: data.relative, entries: picked });
   };
+  const rename = (item: FileEntry) => { setFailure([]); setNameDialog({ mode: 'rename', item }) };
+  const startMove = (items: FileEntry[]) => {
+    if (!rootId || !data || busy || items.length > 100) return;
+    applySelection(items, false);
+    setMoveFrom({ root: rootId, relative: data.relative, params });
+    setFailure([]); setReceipt('');
+  };
+  const trashEntries = (items: FileEntry[]) => {
+    if (!rootId || !data || pendingWrite.current || items.length > 100) return;
+    if (items.length === 1 && !items[0]?.directory && actions) {
+      void submit({ operation: 'trash', root: rootId, relative: data.relative, entries: items });
+    } else {
+      applySelection(items, false);
+      setFailure([]); setConfirmTrash(true);
+    }
+  };
+  const openEntry = (item: FileEntry) => {
+    if (!rootId) return;
+    if (item.directory) browse(rootId, [...parts, item.name].join('/'));
+    else if (item.asset_id != null) openAsset(item.asset_id, entryKey(item));
+  };
+  const canSelectEntries = readyFiles && !emptyDirectory && !moveFrom && !busy && !query.isPlaceholderData;
+  const entryContext = useRowWorkContext(key => pageEntries.find(item => entryKey(item) === key), canSelectEntries ? item => {
+    const key = entryKey(item);
+    const selected = selection.has(key);
+    const items = selected ? picked : [item];
+    const operations: WorkContextOperation[] = [];
+    if (items.length === 1 && (item.directory || item.asset_id != null)) {
+      operations.push({ id: 'open', label: t('shell:shared.open'), icon: item.directory ? RiFolderOpenLine : OpenDetailsIcon,
+        run: () => openEntry(item) });
+    }
+    operations.push(rowSelectionOperation(selected, () => pick(key, !selected, false)));
+    if (path) operations.push({ id: 'copy', label: t('shell:mediaDirectory.copyPaths'), icon: RiFileCopyLine, run: () => copy(items) });
+    if (canWrite) {
+      if (items.length === 1) operations.push({ id: 'rename', label: t('shell:mediaDirectory.rename'), icon: RiEditLine,
+        run: () => rename(item) });
+      operations.push(
+        { id: 'move', label: t('shell:mediaDirectory.move'), icon: RiFolderTransferLine, disabled: items.length > 100, run: () => startMove(items) },
+        { id: 'trash', label: t('shell:mediaDirectory.moveToTrash'), icon: DeleteIcon, danger: true,
+          disabled: items.length > 100, run: () => trashEntries(items) },
+      );
+    }
+    return operations;
+  } : undefined, { inModal: true });
   const entry = (item: DirectoryEntry, file?: DirectoryFile) => {
-    const key = entryKey({ name: item.name, directory: !file });
+    const fileEntry = { name: item.name, directory: !file, asset_id: file?.asset_id ?? null };
+    const key = entryKey(fileEntry);
     const focusedAsset = Boolean(file && item.name === data?.focus_name);
     const selected = selection.has(key);
     const format = file ? fileFormat(file.name) : t('shell:mediaDirectory.folder');
@@ -386,7 +473,7 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
       name: <EntryName name={item.name} folder={!file} />,
       select: <span onClickCapture={event => { shiftCheck.current = event.shiftKey }}
         onKeyDownCapture={event => { shiftCheck.current = event.shiftKey }}>
-        <Checkbox slot={null} aria-label={t('shell:dataTable.selectRow', { name: item.name })}
+        <Checkbox data-table-selection="" slot={null} aria-label={t('shell:dataTable.selectRow', { name: item.name })}
           isSelected={selected} isDisabled={busy} onChange={on => pick(key, shiftCheck.current || on, shiftCheck.current)} />
       </span>,
       type: <span className="block truncate" title={format}>{format}</span>,
@@ -396,9 +483,10 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
       resolution: file?.width && file.height ? `${file.width} × ${file.height}` : '—',
       created: catalogTableDate(item.created_at),
     };
-    const onAction = selecting && !moveFrom ? undefined : !file ? () => browse(root?.id, [...parts, item.name].join('/'))
-      : file.asset_id == null ? undefined : () => openAsset(file.asset_id!, key);
+    const onAction = (selecting && !moveFrom) || (file && file.asset_id == null) ? undefined : () => openEntry(fileEntry);
     return <TableRow key={key} id={key} ref={focusedAsset ? focused : undefined} data-media-directory-row=""
+      data-work-context-row={entryContext.onContextMenu ? key : undefined} {...entryContext.touchProps}
+      onContextMenu={entryContext.onContextMenu ? event => entryContext.onContextMenu?.(event, fileEntry, key) : undefined}
       data-board-selected={selected || (focusedAsset && !selecting) || undefined} onAction={onAction}>
       {shown.map(column => <TableCell key={column.id} data-media-directory-name={column.id === 'name' ? '' : undefined}>{cells[column.id]}</TableCell>)}
       <TableCell data-table-space="" />
@@ -413,20 +501,16 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
     }
   }} width="collections" fullScreen={fullScreen} label={t('shell:mediaDirectory.title')} surfaceClassName="peach-react"
     portalContainer={portal}><div data-media-directory-dialog="" data-directory-fullscreen={fullScreen || undefined} ref={connectDialog}
-      onKeyDown={event => {
+      onKeyDownCapture={entryContext.onKeyDown} onKeyDown={event => {
         if (event.key.toLowerCase() !== 'a' || !hasSelectionModifier(event) || !selecting || trashView || moveFrom ||
             (event.target instanceof Element && event.target.closest('input,textarea,[contenteditable]'))) return;
         event.preventDefault();
         applySelection(pageEntries, true);
       }}>
-    <div data-media-directory-header="">
-      <Heading slot="title" className="text-title-2-medium">{t('shell:mediaDirectory.title')}</Heading>
-      <div className="flex items-center gap-2">
+    <ModalHeader title={t('shell:mediaDirectory.title')} closeLabel={t('shell:serverPath.close')} onClose={close} closeDisabled={busy}
+      actions={
         <IconButton size="small" icon={fullScreen ? RiFullscreenExitLine : RiFullscreenLine}
-          aria-label={modeLabel} aria-pressed={fullScreen} title={modeLabel} onClick={() => setFullScreen(value => !value)} />
-        <SettingsDialogClose label={t('shell:serverPath.close')} onPress={() => { if (!busy) close() }} />
-      </div>
-    </div>
+          aria-label={modeLabel} aria-pressed={fullScreen} title={modeLabel} onClick={() => setFullScreen(value => !value)} />} />
     <div data-media-directory-toolbar="">
       <div className="flex min-w-0 flex-1 items-center gap-3">
       <IconButton size="small" icon={RiArrowUpLine} disabled={(!root && !trashView) || (Boolean(moveFrom) && !parts.length) || busy} title={t('shell:mediaDirectory.up')}
@@ -437,25 +521,25 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
         {root && !trashView ? <BreadcrumbItem current={!parts.length} onClick={() => { if (!busy) browse(root.id) }}><LibraryName library={root} crumb /></BreadcrumbItem> : null}
         {!trashView && parts.map((part, index) => <BreadcrumbItem key={index} current={index === parts.length - 1}
           onClick={() => { if (!busy) browse(root?.id, parts.slice(0, index + 1).join('/')) }}><span className="folder-crumb-name" data-middle-truncate="" title={part}>{part}</span></BreadcrumbItem>)}
-        {trashView ? <BreadcrumbItem current icon={RiDeleteBin6Line}>{t('shell:mediaDirectory.trash')}</BreadcrumbItem> : null}
+        {trashView ? <BreadcrumbItem current icon={DeleteIcon}>{t('shell:mediaDirectory.trash')}</BreadcrumbItem> : null}
       </Breadcrumb>
       </div>
     </div>
-    {!trashView ? <div data-directory-actions="" role="toolbar" aria-label={entriesLabel}>
+    {!trashView ? <TableToolbar data-directory-actions="" responsive label={tableLabel}
+      heading={!moveFrom && (readyFiles || hasRoots) ? tableLabel : undefined}
+      search={!moveFrom && (readyFiles || hasRoots) ? directorySearch : undefined}>
       {moveFrom ? <>
         <span className="me-auto text-body-2-regular text-text-secondary">{t('shell:mediaDirectory.chooseMoveTarget', { count: picked.length })}</span>
         <Button variant="secondary" size="small" onClick={dismissMove} disabled={busy}>{t('shell:shared.cancel')}</Button>
         <Button variant="primary" size="small" onClick={moveHere} {...busyProps(busy)}
           disabled={data?.state !== 'ready' || data.relative === moveFrom.relative}>{t('shell:mediaDirectory.moveHere')}</Button>
       </> : <>
-        {readyFiles ? <Input aria-label={t('shell:mediaDirectory.search')} placeholder={t('shell:mediaDirectory.search')} leadingIcon={RiSearchLine}
-          size="small" value={search} onChange={setSearch} /> : null}
         <div data-toolbar-actions="">
           {readyFiles && canWrite ? <Button variant="secondary" size="small" leadingIcon={RiFolderAddLine} disabled={busy || query.isPlaceholderData}
             onClick={() => { setFailure([]); setNameDialog({ mode: 'mkdir' }) }}>{t('shell:mediaDirectory.createFolder')}</Button> : null}
-          <Button variant="secondary" size="small" leadingIcon={RiDeleteBin6Line} disabled={busy} data-copy-interact=""
+          <Button variant="secondary" size="small" leadingIcon={DeleteIcon} disabled={busy} data-copy-interact=""
             onClick={() => toggleTrash(true)}><span data-copy-key="mediaDirectory.trash">{t('shell:mediaDirectory.trash')}</span></Button>
-          <IconButton size="small" icon={RiRefreshLine} disabled={busy || refreshing} aria-busy={refreshing || undefined}
+          <IconButton size="small" icon={refreshing ? ActionSpinner : RiRefreshLine} disabled={busy || refreshing} aria-busy={refreshing || undefined}
             data-directory-refresh="" aria-label={t('shell:mediaDirectory.refresh')}
             title={t('shell:mediaDirectory.refresh')} onClick={() => void refresh()} />
           {readyFiles ? <Button variant={selecting ? 'primary' : 'secondary'} size="small" aria-pressed={selecting}
@@ -465,27 +549,28 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
           {hasRoots ? <TableColumnLayout preferences={rootPreferences} label={t('shell:mediaDirectory.libraries')} resizable={false} size="small" /> : null}
         </div>
       </>}
-    </div> : null}
-    {trashView ? <div data-directory-actions="" role="toolbar" aria-label={t('shell:mediaDirectory.trash')}>
-      <Button size="small" variant="secondary" disabled={busy} onClick={() => toggleTrash(false)}>{t('shell:mediaDirectory.backToFiles')}</Button>
+    </TableToolbar> : null}
+    {trashView ? <TableToolbar data-directory-actions="" responsive label={tableLabel} heading={tableLabel}
+      search={trashItems.length ? directorySearch : undefined}>
       <div data-toolbar-actions="">
-        <IconButton size="small" icon={RiRefreshLine} disabled={busy || refreshing} aria-busy={refreshing || undefined}
+        <Button size="small" variant="secondary" disabled={busy} onClick={() => toggleTrash(false)}>{t('shell:mediaDirectory.backToFiles')}</Button>
+        <IconButton size="small" icon={refreshing ? ActionSpinner : RiRefreshLine} disabled={busy || refreshing} aria-busy={refreshing || undefined}
           data-directory-refresh="" aria-label={t('shell:mediaDirectory.refreshTrash')}
           title={t('shell:mediaDirectory.refreshTrash')} onClick={() => void refresh()} />
-        <Button size="small" variant="secondary" disabled={busy || !canWriteLedger || !trashSelection.size || trashSelection.size > 100}
+        {availableTrash.length > 0 && canWriteLedger ? <Button size="small" variant="secondary" disabled={busy || !trashSelection.size || trashSelection.size > 100}
           title={trashSelection.size > 100 ? t('shell:mediaDirectory.batchLimit') : undefined} {...busyProps(busy)}
-          onClick={() => void restoreTrash()}>{t('shell:mediaDirectory.restore')}</Button>
+          onClick={() => void restoreTrash()}>{t('shell:mediaDirectory.restore')}</Button> : null}
       </div>
-    </div> : null}
+    </TableToolbar> : null}
     {failure.length && !nameDialog && !confirmTrash ? <div data-directory-feedback=""><Note tone="error">{failure.join('\n')}</Note></div> : null}
     {receipt ? <div data-directory-feedback="" role="status" className="text-body-2-regular text-text-secondary">{receipt}</div> : null}
     <div data-media-directory-body="" aria-label={t('shell:mediaDirectory.entries')} aria-busy={trashView ? trash.isFetching : query.isFetching}>
       {(trashView ? trash.isPending : query.isPending) ? <div aria-label={t('shell:serverPath.reading')} data-skeleton="" className="flex flex-col gap-3 p-4">{Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton-sheen h-9 w-full rounded-lg" />)}</div> : null}
       {trashView && trash.error ? <Note tone="error" action={<Button variant="secondary" onClick={() => void trash.refetch()}>{t('shell:mediaDirectory.retry')}</Button>}>{errorMessage(trash.error)}</Note> : null}
-      {trashView && trash.data ? <DataTableFrame>
-        <Table size="sm" aria-label={t('shell:mediaDirectory.trash')}>
+      {trashView && trashItems.length > 0 ? <DataTableFrame modalScroll>
+        <Table aria-label={t('shell:mediaDirectory.trash')}>
           <TableHeader>
-            <TableColumn className="w-11"><Checkbox slot={null} aria-label={t('shell:dataTable.selectAll', { label: t('shell:mediaDirectory.trash') })}
+            <TableColumn className="w-11"><Checkbox data-table-selection="" slot={null} aria-label={t('shell:dataTable.selectAll', { label: t('shell:mediaDirectory.trash') })}
               isSelected={availableTrash.length > 0 && trashSelection.size === availableTrash.length}
               isIndeterminate={trashSelection.size > 0 && trashSelection.size < availableTrash.length} isDisabled={busy || !availableTrash.length}
               onChange={on => setTrashSelection(new Set(on ? availableTrash.map(item => item.id) : []))} /></TableColumn>
@@ -494,9 +579,9 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
             <TableColumn>{t('shell:mediaDirectory.originalFolder')}</TableColumn>
             <TableColumn>{t('shell:mediaDirectory.trashedAt')}</TableColumn>
           </TableHeader>
-          <TableBody renderEmptyState={() => t('shell:mediaDirectory.trashEmpty')}>
-            {trashItems.map(item => <TableRow key={item.id} id={item.id} data-board-selected={trashSelection.has(item.id) || undefined}>
-              <TableCell><Checkbox slot={null} aria-label={t('shell:dataTable.selectRow', { name: item.name })}
+          <TableBody renderEmptyState={() => t('shell:dataTable.noMatch')}>
+            {visibleTrash.map(item => <TableRow key={item.id} id={item.id} data-board-selected={trashSelection.has(item.id) || undefined}>
+              <TableCell><Checkbox data-table-selection="" slot={null} aria-label={t('shell:dataTable.selectRow', { name: item.name })}
                 isSelected={trashSelection.has(item.id)} isDisabled={busy || !item.available} onChange={on => setTrashSelection(current => {
                   const next = new Set(current); if (on) next.add(item.id); else next.delete(item.id); return next;
                 })} /></TableCell>
@@ -504,7 +589,7 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
                 {item.kind === 'catalog' || !item.ready ? <span className="text-caption-1-regular text-text-secondary">
                   {t(item.kind === 'catalog' ? 'shell:mediaDirectory.catalogTrash' : 'shell:mediaDirectory.trashPending')}</span> : null}</TableCell>
               <TableCell>{item.library || '—'}</TableCell>
-              <TableCell><span title={item.relative} className="block truncate">{item.relative || '—'}</span></TableCell>
+              <TableCell><span data-middle-truncate="" title={item.relative} className="block truncate">{item.relative || '—'}</span></TableCell>
               <TableCell>{catalogTableDate(item.at)}</TableCell>
             </TableRow>)}
           </TableBody>
@@ -514,37 +599,37 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
       {query.error ? <div className="p-4"><Note tone="error" action={<Button variant="secondary" onClick={() => void query.refetch()}>{t('shell:mediaDirectory.retry')}</Button>}>{errorMessage(query.error)}</Note></div> : null}
       {data && !['roots', 'ready'].includes(data.state) ? <div className="p-4"><Note tone="warning" action={<Button variant="secondary" onClick={() => void query.refetch()}>{t('shell:mediaDirectory.retry')}</Button>}>{t(`shell:mediaDirectory.${data.state}`)}</Note></div> : null}
       {selectedMissing ? <div className="p-4"><Note tone="warning">{t('shell:mediaDirectory.fileMissing', { name: data.focus_name })}</Note></div> : null}
-      {hasRoots ? <DataTableFrame preferences={rootPreferences} resizable={false}>
-        <Table size="sm" aria-label={t('shell:mediaDirectory.libraries')}>
+      {hasRoots ? <DataTableFrame modalScroll preferences={rootPreferences} resizable={false}>
+        <Table aria-label={t('shell:mediaDirectory.libraries')}>
           <TableHeader>
             {rootPreferences.columns.map(column => <TableColumn key={column.id} id={column.id} isRowHeader={column.id === 'library'}
               data-directory-root-column={column.id}
               data-copy-key={column.id === 'mount' ? 'mediaDirectory.mountPath' : undefined}>{column.label}</TableColumn>)}
           </TableHeader>
-          <TableBody>
-            {data.roots.map(item => <TableRow key={item.id} id={item.id} data-media-directory-root="" onAction={() => browse(item.id)}>
+          <TableBody renderEmptyState={() => t('shell:dataTable.noMatch')}>
+            {visibleRoots.map(item => <TableRow key={item.id} id={item.id} data-media-directory-root="" onAction={() => browse(item.id)}>
               {rootPreferences.columns.map(column => <TableCell key={column.id} data-media-directory-mount={column.id === 'mount' ? '' : undefined}>
-                {column.id === 'library' ? <LibraryName library={item} /> : <span className="block truncate font-mono" title={item.mount}>{item.mount}</span>}
+                {column.id === 'library' ? <LibraryName library={item} /> : <span data-middle-truncate="" className="block truncate font-mono" title={item.mount}>{item.mount}</span>}
               </TableCell>)}
             </TableRow>)}
           </TableBody>
         </Table>
       </DataTableFrame> : null}
-      {readyFiles ? <DataTableFrame follow preferences={preferences} rectangleSelecting={selecting}
-        onRowClick={selecting && !moveFrom && !busy && !query.isPlaceholderData ? rowClick : undefined}
-        onRectangleEnter={() => setSelecting(true)}
-        onRectangle={!moveFrom && !busy && !query.isPlaceholderData ? (keys, add) => {
+      {readyFiles ? <DataTableFrame modalScroll follow preferences={preferences} reorderable={!emptyDirectory}
+        rectangleSelecting={selecting} rectangleRowActions rectangleCommitOnRelease
+        onRowClick={selecting && canSelectEntries ? rowClick : undefined}
+        onRectangle={canSelectEntries ? (keys, add) => {
           const found = new Set(keys);
           applySelection(pageEntries.filter(item => found.has(entryKey(item))), add);
           rangeStart.current = keys.at(-1) ?? null;
         } : undefined}>
-        <Table ref={restoreTable} size="sm" data-media-directory-entries="" aria-label={entriesLabel}
+        <Table ref={restoreTable} data-media-directory-entries="" data-directory-empty={emptyDirectory || undefined} aria-label={entriesLabel}
           sortDescriptor={sort ? { column: sort.id, direction: sort.desc ? 'descending' : 'ascending' } : undefined}
           onSortChange={next => changeSort([{ id: String(next.column), desc: next.direction === 'descending' }])}>
           <TableHeader>
             {shown.map(column => column.id === 'select' ? <TableColumn key={column.id} id={column.id} {...preferences.columnProps(column.id)}>
-              <Checkbox slot={null} aria-label={t('shell:dataTable.selectAll', { label: entriesLabel })}
-                isSelected={allPage} isIndeterminate={pageHasSelected && !allPage} isDisabled={busy || !pageEntries.length}
+              <Checkbox data-table-selection="" slot={null} aria-label={t('shell:dataTable.selectAll', { label: entriesLabel })}
+                isSelected={allPage} isIndeterminate={pageHasSelected && !allPage} isDisabled={!canSelectEntries}
                 onChange={on => applySelection(pageEntries, true, on)} />
             </TableColumn> : <TableColumn key={column.id} id={column.id} isRowHeader={column.id === 'name'} allowsSorting={!moveFrom}
               {...preferences.columnProps(column.id)}>
@@ -555,10 +640,19 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
                   if ((event.key === 'Enter' || event.key === ' ') && (event.target as Element).closest('button')) event.stopPropagation();
                 }}>
                 {moveFrom ? <span data-copy-key={column.copyKey}>{column.label}</span> : column.id === 'name'
-                  ? <ColumnFilterPopover id="name" label={column.label} copyKey={column.copyKey} active={Boolean(search)}>
-                    {() => <MenuDialog aria-label={t('catalog:columnFilter.label', { column: column.label })} className="p-3">
-                      <Input aria-label={t('shell:mediaDirectory.search')} placeholder={t('shell:mediaDirectory.search')}
-                        leadingIcon={RiSearchLine} size="small" value={search} onChange={setSearch} />
+                  ? <ColumnFilterPopover id="name" label={column.label} copyKey={column.copyKey} active={Boolean(term)}>
+                    {close => <MenuDialog aria-label={t('catalog:columnFilter.label', { column: column.label })} className="p-3 outline-none">
+                      <SearchField clearLabel={t('catalog:shared.clearSearch')} aria-label={t('shell:mediaDirectory.search')} placeholder={t('shell:mediaDirectory.search')}
+                        size="small" value={search} onChange={setSearch} autoFocus
+                        onKeyDown={event => {
+                          event.continuePropagation();
+                          if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                            close();
+                            requestAnimationFrame(() => {
+                              dialog.current?.querySelector<HTMLElement>('[data-table-column-filter="name"]')?.focus({ preventScroll: true });
+                            });
+                          }
+                        }} />
                     </MenuDialog>}
                   </ColumnFilterPopover> : filtered.header(column.id, column.label, column.copyKey)}
                 {!moveFrom ? <button type="button" data-sort-indicator="" data-direction={sortDirection || undefined}
@@ -568,19 +662,24 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
                     event.stopPropagation();
                     changeSort([{ id: column.id, desc: sortDirection === 'ascending' }]);
                   }}><ChevronSortDown /></button> : null}
-              </span><TableColumnResizer preferences={preferences} id={column.id} /></>}
+              </span>{emptyDirectory ? null : <TableColumnResizer preferences={preferences} id={column.id} />}</>}
             </TableColumn>)}
             <TableColumn id="remaining-space" aria-label={t('catalog:catalogList.rowSpacer')} data-table-space="" width={preferences.spaceWidth} minWidth={0} />
           </TableHeader>
-          <TableBody renderEmptyState={() => <div className="p-4"><EmptyState size="compact" icon={RiFolder3Line}
-            title={t(term || encodedFilters !== '{}' ? 'shell:mediaDirectory.noMatches' : 'shell:mediaDirectory.empty')}>{null}</EmptyState></div>}>
-            {data.directories.map(item => entry(item))}
-            {visibleFiles.map(item => entry(item, item))}
+          <TableBody>
+            {query.isPlaceholderData ? Array.from({ length: 6 }, (_, i) =>
+              <TableRow key={i} id={`loading-${i}`} aria-hidden="true">
+                {shown.map(column => <TableCell key={column.id}><div className="skeleton-sheen h-4 rounded" /></TableCell>)}
+                <TableCell data-table-space="" />
+              </TableRow>) : data.directories.map(item => entry(item))}
+            {!query.isPlaceholderData && visibleFiles.map(item => entry(item, item))}
           </TableBody>
         </Table>
       </DataTableFrame> : null}
-      {data?.state === 'roots' && !data.roots.length ? <div className="p-8"><EmptyState size="compact" icon={RiFolder3Line} title={t('shell:serverPath.noRoots')}>{null}</EmptyState></div> : null}
       </> : null}
+      {emptyTitle ? <div className="my-4 w-full shrink-0">
+        <EmptyState size="compact" icon={trashView ? DeleteIcon : RiFolder3Line} title={t(emptyTitle)}>{null}</EmptyState>
+      </div> : null}
     </div>
     {!trashView && (path || data?.read_only || data?.offset || data?.next_offset != null) ? <div data-media-directory-footer="">
       {path ? <div className="min-w-0 max-h-28 overflow-auto"><Disclosure summary={t('shell:mediaDirectory.pathDetails')}>
@@ -589,7 +688,7 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
       </Disclosure></div> : null}
       <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
         {data?.read_only ? <span className="text-caption-1-regular text-text-tertiary" title={t('shell:mediaDirectory.readOnly')}>{t('shell:mediaDirectory.readOnlyShort')}</span> : null}
-        {data?.root && data.total !== undefined ? <DataTableFooter
+        {data?.root && data.total !== undefined && data.total > 0 ? <DataTableFooter
           label={entriesLabel} total={data.total} pagination={{ pageIndex: Math.floor((data.offset ?? 0) / pageSize), pageSize }}
           onChange={next => { setPageSize(next.pageSize); change(data.root!, data.relative, next.pageIndex * next.pageSize) }}
           unit={t('shell:dataTable.recordUnit')} pageSizes={PAGE_SIZES} /> : null}
@@ -598,26 +697,33 @@ function DirectoryBrowser({ initial, revision }: { initial: string; revision: nu
     <SelectionDock placement="inline" visible={!trashView && !moveFrom && picked.length > 0}
       label={t('shell:dataTable.bulkActions', { label: entriesLabel })}
       count={t('shell:dataTable.selectedCount', { count: picked.length, unit: t('shell:dataTable.recordUnit') })} actions={[]}>
-      <Button variant="secondary" size="small" onClick={() => void copy()} disabled={!path}>{t('shell:mediaDirectory.copyPaths')}</Button>
+      <Button variant="secondary" size="small" onClick={() => void copy(picked)} disabled={!path}>{t('shell:mediaDirectory.copyPaths')}</Button>
       {canWrite && rootId && data?.state === 'ready' ? <>
         {picked.length === 1 ? <Button variant="secondary" size="small" disabled={busy}
-          onClick={() => { setFailure([]); setNameDialog({ mode: 'rename', item: picked[0] }) }}>{t('shell:mediaDirectory.rename')}</Button> : null}
+          onClick={() => rename(picked[0]!)}>{t('shell:mediaDirectory.rename')}</Button> : null}
         <Button variant="secondary" size="small" disabled={busy || picked.length > 100}
           title={picked.length > 100 ? t('shell:mediaDirectory.batchLimit') : undefined}
-          onClick={() => { setMoveFrom({ root: rootId, relative: data.relative, params }); setFailure([]); setReceipt('') }}>
+          onClick={() => startMove(picked)}>
           {t('shell:mediaDirectory.move')}</Button>
-        <Button variant="danger" size="small" disabled={busy || picked.length > 100}
-          title={picked.length > 100 ? t('shell:mediaDirectory.batchLimit') : undefined}
-          onClick={() => { setFailure([]); setConfirmTrash(true) }}>{t('shell:mediaDirectory.moveToTrash')}</Button>
       </> : null}
       {canWrite && picked.every(item => item.asset_id != null) && actions?.catalogFileAction ? <>
         <Button variant="secondary" size="small" onClick={event => mark('like', event.currentTarget)}>{t('manage:shared.like')}</Button>
         <Button variant="secondary" size="small" onClick={event => mark('seen', event.currentTarget)}>{t('manage:batchDock.seen')}</Button>
         <Button variant="secondary" size="small" onClick={event => mark('later', event.currentTarget)}>{t('manage:shared.watchLater')}</Button>
       </> : null}
+      {canWrite && rootId && data?.state === 'ready' ? <Button variant="secondary" size="small"
+        disabled={(busy && !trashingFile) || picked.length > 100} {...busyProps(trashingFile)}
+        leadingIcon={trashingFile ? ActionSpinner : undefined}
+        title={picked.length > 100 ? t('shell:mediaDirectory.batchLimit') : undefined}
+        onClick={() => trashEntries(picked)}>
+        {t('shell:mediaDirectory.moveToTrash')}
+      </Button> : null}
       <Button variant="ghost" size="small" onClick={clearSelection} disabled={busy}>{t('shell:dataTable.clearSelection')}</Button>
     </SelectionDock>
   </div></ModalFrame>
+  {!trashView && !moveFrom && isOpen ? <UNSAFE_PortalProvider getContainer={() => portal}>
+    {entryContext.menu}
+  </UNSAFE_PortalProvider> : null}
   {nameDialog && rootId && data?.state === 'ready' ? <FileNameDialog {...nameDialog} portal={portal} busy={busy} errors={failure}
     close={() => { setNameDialog(null); setFailure([]) }} submit={name => void submit({
       operation: nameDialog.mode, root: rootId, relative: data.relative, name,

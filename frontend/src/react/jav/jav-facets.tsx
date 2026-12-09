@@ -1,14 +1,17 @@
 import { useState } from 'react';
-import { leadingGraphemes } from '@peach/legacy/core';
+import { entityPath, leadingGraphemes } from '@peach/legacy/core';
 import { logoUrl } from '@peach/card-art';
+import { RiFolderOpenLine } from '@remixicon/react';
+import { ButtonLink } from '@/components/base/buttons/button';
 import { avatarInner } from '../../card-art/markup';
-import { entityDisplayName } from '../../core/entity-names';
+import { castPersonName } from '../components/cast-popover';
 import { t } from '../../i18n';
 import { CatalogPerformerTile, CatalogStudioTile } from '../catalog-filter/catalog-tiles';
 import { ColumnFilterStudioAvatar } from '../components/column-filter-avatar';
 import { useEntityNames } from '../use-entity-names';
 import type { DiscoveryPerson } from './discovery-faces';
 import type { ReleaseFacetStudio } from './jav';
+import { CountBadge } from '../components/status-label';
 
 type Studio = Omit<ReleaseFacetStudio, 'count'>;
 interface FacetOption<T> { id: string; value: T; count: number }
@@ -29,7 +32,7 @@ type FacetAction = { count: number; pressed: boolean; onClick(): void };
 
 export function PerformerFacet({ person, count, pressed, onClick }: FacetAction & { person: DiscoveryPerson }) {
   useEntityNames();
-  const name = entityDisplayName('performer', person.name, person.id);
+  const name = castPersonName(person);
   return <CatalogPerformerTile name={name} pressed={pressed} onClick={onClick} ringHtml={avatarInner(person.name, person, null)}
     title={t('catalog:javReleases.facetCount', { name, count })} />;
 }
@@ -45,7 +48,7 @@ export function StudioFacet({ studio, count, pressed, onClick, showCount = true 
   return <CatalogStudioTile name={studio.name} logo={studio.has_logo ? logoUrl(studio.name, 'icon', studio.logo_version) : undefined}
     fallback={leadingGraphemes(studio.name, 2)} pressed={pressed} onClick={onClick}
     title={t('catalog:javReleases.facetCount', { name: studio.name, count })}>
-    {showCount ? <span data-count-badge="">{count}</span> : null}
+    {showCount ? <CountBadge variant="inline" badge="" value={count} /> : null}
   </CatalogStudioTile>;
 }
 
@@ -60,4 +63,11 @@ export function StudioFilterLabel({ studio }: { studio: Studio }) {
     <ColumnFilterStudioAvatar studio={studio} />
     <span className="truncate">{studio.name}</span>
   </span>;
+}
+
+export function StudioLibraryLink({ studio }: { studio: { name: string; entity_id?: number | null } }) {
+  if (!studio.entity_id) return null;
+  const label = t('catalog:libraryAssistant.openLibrary');
+  return <ButtonLink href={entityPath('studio', studio.name, studio.entity_id)} variant="ghost" size="small"
+    iconOnly leadingIcon={RiFolderOpenLine} aria-label={`${label} · ${studio.name}`} title={label} />;
 }

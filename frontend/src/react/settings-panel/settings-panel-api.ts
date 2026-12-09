@@ -8,8 +8,12 @@
 import type { InterfaceLanguage, InterfaceLanguageChoice } from '../../i18n';
 import type { NameLanguage } from '../../core/entity-names';
 import type { AfterPlayback, HomeGlow } from '@peach/appearance';
+import type { PictureInPictureMode } from '../../player/pip';
+import type { NotificationLimits } from '../../appearance/settings';
+import type { TopToolbarPreferences } from '../../appearance/top-toolbar';
 
 import type { SettingsStore } from '../../settings-store';
+import type { SidebarFilterPreferences } from '../../sidebar-filters';
 import type { Shortcut } from '../../keyboard-shortcut';
 import type { SyncedSettings } from './settings-data';
 
@@ -22,6 +26,7 @@ export interface PanelSettings {
   /** 预设格选一档时连强调色一起换（`@peach/appearance` 的 `chooseGlowPreset`）。 */
   accent: string;
   sidebarOrder: string[];
+  sidebarFilters?: SidebarFilterPreferences;
   batchSize: number;
   defaultSort: string;
   defaultSortDirection: string;
@@ -39,7 +44,11 @@ export interface PanelSettings {
   completionPrompt: boolean;
   searchRecommendations: boolean;
   ingestNotices: boolean;
+  ingestToasts: boolean;
+  browserNotices: boolean;
+  notificationLimits: NotificationLimits;
   showFeedbackButton: boolean;
+  topToolbar: TopToolbarPreferences;
   feedLimit: number;
   feedHideGroupCompilations: boolean;
   feedHideSoloCompilations: boolean;
@@ -48,14 +57,16 @@ export interface PanelSettings {
   hoverPreview: boolean;
   touchGestures: boolean;
   holdRate: number;
-  swipeMinutes: number;
+  swipeSeconds: number;
   doubleTapPercent: number;
   autoFullscreen: boolean;
   detailAutoplay: boolean;
+  playbackLoudness: boolean;
   autoChineseSubtitles: boolean;
   afterPlayback: AfterPlayback;
   resumeRestartPercent: number;
   miniplayer: boolean;
+  pictureInPictureMode: PictureInPictureMode;
   seekSeconds: number;
   relatedLimit: number;
   searchHistoryLimit: number;
@@ -95,7 +106,7 @@ export interface SettingsPanelHost {
   followInitialRanges: readonly Choice[];
   /** 视频封面默认大小跟着当前页走（首页与 JAV 各存一份），读写都归壳。 */
   videoLayout(): string;
-  setVideoLayout(layout: string): void;
+  setVideoLayout(layout: string): boolean | void;
   /** SFW 与增加对比度各有自己的键，不在 `appSettings` 里；改完壳调 `store.notify()`。 */
   censored(): boolean;
   setCensored(on: boolean): void;
@@ -123,3 +134,11 @@ export interface SettingsPanelApi {
   /** 已经打开时把某一块滚进视野（配色弹层的「详细设置」落到光晕参数）。 */
   reveal(selector: string): void;
 }
+
+export type SettingsSaveResult = 'saved' | 'local' | 'failed';
+export type SettingsSaveFeedback = () => (result: SettingsSaveResult) => void;
+
+export type SettingsEditorHost = SettingsPanelHost & {
+  saveLocal(write?: () => boolean | void): boolean;
+  feedback: SettingsSaveFeedback;
+};

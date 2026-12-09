@@ -2090,7 +2090,9 @@ class UpgradeRepairTests(unittest.TestCase):
         runs = {run.task_key: run for run in self.store.query(limit=20)}
         sample = runs['code-samples'].payload()
         self.assertEqual((sample['progress_code'], sample['progress_label']), ('stage.library.scanFiles', '扫描文件'))
-        self.assertEqual(sample['result_summary']['outcome'], legacy['outcome'])
+        self.assertEqual(sample['result_summary']['outcome'],
+                         '补上 2 部的样张（9 张）；跳过 1 部没有可问的官方站、3 部留到下一轮（已达到本轮查询次数上限）；'
+                         '还有 4 部待补，接着排下一轮')
         self.assertEqual([part['code'] for part in sample['result_summary']['outcome_parts']],
                          ['samplesLanded', 'semicolon', 'skipped', 'skipNoSite', 'listComma', 'skipDeferred',
                           'semicolon', 'remainingNext'])
@@ -2120,6 +2122,8 @@ class UpgradeRepairTests(unittest.TestCase):
             center = repair_center.snapshot(connection, {}, cloud_pending=0)
         self.assertEqual((receipt['rows'], receipt['attempts']), (4, 1))
         self.assertEqual(receipt['attempt_originals'], {'performer-alias-7.json': '登记 3 个别名'})
+        sample_original = receipt['originals'][str(runs['code-samples'].id)]
+        self.assertEqual(json.loads(sample_original['result_summary'])['outcome'], legacy['outcome'])
         original = receipt['originals'][str(runs['studio-mark'].id)]
         self.assertEqual((original['error'], json.loads(original['result_summary'])['outcome']),
                          ('服务重启，这一轮没有跑完', '官网未取得'))
@@ -2624,7 +2628,7 @@ class UpgradeRepairTests(unittest.TestCase):
         self.assertEqual(qualities(), {1: '1080P', 2: '1080P', 3: '720P', 4: '自定义',
                                        5: '2K', 6: '720P', 7: '2K', 8: '1080P', 9: '1080P', 10: 'low'})
         with self.database.read_connection() as connection:
-            bands = {row['k']: row['n'] for row in web_stats._bands(connection, 'ctx_quality', web_stats.QUALITY_BANDS)}
+            bands = {row['k']: row['n'] for row in web_stats._bands(connection, ('1=1', []), 'ctx_quality', web_stats.QUALITY_BANDS)}
         self.assertEqual((bands['1080P'], bands['2K'], bands['720P'], bands['low']), (4, 2, 2, 1))
         with self.database.read_connection() as connection:
             center = repair_center.snapshot(connection, {}, cloud_pending=0)

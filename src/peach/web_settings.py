@@ -40,6 +40,7 @@ _SIDEBAR_ORDER_BEFORE_AI = (
 #: 可以加进侧栏、但默认不在的入口。播放列表和沉浸模式都是从一条作品或一个索引里
 #: 发起的动作，常驻一格换来的是每次都要跳过它，所以归到这里等人自己加。
 OPTIONAL_SIDEBAR_KEYS = (
+    "series", "agencies",
     "playlists", "immerse",
     "stats", "review", "data-cleanup", "trash", "follow-manage", "quality",
 )
@@ -73,13 +74,14 @@ NAME_LANGUAGE_CHOICES = ("zh-CN", "ja", "en", "ja-local", "local-ja")
 #: 「想要」老片多久查一次、查几次放弃（`wants.cadence`）是定时查找读的，同样跟着账本走。
 #: 扫描与采集每趟向外部来源要多少（`library_processing.source_budget`）是后台任务读的，同样跟着账本走。
 SYNCED_SETTING_KEYS = frozenset({
-    "sidebarOrder", "manageOrder", "navigationOrders", "sortControls", "libraryOrder", "tableLayouts", "browsePreferences",
+    "sidebarOrder", "sidebarFilters", "manageOrder", "navigationOrders", "sortControls", "libraryOrder", "tableLayouts",
+    "browsePreferences",
     "followInitialDays", "postSetupTutorialDone",
     "organizeTemplates", "feedHideGroupCompilations", "feedHideSoloCompilations",
     "feedHideExcerpts", "searchHistoryLimit", "codePatterns", "performerNameLanguage", "taskSpeedMode",
     "interfaceLanguage", "javBrowserWantOnNoMatch", "wantStaleSearchDays", "wantStaleAttemptLimit",
     "sourceBudgetRequests", "sourceBudgetHours", "sourceBudgetGigabytes",
-    "javdbCoverFallback",
+    "javdbCoverFallback", "sourceTagsOriginal",
 })
 #: 「想要」两项节奏设置的键、档位校验与报错 code。
 WANT_CADENCE_KEYS = (
@@ -94,6 +96,11 @@ class SettingsContract(Protocol):
 
 
 DEFAULT_MANAGE_ORDER = ('stats', 'taste', 'cleanup', 'follow', 'activity', 'configuration')
+SIDEBAR_FILTER_CHOICES = {
+    'catalog': ('storage', 'duration', 'region', 'releaseYear', 'orientation', 'creators', 'contentTags', 'videoProperties',
+                'followingTags', 'rating', 'resolution', 'size', 'release'),
+    'follow': ('storage', 'duration', 'contentTags'),
+}
 NAVIGATION_ORDERS = {
     'review': ('metadata_fields', 'creator_tags', 'code_creators', 'western_identity', 'performer_avatars',
                'studio_logos', 'fc2_markings', 'fc2_similarity', 'video_endcards'),
@@ -157,6 +164,19 @@ def sort_controls_patch(raw):
                     or len(set(entries)) != len(entries)):
                 raise UserValueError('api.settings.sortControlsInvalid')
     return normalise_sort_controls(raw)
+
+
+def normalise_sidebar_filters(raw):
+    if not isinstance(raw, dict):
+        return {}
+    return {context: list(dict.fromkeys(key for key in raw[context] if isinstance(key, str) and key in allowed))
+            for context, allowed in SIDEBAR_FILTER_CHOICES.items() if isinstance(raw.get(context), list)}
+
+
+def sidebar_filters_patch(raw):
+    if not isinstance(raw, dict) or not raw or raw != normalise_sidebar_filters(raw):
+        raise UserValueError('api.settings.sidebarFiltersInvalid')
+    return raw
 
 
 def normalise_navigation_orders(raw):
@@ -368,6 +388,7 @@ def q_settings(contract: SettingsContract, _args=None) -> dict:
     cadence = wants.cadence_from(payload)
     return {
         "sidebarOrder": normalise_sidebar_order(sidebar_order),
+        **({"sidebarFilters": normalise_sidebar_filters(payload["sidebarFilters"])} if "sidebarFilters" in payload else {}),
         **({"manageOrder": normalise_manage_order(payload["manageOrder"])} if "manageOrder" in payload else {}),
         **({"navigationOrders": normalise_navigation_orders(payload["navigationOrders"])} if "navigationOrders" in payload else {}),
         **({"sortControls": normalise_sort_controls(payload["sortControls"])} if "sortControls" in payload else {}),
@@ -389,6 +410,7 @@ def q_settings(contract: SettingsContract, _args=None) -> dict:
         "taskSpeedMode": payload.get("taskSpeedMode", "standard"),
         "javBrowserWantOnNoMatch": payload.get("javBrowserWantOnNoMatch") is not False,
         "javdbCoverFallback": payload.get("javdbCoverFallback") is True,
+        "sourceTagsOriginal": payload.get("sourceTagsOriginal") is True,
         "wantStaleSearchDays": cadence.stale_every.days,
         "wantStaleAttemptLimit": cadence.attempt_limit,
         **source_budget_settings(payload),
@@ -423,6 +445,8 @@ def _source_budget_patch(body):
 
 def _navigation_patch(body):
     patch = {}
+    if "sidebarFilters" in body:
+        patch["sidebarFilters"] = sidebar_filters_patch(body["sidebarFilters"])
     if "navigationOrders" in body:
         patch["navigationOrders"] = navigation_orders_patch(body["navigationOrders"])
     if "sortControls" in body:
@@ -489,7 +513,9 @@ def w_settings(contract: SettingsContract, body) -> dict:
         if limit is None:
             raise UserValueError("api.settings.searchHistoryLimitInvalid", {"max": SEARCH_HISTORY_LIMIT_MAX})
         merged["searchHistoryLimit"] = limit
-    for key in [key for key, _kind in FEED_COMPILATION_SWITCHES] + ["javBrowserWantOnNoMatch", "javdbCoverFallback"]:
+    for key in [key for key, _kind in FEED_COMPILATION_SWITCHES] + [
+        "javBrowserWantOnNoMatch", "javdbCoverFallback", "sourceTagsOriginal",
+    ]:
         if key in body:
             if not isinstance(body[key], bool):
                 raise UserValueError("api.settings.switchNotBoolean", {"key": key})
@@ -512,6 +538,8 @@ def _write_settings(contract: SettingsContract, patch: dict) -> None:
         except (TypeError, ValueError):
             current = {}
         current = current if isinstance(current, dict) else {}
+        if "sidebarFilters" in patch:
+            patch["sidebarFilters"] = {**normalise_sidebar_filters(current.get("sidebarFilters")), **patch["sidebarFilters"]}
         if "navigationOrders" in patch:
             patch["navigationOrders"] = {**normalise_navigation_orders(current.get("navigationOrders")),
                                          **patch["navigationOrders"]}

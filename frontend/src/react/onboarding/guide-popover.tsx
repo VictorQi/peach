@@ -1,9 +1,9 @@
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { Button } from '@/components/base/buttons/button';
-import type { GuideStep } from '../../onboarding/guide-catalog';
+import type { GuidePopoverProps } from '../../onboarding/guide-driver';
 import { guideEntry } from '../../onboarding/guide-entry';
-import { RiRouteLine, RiArrowRightSLine } from '@remixicon/react';
+import { RiCursorLine, RiArrowRightSLine } from '@remixicon/react';
 import { Note } from '../components/note';
 import { SettingsDialogClose } from '../components/settings-dialog-close';
 import { useOverlayScrollbar } from '../components/overlay-scrollbar';
@@ -11,12 +11,9 @@ import { Disclosure } from '../settings/section';
 import { GuideFieldDetails } from './guide-help';
 import { t } from '../../i18n';
 import { InterfaceLocale } from '../interface-locale';
+import { cardClass } from '../components/card';
 
-interface Props {
-  step: GuideStep; position: number; total: number; missing: boolean;
-  next(skipped?: boolean): void; previous(): void; close(): void;
-}
-function GuidePopover({ step, position, total, missing, next, previous, close }: Props) {
+function GuidePopover({ step, position, total, missing, next, previous, close }: GuidePopoverProps) {
   const body = useOverlayScrollbar<HTMLDivElement>();
   const entry = guideEntry(step);
   return <div className="peach-guide-popover-content" onPointerDown={event => event.stopPropagation()}>
@@ -25,8 +22,8 @@ function GuidePopover({ step, position, total, missing, next, previous, close }:
       <SettingsDialogClose label={t('onboarding:guidePopover.endTour')} onPress={close} />
     </header>
     <div className="peach-guide-step-frame"><div ref={body} className="peach-guide-step-body flex flex-col gap-3 px-4 pb-4">
-      {entry ? <section aria-label={t('onboarding:guidePopover.howToOpen')} className="flex flex-col gap-2 rounded-xl bg-background-secondary-default p-3">
-        <div className="flex items-center gap-2 text-body-2-medium text-text-secondary"><RiRouteLine className="size-4 shrink-0" aria-hidden="true" />{t('onboarding:guidePopover.howToOpen')}</div>
+      {entry ? <section aria-label={t('onboarding:guidePopover.howToOpen')} className={cardClass({ radius: 'tile', padding: 'tile', className: 'flex flex-col gap-2' })}>
+        <div className="flex items-center gap-2 text-body-2-medium text-text-secondary"><RiCursorLine className="size-4 shrink-0" aria-hidden="true" />{t('onboarding:guidePopover.howToOpen')}</div>
         <ol className="flex flex-wrap items-center gap-x-1 gap-y-1 text-body-2-medium text-text-primary">
           {entry.path.map((label, index) => <li key={`${index}-${label}`} className="inline-flex items-center gap-1">
             {index ? <RiArrowRightSLine className="size-4 shrink-0 text-text-secondary" aria-hidden="true" /> : null}<span>{label}</span>
@@ -48,7 +45,7 @@ function GuidePopover({ step, position, total, missing, next, previous, close }:
 }
 
 /** Driver 负责定位，高亮说明的内容与控件由应用组件绘制。 */
-export function mountGuidePopover(wrapper: HTMLElement, arrow: HTMLElement, props: Props) {
+export function mountGuidePopover(wrapper: HTMLElement, arrow: HTMLElement, props: GuidePopoverProps) {
   const mount = document.createElement('div');
   wrapper.replaceChildren(mount, arrow);
   const root = createRoot(mount);

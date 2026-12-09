@@ -1,8 +1,8 @@
-# 运行与配置
+# Running and configuring Peach · 运行与配置
 
-本文讲在自己电脑上运行 Peach 时要知道的事：第一次怎么设置、配置页在哪、怎么从其他设备访问、怎么装 FFmpeg、哪些操作会真的删除文件。
+Released versions link to this address, so this page stays as an entry point. The content lives in the documents below; see the [documentation map](README.md) for everything.
 
-用 Windows 测试包的，先看 [Windows 测试版](TESTING_DESKTOP.md)；从源码运行的，按下面的步骤安装。文末「维护者参考」是给在源码上开发、打包和发布的人看的，普通使用可以跳过。
+已发行版本的界面、设置文件和发布说明链接到这个地址，所以这里保留一页入口。内容在下面的文档里；全部文档见 [文档地图](zh-CN/README.md)。
 
 ## 从源码运行（Windows、macOS）
 

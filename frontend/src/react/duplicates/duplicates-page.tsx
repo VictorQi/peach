@@ -1,3 +1,4 @@
+import { cx } from '@/utils/cx';
 /* 重复文件页：同番号、时长相近、分卷标记一致的几份文件归成一组，每组挑一个留下。
  *
  * 顶上一块汇总、一条批量保留的玻璃条，下面每组一张卡：组头有勾选框、判据与可回收多少，行里是
@@ -8,6 +9,7 @@
  * 重新出现，并标出新加入的那几份。保留过的组在「已保留」视图里，能逐组或成批取消保留。
  * 所有成批的动作都先弹窗，回执带撤销（`components/bulk-action.ts`）。 */
 import { useState, type ReactNode } from 'react';
+import { ImageWithFallback } from '../components/image-with-fallback';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { confirmModal, MEDIA_SOURCE_ICONS } from '@peach/legacy/ui';
 import { fmtDur, fmtSize, LOC } from '@peach/legacy/core';
@@ -25,6 +27,7 @@ import { FilterGlassRows, FilterActionButton, FilterSearch, SelectAllButton } fr
 import { useQueueSort } from '../components/queue-sort';
 import { SortKeys } from '../entity-filter/entity-filter-page';
 import { Note } from '../components/note';
+import { QueryErrorNote } from '../components/query-error-note';
 import { enterPageSelection, exitPageSelection, usePageSelection } from '../components/page-selection';
 import { useRectangleSelection, type RectangleCommit } from '../components/rectangle-selection';
 import { SelectionDock } from '../components/selection-dock';
@@ -44,19 +47,17 @@ import {
   type DuplicateFile, type DuplicateGroup, type KeepRule,
 } from './duplicates';
 import { t } from '../../i18n';
-import { RiCheckboxLine, RiDeleteBinLine, RiPlayLine, RiRestartLine, RiSaveLine } from '@remixicon/react';
+import { RiRestartLine, RiSaveLine } from '@remixicon/react';
+import { DeleteIcon, OpenDetailsIcon, SelectItemsIcon } from '../components/action-icons';
 import { useWorkContextMenu, type WorkContextOperation } from '../components/work-context-menu';
 
 const PLAY = spriteGlyph('play');
 const STACK = spriteGlyph('file-stack');
 
-const GROUP = cardClass({
-  padding: 'none', radius: 'surface',
-  className: 'mb-6 overflow-hidden dark:bg-background-primary-default',
-});
-const MARK = 'rounded-sm px-1.5 py-px text-caption-1-regular leading-5';
-const FLAG = 'rounded-sm px-2 py-0.5 text-caption-1-regular leading-5';
-const MONO = 'font-mono text-caption-1-regular leading-5 text-text-secondary';
+const GROUP = cx(cardClass({ padding: 'none', radius: 'surface', className: 'mb-6 overflow-hidden' }), 'bg-group-surface');
+const MARK = 'inline-flex h-6 items-center rounded-sm px-1.5 text-caption-1-regular';
+const FLAG = 'rounded-sm px-2 py-0.5 text-caption-1-regular';
+const MONO = 'font-mono text-caption-1-regular text-text-secondary';
 
 /** 改完之后要重读的几份：待处理与已保留两份分组，和数据管理页那张回收站读数。 */
 const refresh = () => {
@@ -117,24 +118,26 @@ const unkeepAction = (label: string): BulkAction<DuplicateGroup> => ({
 interface Disposal { groups: readonly DuplicateGroup[]; keep: KeepRule; key: string }
 
 function evidenceFlag(group: DuplicateGroup) {
-  if (group.identical) return <span className={`${FLAG} text-(--keep)`}>{t('cleanup:duplicates.sha1Match')}</span>;
-  return <span className={`${FLAG} text-text-secondary`}>
+  if (group.identical) return <span className={cx(FLAG, 'text-notification-success-foreground')}>{t('cleanup:duplicates.sha1Match')}</span>;
+  return <span className={cx(FLAG, 'text-text-secondary')}>
     {group.evidence === 'same_code_short_copy' ? t('cleanup:duplicates.sameCodeShorter') : t('cleanup:duplicates.byDuration')}
   </span>;
 }
 
 /** 一份副本，名称与路径沿用复核页的差异高亮。 */
-function FileRow({ file, reference, openItem, selected, onSelect, onTrash, busy }: {
+function FileRow({ file, reference, openItem, selected, onSelect, onKeep, onTrash, busy }: {
   file: DuplicateFile; reference?: DuplicateFile; openItem(id: number): void;
   selected: boolean; onSelect?: (on: boolean) => void;
-  onTrash?: () => void; busy: boolean;
+  onKeep?: () => void; onTrash?: () => void; busy: boolean;
 }) {
   const menu = useWorkContextMenu();
   const open = () => openItem(file.id);
-  const operations: WorkContextOperation[] = [{ id: 'open', label: t('catalog:mediaActions.open'), icon: RiPlayLine, run: open }];
+  const operations: WorkContextOperation[] = [{ id: 'open', label: t('catalog:mediaActions.open'), icon: OpenDetailsIcon, run: open }];
   if (onSelect) operations.push({ id: 'select', label: t(selected ? 'catalog:mediaActions.deselect' : 'catalog:mediaActions.select'),
-    icon: RiCheckboxLine, run: () => onSelect(!selected) });
-  if (onTrash) operations.push({ id: 'trash', label: t('cleanup:duplicates.moveToTrash'), icon: RiDeleteBinLine,
+    icon: SelectItemsIcon, run: () => onSelect(!selected) });
+  if (onKeep) operations.push({ id: 'keep', label: t('cleanup:duplicates.keepThisFile'), icon: RiSaveLine,
+    disabled: busy, run: onKeep });
+  if (onTrash) operations.push({ id: 'trash', label: t('cleanup:duplicates.moveToTrash'), icon: DeleteIcon,
     danger: true, disabled: busy, run: onTrash });
   const context = { key: file.id, operations };
   const location = LOC[file.location] || file.location || file.drive;
@@ -147,32 +150,39 @@ function FileRow({ file, reference, openItem, selected, onSelect, onTrash, busy 
       <button type="button" onClick={open} aria-label={t('cleanup:duplicates.previewFile', { name: file.name })}
         className="relative row-span-2 inline-grid aspect-16/10 w-full cursor-pointer place-items-center overflow-hidden rounded-2lg bg-media-placeholder text-text-secondary">
         <PLAY aria-hidden className="size-6" />
-        <img key={file.cover_version || thumbnail} src={file.has_cover ? coverUrl(file, 2) : thumbnail} alt="" loading="lazy"
-          data-drop="self" data-fallbacks={file.has_cover ? thumbnail : undefined}
+        <ImageWithFallback src={file.has_cover ? coverUrl(file, 2) : thumbnail} alt="" loading="lazy"
+          fallbacks={file.has_cover ? [thumbnail] : undefined}
           className="absolute inset-0 size-full object-contain" />
       </button>
       <span className="flex min-w-0 items-start gap-2 max-duplicate-narrow:col-start-2 max-duplicate-narrow:-col-end-1">
-        {onSelect ? <Checkbox slot={null} aria-label={t('cleanup:duplicates.selectFile', { name: file.name })}
-          isSelected={selected} onChange={onSelect} /> : null}
-        <span className="flex min-w-0 flex-1 flex-wrap items-start gap-x-2 gap-y-1">
+        {/* 勾选框对齐文件名第一行的中线：文件名按钮上下各留 2px，第一行总是 24px（与标记、「保留此文件」同高），标记折到下一行时也一样；勾选框坐在同高的格里居中。 */}
+        {onSelect ? <span className="flex h-6 shrink-0 items-center">
+          <Checkbox slot={null} aria-label={t('cleanup:duplicates.selectFile', { name: file.name })}
+            isSelected={selected} onChange={onSelect} />
+        </span> : null}
+        <span className="flex min-h-6 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           <FilenameComparison value={file.name} reference={reference?.name} onOpen={open} />
           {file.is_largest || file.is_longest || file.is_new
             ? <span className="flex max-w-full flex-wrap gap-1">
-                {file.is_new ? <i className={`${MARK} not-italic bg-background-primary-hover text-text-primary`}>{t('cleanup:duplicates.newCopy')}</i> : null}
-                {file.is_largest ? <i className={`${MARK} not-italic bg-background-primary-hover text-text-secondary`}>{t('cleanup:duplicates.largest')}</i> : null}
-                {file.is_longest ? <i className={`${MARK} not-italic bg-(--keep)/22 text-(--keep)`}>{t('cleanup:duplicates.longest')}</i> : null}
+                {file.is_new ? <i className={cx(MARK, 'not-italic bg-background-primary-hover text-text-primary')}>{t('cleanup:duplicates.newCopy')}</i> : null}
+                {file.is_largest ? <i className={cx(MARK, 'not-italic bg-background-primary-hover text-text-secondary')}>{t('cleanup:duplicates.largest')}</i> : null}
+                {file.is_longest ? <i className={cx(MARK, 'not-italic bg-notification-success-background text-notification-success-foreground')}>{t('cleanup:duplicates.longest')}</i> : null}
               </span>
             : null}
+          {onKeep ? <Button size="xs" variant="secondary" className="shrink-0" data-duplicate-keep-file="" data-copy-interact=""
+            disabled={busy} onClick={onKeep} aria-label={t('cleanup:duplicates.keepNamedFile', { name: file.name })}>
+            <span className="text-caption-1-regular" data-copy-key="cleanup.duplicates.keepThisFile">{t('cleanup:duplicates.keepThisFile')}</span>
+          </Button> : null}
         </span>
       </span>
-      <span className={`${MONO} flex min-w-0 items-center gap-1.5`}>
+      <span className={cx(MONO, 'flex min-w-0 items-center gap-1.5')}>
         <SourceMark mark={MEDIA_SOURCE_ICONS[file.location] || 'database'} />
         <span title={location} className="min-w-0 truncate">{location}</span>
       </span>
       <span className={MONO}>{fmtSize(file.size || 0)}</span>
       <span className={MONO}>{fmtDur(file.duration)}</span>
       {/* 路径整条折行显示：同一组的几份常只在中段不同，截断会让它们看起来一模一样。 */}
-      <span className={`${MONO} col-start-2 -col-end-1 min-w-0 pt-0.5 wrap-anywhere max-duplicate-narrow:col-span-full`}>
+      <span className={cx(MONO, 'col-start-2 -col-end-1 min-w-0 pt-0.5 wrap-anywhere max-duplicate-narrow:col-span-full')}>
         <ComparisonText value={file.path ?? ''} reference={reference?.path ?? undefined} />
       </span>
     </div>
@@ -245,16 +255,16 @@ export function DuplicatesPage({ openItem, toast, failure }: DuplicatesProps) {
   /* 浮层上的排序键：按每组可回收的体积排，在本页排，不发请求。 */
   const order = useQueueSort<DuplicateGroup>('duplicates', { size: (group) => Number(group.reclaimable || 0) });
   const keptView = view === 'kept';
-  const data = keptView ? kept.data : duplicates.data;
-  const failed = keptView ? kept.error : duplicates.error;
+  const active = keptView ? kept : duplicates;
+  const data = active.data;
   if (!data) {
     /* 第一次切到「已保留」要读一趟：沿用整页那张骨架，不让浮层连同下面的分组一起空掉。 */
-    if (keptView && kept.isPending) return <div role="status" aria-label={t('shell:spinner.loading')} aria-busy="true">
-      <div aria-hidden="true" inert dangerouslySetInnerHTML={{ __html: duplicatesSkeleton() }} />
+    if (active.isPending) return <div role="status" aria-label={t('shell:spinner.loading')} aria-busy="true">
+      <div aria-hidden="true" inert dangerouslySetInnerHTML={{ __html: duplicatesSkeleton(view) }} />
     </div>;
     return (
       <div className="mx-auto w-full max-w-board">
-        <Note tone="error" title={t('cleanup:duplicates.loadFailed')}>{failed ? errorMessage(failed) : t('cleanup:duplicates.listUnavailable')}</Note>
+        <QueryErrorNote titleKey="cleanup:duplicates.loadFailed" query={active} />
       </div>
     );
   }
@@ -287,6 +297,7 @@ export function DuplicatesPage({ openItem, toast, failure }: DuplicatesProps) {
         count: ids.length, groups: chosenGroups.length, keep: KEEP_LABELS[rule] ?? KEEP_LABELS.largest, size: fmtSize(victimBytes(chosenGroups, ids)) })
         + t('shell:bulkAction.canUndo'),
       confirmLabel: t('cleanup:duplicates.moveToTrash'),
+      danger: rule === 'all',
       holdToConfirm: true,
       onConfirm: () => { setPending(key); return dispose.mutateAsync(ids) },
     });
@@ -299,16 +310,19 @@ export function DuplicatesPage({ openItem, toast, failure }: DuplicatesProps) {
       return next;
     });
   };
-  const runFiles = (group: DuplicateGroup, key: string, files: ReadonlySet<number> = pickedFiles) => {
+  const runFiles = (group: DuplicateGroup, key: string, { files = pickedFiles, keeper }: {
+    files?: ReadonlySet<number>; keeper?: DuplicateFile;
+  } = {}) => {
     if (pending) return;
-    const ids = group.files.filter((file) => files.has(file.id)).map((file) => file.id);
+    const ids = group.files.filter(file => keeper ? file.id !== keeper.id : files.has(file.id)).map(file => file.id);
     if (!ids.length) return;
+    const summary = { count: ids.length, size: fmtSize(victimBytes([group], ids)) };
+    const body = keeper ? t('cleanup:duplicates.keepThisFileBody', { ...summary, name: keeper.name })
+      : t('cleanup:duplicates.selectedTrashBody', { ...summary, remaining: group.files.length - ids.length });
     void confirmModal({
-      title: t('cleanup:duplicates.moveToTrash'),
-      body: t('cleanup:duplicates.selectedTrashBody', {
-        count: ids.length, remaining: group.files.length - ids.length, size: fmtSize(victimBytes([group], ids)),
-      }) + t('shell:bulkAction.canUndo'),
-      confirmLabel: t('cleanup:duplicates.moveToTrash'), holdToConfirm: true,
+      title: keeper ? t('cleanup:duplicates.keepThisFile') : t('cleanup:duplicates.moveToTrash'),
+      body: body + t('shell:bulkAction.canUndo'),
+      confirmLabel: t('cleanup:duplicates.moveToTrash'), danger: ids.length === group.files.length, holdToConfirm: true,
       onConfirm: () => { setPending(key); return dispose.mutateAsync(ids) },
     });
   };
@@ -334,6 +348,7 @@ export function DuplicatesPage({ openItem, toast, failure }: DuplicatesProps) {
   return (
     <div className="mx-auto w-full max-w-board pb-10.5">
       {menu.menu}
+      {active.error ? <QueryErrorNote titleKey="cleanup:duplicates.loadFailed" query={active} /> : null}
       {/* 首页那副两排玻璃浮层：上排批量动作与换视图，下排读数加「全选本页」。 */}
       <FilterGlassRows label={keptView ? t('cleanup:duplicates.keptLabel') : t('cleanup:duplicates.bulkKeep')}
         topLabel={keptView ? t('cleanup:duplicates.keptLabel') : t('cleanup:duplicates.bulkKeep')}
@@ -397,7 +412,7 @@ export function DuplicatesPage({ openItem, toast, failure }: DuplicatesProps) {
             const context = () => {
               const operations: WorkContextOperation[] = [
                 { id: 'select', label: groupSelected ? t('catalog:mediaActions.deselect') : t('cleanup:duplicates.selectGroup', { code: group.code }),
-                  icon: RiCheckboxLine, run: () => toggle(group, !groupSelected) },
+                  icon: SelectItemsIcon, run: () => toggle(group, !groupSelected) },
                 { id: 'keep', label: t(keptView ? 'cleanup:duplicates.unkeep' : 'cleanup:duplicates.keepAll'),
                   icon: keptView ? RiRestartLine : RiSaveLine, disabled: !!pending, run: () => keepOne(group, key('keep'), !keptView) },
               ];
@@ -409,7 +424,7 @@ export function DuplicatesPage({ openItem, toast, failure }: DuplicatesProps) {
                   ['all', t('cleanup:duplicates.trashGroup')],
                 ] as [KeepRule, string][];
                 for (const [rule, label] of rules) operations.push({ id: rule, label,
-                  icon: rule === 'all' ? RiDeleteBinLine : RiSaveLine, danger: rule === 'all', disabled: !!pending,
+                  icon: rule === 'all' ? DeleteIcon : RiSaveLine, danger: rule === 'all', disabled: !!pending,
                   run: () => run({ groups: one, keep: rule, key: key(rule) }) });
               }
               return { key: groupKey(group), operations };
@@ -417,28 +432,28 @@ export function DuplicatesPage({ openItem, toast, failure }: DuplicatesProps) {
             return (
               <section key={groupKey(group)} aria-label={group.code} className={GROUP}
                 data-board-selected={picked.has(groupKey(group)) || undefined}>
-                <div data-duplicate-group-tools="" data-rectangle-key={groupKey(group)} className="flex flex-wrap items-center gap-3 bg-background-tertiary-default p-5 max-compact:p-4 dark:bg-background-secondary-default"
+                <div data-duplicate-group-tools="" data-rectangle-key={groupKey(group)} className="flex flex-wrap items-center gap-3 bg-group-header p-5 max-compact:p-4"
                   onContextMenu={event => menu.onContextMenu(event, context())}
                   onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) menu.onKeyDown(event, context()) }}>
                   <Checkbox slot={null} aria-label={t('cleanup:duplicates.selectGroup', { code: group.code })}
                     isSelected={picked.has(groupKey(group))} onChange={(on) => toggle(group, on)} />
                   <b className="text-title-2-medium text-text-primary">{group.code}</b>
-                  <span className="font-mono text-caption-1-regular leading-5 text-text-primary">
+                  <span className="font-mono text-caption-1-regular text-text-primary">
                     {t('cleanup:duplicates.groupDetail', { count: Number(group.count || 0), size: fmtSize(group.reclaimable) })}
                   </span>
                   {evidenceFlag(group)}
                   {group.new_files
-                    ? <span className={`${FLAG} text-text-primary`}>{t('cleanup:duplicates.newFiles', { count: group.new_files })}</span>
+                    ? <span className={cx(FLAG, 'text-text-primary')}>{t('cleanup:duplicates.newFiles', { count: group.new_files })}</span>
                     : null}
                   {group.cross_drive
-                    ? <span className={`${FLAG} text-text-secondary`}>{t('cleanup:duplicates.crossDrive', { drives: group.drives.join(' ') })}</span>
+                    ? <span className={cx(FLAG, 'text-text-secondary')}>{t('cleanup:duplicates.crossDrive', { drives: group.drives.join(' ') })}</span>
                     : null}
                   <span className="ml-auto flex flex-wrap gap-2 max-compact:ml-0 max-compact:w-full">
                     {keptView
                       ? <Button variant="secondary" size="small" {...busy(key('unkeep'))}
                           onClick={() => keepOne(group, key('unkeep'), false)}>{t('cleanup:duplicates.unkeep')}</Button>
                       : <>
-                          <Button variant="danger" size="small" {...busy(key('files'))}
+                          <Button variant="secondary" size="small" {...busy(key('files'))}
                             disabled={pending !== '' || !group.files.some((file) => pickedFiles.has(file.id))}
                             onClick={() => runFiles(group, key('files'))}>
                             {t('cleanup:duplicates.trashSelectedFiles', { count: group.files.filter((file) => pickedFiles.has(file.id)).length })}
@@ -455,7 +470,7 @@ export function DuplicatesPage({ openItem, toast, failure }: DuplicatesProps) {
                           ))}
                           <Button variant="secondary" size="small" {...busy(key('keep'))}
                             onClick={() => keepOne(group, key('keep'), true)}>{t('cleanup:duplicates.keepAll')}</Button>
-                          <Button variant="danger" size="small" {...busy(key('all'))}
+                          <Button variant="secondary" size="small" {...busy(key('all'))}
                             onClick={() => run({ groups: one, keep: 'all', key: key('all') })}>{t('cleanup:duplicates.trashGroup')}</Button>
                         </>}
                   </span>
@@ -465,7 +480,9 @@ export function DuplicatesPage({ openItem, toast, failure }: DuplicatesProps) {
                   {group.files.map((file) => <FileRow key={file.id} file={file}
                   reference={group.files.find(other => other.id !== file.id)} openItem={openItem}
                   selected={pickedFiles.has(file.id)} onSelect={keptView ? undefined : (on) => selectFile(file.id, on)}
-                  busy={!!pending} onTrash={keptView ? undefined : () => runFiles(group, key('files'), new Set([file.id]))} />)}
+                  busy={!!pending}
+                  onKeep={keptView || group.files.length < 2 ? undefined : () => runFiles(group, key('keep-file'), { keeper: file })}
+                  onTrash={keptView ? undefined : () => runFiles(group, key('files'), { files: new Set([file.id]) })} />)}
                 </DuplicateFileSelection>
               </section>
             );
@@ -474,7 +491,7 @@ export function DuplicatesPage({ openItem, toast, failure }: DuplicatesProps) {
           ? <EmptyState icon={STACK} title={t('cleanup:duplicates.noMatches')}
               actions={<Button size="small" onClick={() => setQuery('')}>{t('catalog:shared.clearFilters')}</Button>}>{null}</EmptyState>
         : keptView
-          ? <EmptyState icon={STACK} title={t('cleanup:duplicates.keptEmptyTitle')}>{t('cleanup:duplicates.keptEmptyBody')}</EmptyState>
+          ? <EmptyState icon={STACK} title={t('cleanup:duplicates.keptEmptyTitle')} />
           : <EmptyState icon={STACK} title={t('cleanup:duplicates.emptyTitle')}>{t('cleanup:duplicates.emptyBody')}</EmptyState>}
       {groups.length > 0 && data.total > groups.length
         ? <p className="text-center text-caption-1-regular text-text-secondary">

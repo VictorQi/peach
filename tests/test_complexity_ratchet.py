@@ -36,7 +36,7 @@ LIMIT = 30
 
 #: 键是 `<仓库相对路径>:<限定名>`，值是当前的分支数，只能往下改。
 BASELINE: dict[str, int] = {
-    "src/peach/junk.py:_scored_candidates": 44,
+    "src/peach/junk.py:_scored_candidates": 42,
     "scripts/localize_performer_names.py:collect": 63,
     "src/peach/web_resource_sync.py:_resource_orphan_plan": 50,
     "src/peach/web_review.py:_review_rows": 38,
@@ -49,7 +49,6 @@ BASELINE: dict[str, int] = {
     "src/peach/web_catalog.py:q_item": 38,
     "src/peach/web_follow.py:_follow_author_rows": 30,
     "src/peach/taste_history.py:_taste_analysis": 34,
-    "src/peach/web_catalog.py:catalog_filter": 36,
     "scripts/audit_domain_codes.py:collect": 39,
     "scripts/harvest_social_avatars.py:harvest_entity": 36,
     "scripts/merge_duplicate_identities.py:collect_repeated_projections": 34,
@@ -75,8 +74,8 @@ ACCEPTED: dict[str, tuple[int, str]] = {
     "src/peach/web_library_processing.py:w_library_processing": (
         36, "同一处理请求的重试范围、流量授权、恢复参数、自动触发标记和文件版本须与实际派发的任务一起记录"),
     "src/peach/jav_cover_fetch.py:run": (
-        50, "批处理的主循环：每个番号依次量本机尺寸、择优、比较、落盘、记日志，统计、日志行"
-            "和出错后换新的连接池在整轮里共用，逐段拆开只是把这几样来回传"),
+        49, "批处理的主循环：逐片校验磁盘、建立有界来源会话、调用封面比较、登记成功或失败。"
+            "任务进度、日志行与停止状态贯穿整批，单片失败后继续并保留已取得记录"),
     "scripts/probe.py:run": (
         41, "媒体批处理：选择允许读取的资产、检查垃圾、并行探测、串行提交与重判共用日志、"
             "停止标志和磁盘闸门；提交后的资产列表必须跨缓冲批次保留，拆散会割裂中止时的收尾"),
