@@ -906,7 +906,8 @@ describe('设计决定：作品卡、管理页与复核', () => {
       await page.waitForFunction(() => document.activeElement === document.getElementById('tutorialBtn'));
       await page.goto(new URL('/settings/maintenance', page.url()).href);
       await page.getByRole('region', { name: '新手教程', exact: true }).getByRole('button', { name: '重新打开', exact: true }).click();
-      await dialog.getByRole('button', { name: '再看一遍', exact: true }).first().waitFor();
+      await dialog.getByRole('button', { name: '开始快速导览', exact: true }).waitFor();
+      assert.equal(await dialog.getByRole('button', { name: '结束教程', exact: true }).count(), 0);
       await dialog.getByRole('button', { name: '关闭新手教程', exact: true }).click();
       await page.goto(new URL('/', page.url()).href);
       await page.locator('#grid').waitFor();
