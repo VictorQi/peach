@@ -25,7 +25,7 @@ description: Peach 代码任务开工，以及创建、提交、集成或回收�
 5. 落后 `master` 不自己 rebase 重验：`ready` 只报出落后几个提交，`integrate` 在锁内 rebase、补验并推送。CI 回执在集成时重新查询，不签成本机环境记录。
 6. 协调者执行 `integrate --branch <分支>`；入口核对开放 PR 的提交与工作者 HEAD、目标分支一致，PR 头的 Test 已失败时拒收。等成功退出并核对主线提交，再做适用重启和运行核验。锁忙交入口等待。两边都改的 `web/dist` 由入口重建并补提交，`CHANGELOG.md` 按并集合并，重复分组由入口并成一组；源码同文件重叠、冲突或补验失败照旧停下。不手工 merge 绕过，不把分支交接当成验收完成。
 
-主检出 master 的直接提交与手工 merge 由 hook 拒收。发布按 `docs/TESTING.md`「每次发版检查」区分本机交付与公开发行；不把发版自动解释为升级全部依赖或增加交付平台。必要安全修复、已验证代码与实际安装效果分别核对，不用测试数量代替交付。公开定版、标签与发布仍使用 `scripts/release_tag.py`。
+主检出 master 的直接提交与手工 merge 由 hook 拒收。发布按 `docs/TESTING.md`「每次发版检查」区分本机交付与公开发行；分别核对必要安全修复、代码验证与安装效果。依赖升级和平台范围按交付目标。公开定版、标签与发布仍使用 `scripts/release_tag.py`。
 minor 定版前由智能体按 `release_notices.py` 的规则逐条审阅公告与更新日志，写 `build/release-notice-review.json`，不交用户判断；没有有效审阅 `--bump` 拒绝。
 
 推送后核对分支头 SHA 与工作流运行，使用 `gh run watch --exit-status` 等待结果并继续已授权的合入；不拿旧 PR 状态或 Release 成功代替 Test。失败先取日志和制品，同提交本地通过只能说明尚未复现，重试只限失败作业并保留首败原因；不同失败反复出现时先定位，不循环重试到绿。
