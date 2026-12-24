@@ -1,4 +1,4 @@
-/* 新作那一行的卡片区，首页与资料页共用：画进壳留好的 `section.feednew` 宿主里，卡片是壳拼的
+/* 资料页新作那一行的卡片区：画进壳留好的 `section.feednew` 宿主里，卡片是壳拼的
  * 那一份模板（`feedNewCardHtml`）。忽略的那条当场消失，已看过的留在原位只是变淡，想要那颗键
  * 按下去换成填实的星；三样都直接改这一行的节点，不重画整行——重画会把横滚的位置和自动滚动
  * 一起打回起点。一条都没有就整块不出。 */
@@ -151,7 +151,7 @@ export function FeedNewRow({ feedNew, host, wire, act, settled, error, retry, de
       });
       return;
     }
-    const link = (event.target as Element).closest<HTMLAnchorElement>('a.feednewopen, a.feednewall');
+    const link = (event.target as Element).closest<HTMLAnchorElement>('a.feednewopen');
     if (link && actions && !event.button && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       event.preventDefault(); actions.navigate(link.getAttribute('href')!); return;
     }
@@ -223,7 +223,7 @@ export function FeedNewRow({ feedNew, host, wire, act, settled, error, retry, de
     { action: bulkAction('want', t('catalog:javSelection.addToWants'), 'unwant'), cards: pickedCards.filter(card => card.querySelector('[data-feed-action="want"]')) },
     { action: bulkAction('ignore', t('shell:feedNew.ignore')), cards: pickedCards },
   ];
-  // 这一行显示着、封面还在排队的那几部一键插队：首页与女优页各是一行，各管自己的。宿主在 Tailwind 作用域外，
+  // 这一行显示着、封面还在排队的那几部一键插队：只处理当前资料页的卡片。宿主在 Tailwind 作用域外，
   // 提示条与进度条套一层 `peach-react` 进去（与骨架同一个写法）。
   if (deferred) return null;
   if (error) return <RetryNote message={error} onRetry={() => retry?.()} />;

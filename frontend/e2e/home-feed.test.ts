@@ -1,7 +1,4 @@
-/* 首页那一行新作（`feed-new` 岛）：卡上两颗键、收完整块藏起、换筛选保留、合集开关改了重取。
- *
- * 骨架与它在哪些页面上出现在 `home-loading.test.ts`、`smoke.test.ts`；封面取景在 `feed-cover.test.ts`；
- * 资料页那一行与它同一个组件，取数与「刚订上等那一轮跑完再重取」在 `test/react/entity-page.test.tsx`。 */
+import { performerPath, preparePerformer } from './home-discoveries-fixture.ts';
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
@@ -21,9 +18,9 @@ const item = (id: number) => ({
 
 interface Feed { reads: string[]; writes: Record<string, unknown>[]; items: number[] }
 
-/** 发现列表与两颗键的写接口各给一份桩；首页挂上桩之后重载一次，从第一趟取数起就接住。 */
-async function openHome(browser: Browser): Promise<Visit & { feed: Feed; server: Server }> {
-  const opened = await visit(browser, '/', DESKTOP, prepareKnownHomeFeed);
+// 在资料页第一次取数之前装好读写桩。
+async function openPerformer(browser: Browser): Promise<Visit & { feed: Feed; server: Server }> {
+  const opened = await visit(browser, '/stats', DESKTOP, preparePerformer);
   const { page } = opened;
   const feed: Feed = { reads: [], writes: [], items: [1, 2] };
   await page.route(/\/api\/feeds\/discoveries\?/, (route) => {
@@ -35,15 +32,15 @@ async function openHome(browser: Browser): Promise<Visit & { feed: Feed; server:
     return route.fulfill({ json: { ok: true } });
   });
   const server = await stubServer(page);
-  await page.reload({ waitUntil: 'load' });
-  await expectBody(page, '/', [page.locator('#feedNew [data-feed-id="2"]')]);
+  await page.goto(new URL(performerPath, page.url()).href, { waitUntil: 'load' });
+  await expectBody(page, performerPath, [page.locator('[data-feed-new] [data-feed-id="2"]')]);
   await settle(page);
   return { ...opened, feed, server };
 }
 
 /** 卡上那两颗键藏在悬停工具里：先移上去再点。 */
 async function press(page: Page, id: number, action: string): Promise<void> {
-  const card = page.locator(`#feedNew [data-feed-id="${id}"]`);
+  const card = page.locator(`[data-feed-new] [data-feed-id="${id}"]`);
   await card.hover();
   await card.locator(`[data-feed-action="${action}"]`).click();
 }
@@ -53,51 +50,57 @@ async function until(page: Page, condition: () => boolean, message: string): Pro
   assert.ok(condition(), message);
 }
 
-describe('首页新作那一行', () => {
+describe('首页与人物页的新作范围', () => {
   let browser: Browser;
   before(async () => { browser = await launch() });
   after(async () => { await browser?.close() });
 
+  for (const viewport of VIEWPORTS) it(`${viewport.name}：即使上次有新作，首页也直接显示馆藏且不请求新作`, async () => {
+    let reads = 0;
+    const opened = await visit(browser, '/', viewport, async page => {
+      await prepareKnownHomeFeed(page);
+      await page.route('**/api/feeds/discoveries?*', route => {
+        reads++;
+        return route.fulfill({ json: { ok: true, items: [], more: false } });
+      });
+    });
+    try {
+      await opened.page.locator('#grid [data-media-card]').first().waitFor();
+      await settle(opened.page);
+      assert.equal(reads, 0);
+      assert.equal(await opened.page.locator('#feedNew').count(), 0);
+      assert.deepEqual(opened.problems, []);
+    } finally { await opened.close(); }
+  });
+
   it('标为已看过留在原位变淡，不想看当场消失，收完整块藏起；请求体只带这一条', { timeout: 60_000 }, async () => {
-    const opened = await openHome(browser);
+    const opened = await openPerformer(browser);
     const { page, feed } = opened;
     try {
-      // 进页那几步里目录可能连画两遍（设置、片库名单晚到），每一遍都可能重取一趟；只量取的是哪一份。
-      assert.ok(feed.reads.length >= 1, '首页那一行没有取数');
-      assert.deepEqual(new Set(feed.reads), new Set(['?limit=12']), '首页那一行不分人，只带条数');
+      assert.ok(feed.reads.length >= 1, '资料页没有取数');
+      for (const search of feed.reads) {
+        assert.deepEqual(Object.fromEntries(new URLSearchParams(search)), { limit: '12', entity: '90101' });
+      }
       await press(page, 2, 'read');
-      await page.locator('#feedNew [data-feed-id="2"].isread').waitFor({ timeout: 5_000 });
+      await page.locator('[data-feed-new] [data-feed-id="2"].isread').waitFor({ timeout: 5_000 });
       await press(page, 1, 'ignore');
-      await page.locator('#feedNew [data-feed-id="1"]').waitFor({ state: 'detached', timeout: 5_000 });
-      assert.equal(await page.locator('#feedNew').isHidden(), false, '还剩一张就不该藏起');
+      await page.locator('[data-feed-new] [data-feed-id="1"]').waitFor({ state: 'detached', timeout: 5_000 });
+      assert.equal(await page.locator('[data-feed-new]').isHidden(), false, '还剩一张就不该藏起');
       assert.deepEqual(feed.writes, [{ action: 'read', ids: [2] }, { action: 'ignore', ids: [1] }]);
       await press(page, 2, 'ignore');
-      await page.locator('#feedNew').waitFor({ state: 'hidden', timeout: 5_000 });
-      assert.equal(await page.locator('#feedNew [data-feed-id]').count(), 0);
+      await page.locator('[data-feed-new]').waitFor({ state: 'hidden', timeout: 5_000 });
+      assert.equal(await page.locator('[data-feed-new] [data-feed-id]').count(), 0);
       assert.deepEqual(opened.problems, []);
     } finally {
       await opened.close();
     }
   });
 
-  it('在目录页里换筛选保留新作与宿主；设置里改了合集开关重取一次', { timeout: 60_000 }, async () => {
-    const opened = await openHome(browser);
+  it('人物页已显示新作时切换合集设置，只刷新一次并替换旧卡片', { timeout: 60000 }, async () => {
+    const opened = await openPerformer(browser);
     const { page, feed, server } = opened;
     try {
-      const host = await page.locator('#feedNew').elementHandle();
       const booted = feed.reads.length;
-      feed.items = [1, 2, 3];
-      await page.evaluate(() => {
-        history.pushState({}, '', '/?state=fresh');
-        window.dispatchEvent(new PopStateEvent('popstate'));
-      });
-      await settle(page);
-      assert.equal(feed.reads.length, booted, '目录筛选不改变新作范围');
-      assert.deepEqual(await page.locator('#feedNew [data-feed-id]').evaluateAll(nodes =>
-        nodes.map(node => node.getAttribute('data-feed-id'))), ['1', '2']);
-      assert.equal(await page.locator('#feedNew .feednewskeleton').count(), 0, '同在目录页里不该再铺骨架');
-      assert.equal(await host!.evaluate((node) => node.isConnected && node.id === 'feedNew'), true);
-
       feed.items = [4];
       await openPanel(page, 'JAV 与新作');
       const toggle = page.locator('#feedHideGroupSetting');
@@ -107,8 +110,8 @@ describe('首页新作那一行', () => {
         && post.body.feedHideGroupCompilations === !was), '合集开关没有写回服务端');
       await until(page, () => feed.reads.length === booted + 1,
         `改了合集开关应重取一次，实际 ${feed.reads.length - booted} 次`);
-      await page.locator('#feedNew [data-feed-id="4"]').waitFor({ state: 'attached', timeout: 5_000 });
-      assert.equal(await page.locator('#feedNew [data-feed-id]').count(), 1);
+      await page.locator('[data-feed-new] [data-feed-id="4"]').waitFor({ state: 'attached', timeout: 5_000 });
+      assert.equal(await page.locator('[data-feed-new] [data-feed-id]').count(), 1);
       assert.deepEqual(opened.problems, []);
     } finally {
       await opened.close();
@@ -116,7 +119,7 @@ describe('首页新作那一行', () => {
   });
 
   it('封面格说清在等什么；「优先处理」只当场取这一部、不跳详情，没取到换成这一次的原因；没认出的头像也能悬停抬起', { timeout: 60_000 }, async () => {
-    const opened = await openHome(browser);
+    const opened = await openPerformer(browser);
     const { page } = opened;
     const covers: unknown[] = [];
     try {
@@ -130,10 +133,10 @@ describe('首页新作那一行', () => {
         return route.fulfill({ json: { ok: true, has_cover: false, cover_version: '', message: '官方封面地址都没有取到图片' } });
       });
       await page.reload({ waitUntil: 'load' });
-      const first = page.locator('#feedNew [data-feed-id="1"]');
+      const first = page.locator('[data-feed-new] [data-feed-id="1"]');
       await first.locator('[data-feed-cover-state="queued"]').waitFor({ timeout: 5_000 });
       await settle(page);
-      assert.equal(await page.locator('#feedNew [data-feed-id="2"] [data-feed-cover-state="missing"] .feedcoverreason').textContent(),
+      assert.equal(await page.locator('[data-feed-new] [data-feed-id="2"] [data-feed-cover-state="missing"] .feedcoverreason').textContent(),
         '上次没取到：官方图片主机都连不上');
       const unknown = first.locator('.mavstack span.mav');
       await unknown.hover();
@@ -143,7 +146,7 @@ describe('首页新作那一行', () => {
       assert.equal(await first.locator('.feedcoverreason').textContent(), '官方封面地址都没有取到图片');
       assert.equal(await first.locator('[data-feed-action="prioritise"]').textContent(), '立即重试');
       assert.deepEqual(covers, [{ code: 'EXM-001' }]);
-      assert.equal(new URL(page.url()).pathname, '/', '按键不该跟着跳进详情');
+      assert.equal(new URL(page.url()).pathname, performerPath, '按键不该跟着跳进详情');
       assert.deepEqual(opened.problems, []);
     } finally {
       await opened.close();

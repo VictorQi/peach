@@ -207,7 +207,7 @@ function EntityLoaded(props: EntityPageProps & { entity: EntityPageData }) {
   const fetchNextPhotos = wall.fetchNextPage;
 
   /* ── 新作 ── */
-  /* 设置「首页与人物页显示新作」关掉时不取这一行、宿主收起；在这一页上切换当场跟上。 */
+  /* 设置「人物页显示新作」关掉时不取这一行、宿主收起；在这一页上切换当场跟上。 */
   const settings = appSettingsStore();
   const feedRows = useSyncExternalStore(settings.subscribe, () => settings.value.feedNewRows !== false);
   const feed = useQuery({ ...feedNewOptions(entityId, helpers.feedRowHtml), enabled: !!entityId && feedRows });

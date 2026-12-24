@@ -106,7 +106,8 @@ effects.listen.bind(applicationEffects, window)('resize',placeBrand);
 let floatingScheduled=false;
 function updateFloating(){
   floatingScheduled=false;
-  document.body.classList.toggle('board-scrolled',scrollY>8);
+  const scrolled=scrollY>8;
+  if(document.body.classList.contains('board-scrolled')!==scrolled)document.body.classList.toggle('board-scrolled',scrolled);
 }
 effects.listen.bind(applicationEffects, window)('scroll',()=>{if(!floatingScheduled){floatingScheduled=true;effects.frame(updateFloating)}},{passive:true});effects.listen.bind(applicationEffects, window)('resize',updateFloating);updateFloating();
 

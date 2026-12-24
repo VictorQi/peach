@@ -711,7 +711,7 @@ function JavGroup({ host: current, tab, epoch }: GroupProps) {
       <SettingsCard title={t('settings:preferencesPanel.newReleases')}>
         <ToggleRow id="feedNewRowsSetting" title={t('settings:preferencesPanel.feedNewRows')} checked={settings.feedNewRows}
           onToggle={(on) => { settings.feedNewRows = on; save(); current.changed('feedNewRows') }} />
-        {/* 数量与自动滚动只作用于首页和人物页的新作行：行关了就收起；合集开关还管「JAV → 新作」与未读数，照常显示。 */}
+        {/* 数量与自动滚动只作用于人物页的新作行：行关了就收起；合集开关还管「JAV → 新作」与未读数，照常显示。 */}
         {settings.feedNewRows ? <>
           <Row title={t('settings:preferencesPanel.feedLimit')} description={t('settings:preferencesPanel.feedLimitHelp')}>
             <div id="feedLimitSetting">

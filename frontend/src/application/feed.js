@@ -2,20 +2,16 @@
 import { coverImage, remoteCoverUrl } from './../card-art/markup';
 import { feedIdentity } from './../card-art/feed-identity';
 import { coverStateHtml } from './../card-art/cover-state';
-import { $, api, esc, foldName, icon, isCatalogPath } from '../core';
+import { $, api, esc, foldName, icon } from '../core';
 import { javTitleHtml } from '../core/jav-title';
 import { COVER_FRONT_RATIO } from './../appearance/layout';
-import { catalogState } from './catalog.js';
 import { feedNewSkeletonHtml } from '../feed-new-skeleton';
-import { state } from '../shell/index';
-import { managedTaken, openManagedRoute, releaseManagedRoute, updateManagedRoute } from './../history/managed';
-import { appSettingsStore } from './../appearance/settings';
 import { stopAutoScroll, wireAutoScroll, wireHorizontalScroller } from '../ui-kit';
 import { preferencesState } from './preferences.js';
 import { pushEntityPage } from './entity.js';
 import { applicationEffects } from './effects';
 import { t } from '../i18n';
-export const feedState = { FEED_SKELETON_CARDS: undefined, feedNewSkeletonHtml: undefined, entityShapes: undefined, entityShapesComplete: false, hasEntityShape: undefined, hasEntityPart: undefined, feedNewSkeletonSection: undefined, COSTAR_SKELETON_PEOPLE: undefined, costarSkeletonFoot: undefined, factsSkeleton: undefined, feedRevision: undefined, feedNewHelpers: undefined, feedNewActions: undefined, HERO_WIDE_PX: undefined };
+export const feedState = { FEED_SKELETON_CARDS: undefined, feedNewSkeletonHtml: undefined, entityShapes: undefined, entityShapesComplete: false, hasEntityShape: undefined, hasEntityPart: undefined, feedNewSkeletonSection: undefined, COSTAR_SKELETON_PEOPLE: undefined, costarSkeletonFoot: undefined, factsSkeleton: undefined, feedRevision: undefined, HERO_WIDE_PX: undefined };
 
 export function feedNewCoverHtml(item){
   if(item.has_cover)return coverImage(item,'big');
@@ -68,37 +64,14 @@ export async function loadEntityShapes(){
     feedState.entityShapesComplete=true;
     feedState.entityShapes=new Map((data.entities||[])
       .flatMap(entity=>[String(entity.id),...entity.names].map(name=>[`${entity.kind}/${foldName(name)}`,entity.parts])));
-    if(typeof data.home?.feed==='boolean')rememberHomeFeed(data.home.feed);
   }
   return feedState.entityShapes;
 }
 
-/* 首页有没有「未入库的新作」记在本机：首屏骨架就按上次的结论铺这一行，不等形状接口回来再插进来，
-   把下面的目录往下推一跳。接口或那一行画完后改记新的结论。 */
-const HOME_FEED_KEY='peach.home-feed.v1';
-export function rememberHomeFeed(has){
-  catalogState.homeHasFeed=has;
-  try{localStorage.setItem(HOME_FEED_KEY,has?'1':'0')}catch{/* 下次照旧等接口。 */}
-}
-export function recalledHomeFeed(){
-  try{const value=localStorage.getItem(HOME_FEED_KEY);return value==='1'?true:value==='0'?false:null}catch{return null}
-}
-
-export function prepareHomeFeed(host){
-  // 一打开，宿主就归路由树：骨架只在打开之前铺，之后由画出来的那一行或空着说话。
-  if(!homeFeedCurrent()||!host||managedTaken(host)||host.querySelector('[data-feed-id]'))return;
-  host.hidden=catalogState.homeHasFeed!==true;
-  if(catalogState.homeHasFeed!==true)return;
-  host.setAttribute('aria-busy','true');
-  if(!host.querySelector('.feednewskeleton'))host.innerHTML=feedState.feedNewSkeletonHtml();
-}
-
-/* `allHref` 给了就在行尾多一张「查看全部新作」卡，跳到 JAV 页的新作分区；首页那一行给，资料页那一行不给。 */
-export function feedRowHtml(data,allHref=''){
+/* 资料页的新作行：只有这一个人尚未入库的新作，没有「查看全部新作」的出口卡。 */
+export function feedRowHtml(data){
   const items=data&&!data.error?(data.items||[]):[];
-  const all=allHref&&items.length
-    ?`<a class="feednewall" href="${esc(allHref)}" style="--card-ratio:${COVER_FRONT_RATIO}"><span>${t('shell:feedNew.viewAll')}</span>${icon('chevron-right')}</a>`:'';
-  return `<div class="feednewrow srow">${items.map(feedNewCardHtml).join('')}${all}</div>`;
+  return `<div class="feednewrow srow">${items.map(feedNewCardHtml).join('')}</div>`;
 }
 
 export function wireFeedNewRow(row){
@@ -108,44 +81,8 @@ export function wireFeedNewRow(row){
   syncFeedRowAutoScroll(row);
 }
 
-/* 首页这一行在不在场：设置里关掉「在首页显示新作」就哪条目录路径上都没有它，骨架也不铺。人物页那一行另走资料页。 */
-export function isFeedNewPath(path){return appSettingsStore().value.feedNewRows!==false&&isCatalogPath(path)&&path!=='/junk-files'}
-
-function homeFeedCurrent(){
-  return isFeedNewPath(location.pathname)&&state.browse!=='folders'&&new URLSearchParams(location.search).get('browse')!=='folders';
-}
-
-export function renderHomeFeed(){
-  if(!homeFeedCurrent()){clearHomeFeed();return}
-  const host=$('#feedNew');
-  const display=catalogState.homeHasFeed!==false;
-  if(managedTaken(host)){host.hidden=!display;updateManagedRoute(host,{display});return}
-  prepareHomeFeed(host);
-  /* 同一目录里换筛选不重开；离开目录或进入文件夹浏览时撤销这一趟打开。 */
-  void openManagedRoute('feed-new',{host,display,revision:feedState.feedRevision,helpers:feedState.feedNewHelpers,actions:feedState.feedNewActions},
-    {container:host,isCurrent:homeFeedCurrent});
-}
-
-export function clearHomeFeed(){
-  const host=$('#feedNew');
-  host.querySelectorAll('.feednewrow').forEach(stopAutoScroll);
-  // 隐藏之外也卸掉查询订阅并撤销在途打开，封面轮询或刷新不能再把宿主亮出来。
-  releaseManagedRoute(host);
-  host.replaceChildren();
-  host.removeAttribute('aria-busy');
-  host.hidden=true;
-}
-
-/* 设置里切了「在首页显示新作」：关掉就把画着的那一行连同它的查询一起卸掉，之后不再取数；打开时人正在目录上就当场画。 */
-export function syncHomeFeedSetting(folders){
-  if(appSettingsStore().value.feedNewRows===false){clearHomeFeed();return}
-  if(isFeedNewPath(location.pathname)&&!folders)renderHomeFeed();
-}
-
 export function refreshFeedRows(){
   feedState.feedRevision+=1;
-  // 首页那一行只在目录页画着，人不在那儿时 `updateManagedRoute` 是空操作，不会在别的页面上冒出来。
-  updateManagedRoute($('#feedNew'),{revision:feedState.feedRevision});
   pushEntityPage({feedRevision: feedState.feedRevision});
 }
 
@@ -183,8 +120,6 @@ feedState.costarSkeletonFoot = ()=>`<div class="entityfoot" data-entity-foot><di
 feedState.factsSkeleton = ()=>`<dl class="entityfacts" data-entity-facts>${
   '<dt><span class="skeleton"></span></dt><dd><span class="skeleton"></span></dd>'.repeat(5)}</dl>`;
 feedState.feedRevision = 0;
-feedState.feedNewHelpers = {feedRowHtml,wireFeedRow:row=>wireFeedNewRow(row)};
-feedState.feedNewActions = {settled:hasItems=>rememberHomeFeed(hasItems)};
 feedState.HERO_WIDE_PX = 900;
 applicationEffects.resize(syncHeroWide).observe($('#index'));
 }

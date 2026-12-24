@@ -30,8 +30,6 @@ import { EntityPage } from '../entity-page/entity-page-view';
 import { prefetchDuplicates } from '../duplicates/duplicates';
 import { prefetchRepairs } from '../settings/repair-center-data';
 import { prefetchDiagnostics } from '../diagnostics/diagnostics';
-import { prefetchFeedNew } from '../feed-new/feed-new';
-import { FeedNewPage } from '../feed-new/feed-new-page';
 import { prefetchFollowFeed } from '../follow-feed/follow-feed';
 import { FollowFeedPage } from '../follow-feed/follow-feed-page';
 import { prefetchFollowManage } from '../follow-manage/follow-manage';
@@ -373,15 +371,11 @@ const LibraryProcessing = (props: LibraryProcessingProps) => (
 
 /* 页面里的页面内组件，按名字登记：壳每次打开交进来整份 props，之后经 `updateManagedRoute` 推补丁，页面就地
    重渲染。首页筛选条与搜索下拉不在打开前等数据（筛选条的读数与头像由壳推进来，搜索下拉的记录与推荐聚焦
-   时才取）；首页新作条目先显示，封面各自加载；任务面先取一份进度快照。 */
+   时才取）；任务面先取一份进度快照。 */
 export const SURFACE_ROUTES: SurfaceRouteTable = {
   'catalog-filter': {
     prefetch: async () => {},
     page: (open) => <CatalogFilterPage {...open} />,
-  },
-  'feed-new': {
-    prefetch: (open) => prefetchFeedNew(open),
-    page: (open) => <FeedNewPage {...open} />,
   },
   'library-processing': {
     prefetch: (_open, signal) => prefetchLibraryProcessing(signal),

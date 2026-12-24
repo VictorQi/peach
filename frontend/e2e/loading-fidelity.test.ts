@@ -1,3 +1,4 @@
+import { performerPath, preparePerformer } from './home-discoveries-fixture.ts';
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import type { Browser } from 'playwright-core';
@@ -19,14 +20,15 @@ describe('页面等待态的结构', () => {
         ] } }));
         await page.route(/\/cover\?code=EXM-001/, route => route.fulfill({ contentType: 'image/svg+xml', body:
           '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480"><rect width="320" height="480" fill="#ddd"/></svg>' }));
-        await page.goto(requiredEnv('PEACH_E2E_ORIGIN') + '/', { waitUntil: 'load' });
-        const pending = page.locator('#feedNew [data-feed-cover-state="fetching"]');
+        await preparePerformer(page);
+        await page.goto(requiredEnv('PEACH_E2E_ORIGIN') + performerPath, { waitUntil: 'load' });
+        const pending = page.locator('[data-feed-new] [data-feed-cover-state="fetching"]');
         await pending.waitFor();
         assert.equal(await pending.innerText(), '抓取中');
         const color = await pending.evaluate(node => getComputedStyle(node.closest('.pic')!).backgroundColor);
         assert.notEqual(color, 'rgb(0, 0, 0)', '抓取中封面仍是黑底');
         completed = true;
-        await page.locator('#feedNew img.cover').waitFor({ timeout: 10_000 });
+        await page.locator('[data-feed-new] img.cover').waitFor({ timeout: 10_000 });
         assert.equal(await pending.count(), 0);
       } finally { await context.close() }
     });

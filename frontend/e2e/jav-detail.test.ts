@@ -1,3 +1,4 @@
+import { performerPath, preparePerformer } from './home-discoveries-fixture.ts';
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import type { Browser } from 'playwright-core';
@@ -272,8 +273,9 @@ describe('库外 JAV 作品详情', () => {
         await page.route(/\/api\/feeds\/discoveries\?/, route => route.fulfill({ json: { ok: true, items: [
           { id: 1, code: 'EXM-001', title: '示例新作', performers: '示例人物', release_date: '2026-10-30' },
         ] } }));
-        await page.goto(requiredEnv('PEACH_E2E_ORIGIN') + '/');
-        const card = page.locator('#feedNew [data-feed-id="1"]');
+        await preparePerformer(page);
+        await page.goto(requiredEnv('PEACH_E2E_ORIGIN') + performerPath);
+        const card = page.locator('[data-feed-new] [data-feed-id="1"]');
         await card.waitFor({ state: 'visible' });
         await card.getByRole('link', { name: '打开 EXM-001 的作品详情' }).click();
         await page.waitForURL('**/works/EXM-001');
@@ -497,13 +499,13 @@ describe('库外 JAV 作品详情', () => {
         assert.deepEqual(errors, []);
         await page.screenshot({ path: `../build/jav-detail-${viewport.name}.png` });
         await page.locator('#closeStage').click();
-        await page.waitForURL(requiredEnv('PEACH_E2E_ORIGIN') + '/');
+        await page.waitForURL(requiredEnv('PEACH_E2E_ORIGIN') + performerPath);
         await card.waitFor({ state: 'visible' });
         assert.equal(await page.locator('#stage').count(), 0);
         await page.goBack();
         await page.locator('#stage [data-jav-detail] h1').waitFor({ state: 'visible' });
         await page.keyboard.press('Escape');
-        await page.waitForURL(requiredEnv('PEACH_E2E_ORIGIN') + '/');
+        await page.waitForURL(requiredEnv('PEACH_E2E_ORIGIN') + performerPath);
         await card.getByRole('link', { name: '打开 EXM-001 的作品详情' }).click();
         const detailUrl = page.url();
         await page.locator('[data-id-cell="studio"]').click();

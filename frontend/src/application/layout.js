@@ -11,7 +11,6 @@ import { navigationState, openRoutedPage, paintSidebar, syncNavigation } from '.
 import { paintManagementPlaceholder } from './../management-placeholder';
 import { hideDiscoveryBars } from './loading.js';
 import { releaseManagedRoute } from './../history/managed';
-import { clearHomeFeed, isFeedNewPath } from './feed.js';
 import { tagLabel } from '../core/tags';
 import { PORTRAIT } from '../core/stored-values';
 import { followFeedLive, followState, followView, followViewPath, routeFollowFeed } from './follow.js';
@@ -68,7 +67,6 @@ export function showHomeSurfaces(){
      `#stats` 那一页不动（资料页压在它上面时它藏着继续活）。 */
   releaseManagedRoute($('#index'));
   $('#stats').hidden=true;$('#index').hidden=true;
-  if(!isFeedNewPath(location.pathname))clearHomeFeed();
   $('#catalogFilter').style.display='';syncCatalogFilterScreen();
   buildManageBar();paintListTitle();   // 放在最后：管理区要盖掉上面刚恢复的首页横条
 }
@@ -452,6 +450,9 @@ export function syncHeaderActions(){
 }
 
 export function updateMobileFilterScroll(){
+  /* 只服务窄屏：宽屏既不滑走浮层，也没有 free 状态要清；每帧滚动的查询与布局读取（offsetParent、
+     scrollHeight、:focus-visible）在长列表上会强制重排。上一次若在窄屏滑走了浮层，这次照旧进来清掉。 */
+  if(innerWidth>760&&!layoutState.mobileFilterScroll?.free)return;
   const frames=[...document.querySelectorAll('[data-filter-frame]')];
   const active=frames.find(frame=>frame.offsetParent!==null);
   if(active!==layoutState.mobileFilterHost||location.pathname!==layoutState.mobileFilterPath)layoutState.mobileFilterScroll=null;

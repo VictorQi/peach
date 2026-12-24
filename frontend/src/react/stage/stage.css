@@ -75,6 +75,11 @@
 }
 body[data-detail-open]{overflow:hidden;--glow-drift-play:paused}
 body[data-detail-open] [class~=glowlayer]::before{animation-play-state:paused,paused,running}
+/* 详情浮窗盖住的页面在开窗期间不参与绘制。底下的列表与卡片网格可能有上万节点：即使被浮窗盖住，
+   滚动浮窗时浏览器仍逐帧连同它们一起做样式与光栅。`visibility:hidden` 不影响布局、滚动位置与
+   返回键；浮窗挂在 body 自己的容器里，不在这些被盖住的元素内。
+   退场动画期间（`data-closing`）先把背景放出来，让它在浮窗淡出的同一段时间里补绘，关完不会先白一帧。 */
+body[data-detail-open]:not(:has(#stage[data-closing])) > :is(header[class~="top"], #main, #catalogFilter, #drawer, #scrim, #catalogPageHeading, #javLibraryHeader, #listTitle) { visibility: hidden; }
 [data-stage]:not([data-ambient]){background:color-mix(in srgb,var(--surface) 88%,transparent)}
 [data-stage-grid]{display:grid;grid-template-columns:minmax(0,1fr) minmax(350px,390px)}
 /* 媒体在左、信息在右；分集队列与推荐属于独立的底部区域。 */
