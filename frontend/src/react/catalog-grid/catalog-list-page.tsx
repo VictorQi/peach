@@ -207,7 +207,7 @@ export function CatalogListPage(props: CatalogGridProps & {
     {result.isPending
       ? completionReserved ? <i data-completion-skeleton="" aria-hidden="true" className="skeleton-sheen" /> : null
       : <LibraryCompletionPrompt assetIds={missing} meteredIds={metered} />}
-    <div data-catalog-view-mode="list" data-table-surface="" data-catalog-table="" aria-busy={result.isFetching || undefined} className="flex min-w-0 flex-col gap-4"
+    <div data-catalog-view-mode="list" data-table-surface="" data-catalog-table="" data-catalog-list="" aria-busy={result.isFetching || undefined} className="flex min-w-0 flex-col gap-4"
     onKeyDown={event => {
       const row = (event.target as HTMLElement).closest<HTMLElement>('[data-catalog-row]');
       const item = row && items.find(item => item.id === Number(row.dataset.id));

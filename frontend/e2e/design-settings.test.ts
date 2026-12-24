@@ -3,19 +3,18 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Browser, Page } from 'playwright-core';
 import { openFollowFeed } from './follow-fixture.ts';
-import { prepareKnownHomeFeed } from './home-feed-fixture.ts';
 import { requiredEnv, settle, visit, VIEWPORTS } from './harness.ts';
-import { stubHomeDiscoveries } from './home-discoveries-fixture.ts';
 import { openHome, openPanel, ORDER, PANEL, stubServer } from './settings-fixture.ts';
 import {
-  DESKTOP, MOBILE, tokenColor, settledRun, openActivity, TASTE_CATEGORIES, TASTE_FACE, openTaste, openIndexPage,
+  catalogVideo, DESKTOP, MOBILE, tokenColor, settledRun, openActivity, TASTE_CATEGORIES, TASTE_FACE, openTaste, openIndexPage,
   farthestShadow, holdApi, openLightbox, installDesignBrowser,
 } from './design-fixture.ts';
 
-const homeDiscoveries = Array.from({ length: 12 }, (_, index) => ({
-  id: index + 1, code: `DEMO-${String(index + 1).padStart(3, '0')}`, title: `演示新作 ${index + 1}`,
-  studio: '演示厂牌', release_date: '2026-09-01', has_cover: false, cover_url: '', link: '', read: false,
-}));
+async function stubShorts(page: Page) {
+  const items = Array.from({ length: 12 }, (_, i) => catalogVideo(91500 + i, { width: 900, height: 1600, has_thumb: false }));
+  await page.route(url => url.pathname === '/api/items' && url.searchParams.get('orient') === 'portrait',
+    route => route.fulfill({ json: { items, total: items.length, has_more: false } }));
+}
 
 describe('设计决定：设置、口味、统计与筛选玻璃', () => {
   let browser: Browser;
@@ -190,9 +189,9 @@ describe('设计决定：设置、口味、统计与筛选玻璃', () => {
           localStorage.setItem('peach.settings.v1', JSON.stringify({ detailAutoplay: false }));
         }
       });
-      await stubHomeDiscoveries(page, homeDiscoveries);
+      await stubShorts(page);
       await page.goto(requiredEnv('PEACH_E2E_ORIGIN'));
-      const row = page.locator('#feedNew .feednewrow');
+      const row = page.locator('#grid [data-shorts-row]').first();
       await row.waitFor({ state: 'visible', timeout: 15_000 });
       await settle(page);
       const edges = () => row.evaluate((element) => ({
@@ -210,7 +209,7 @@ describe('设计决定：设置、口味、统计与筛选玻璃', () => {
         await page.locator('#settingsClose').click();
         await page.waitForURL((url) => url.pathname === '/');
         await row.waitFor({ state: 'visible', timeout: 15_000 });
-        await settle(page, '#feedNew');
+        await settle(page, '#grid');
       };
       await assertBoundary(false);
       await openPanel(page, '浏览与播放');
@@ -223,7 +222,7 @@ describe('设计决定：设置、口味、统计与筛选玻璃', () => {
       await closeSettings();
       await assertBoundary(true);
       await row.evaluate((element) => { element.scrollLeft = 180; });
-      assert.ok(await row.evaluate((element) => element.scrollLeft > 0), '限制横滑范围后新作行应仍可滚动');
+      assert.ok(await row.evaluate((element) => element.scrollLeft > 0), '限制横滑范围后竖屏带应仍可滚动');
       await assertBoundary(true);
 
       await page.reload({ waitUntil: 'load' });
@@ -240,21 +239,16 @@ describe('设计决定：设置、口味、统计与筛选玻璃', () => {
     }
   });
 
-  /* 首页「未入库的新作」那一排会自己横着走，每一帧都发一次 scroll。手机上侧栏是抽屉，
-     两枚弹层一打开就碰上它；演示库没有订阅，这一排由拦下的 `/api/feeds/discoveries`
-     画出来（字段以 `src/peach/web_feeds.py` 为准）。夹具关了动效，自动滚动不起步，
-     所以这里亲手滚它，发出的是同一种 scroll。 */
   it('390px 下侧栏两枚弹层不随别处那一排横滚收起，整页滚动才收', { timeout: 60_000 }, async () => {
     const opened = await visit(browser, '/', MOBILE, async page => {
-      await prepareKnownHomeFeed(page);
-      await stubHomeDiscoveries(page, homeDiscoveries);
+      await stubShorts(page);
     });
     try {
-      const row = opened.page.locator('#feedNew .feednewrow');
+      const row = opened.page.locator('#grid [data-shorts-row]').first();
       await row.waitFor({ state: 'visible', timeout: 15_000 });
       await settle(opened.page);
       assert.ok(await row.evaluate((element) => element.scrollWidth > element.clientWidth + 120),
-        '新作那一排在 390px 下没有可横滚的余量，这条用例量不到东西');
+        '竖屏带在 390px 下没有可横滚的余量，这条用例量不到东西');
       await opened.page.locator('#filterBtn').tap();
       await opened.page.waitForFunction(() => document.querySelector('#drawer')?.classList.contains('open'));
       for (const [trigger, menuId] of [['#brandHome', 'boardLibraryMenu'], ['#boardGlowBtn', 'boardGlowMenu']] as const) {
@@ -265,7 +259,7 @@ describe('设计决定：设置、口味、统计与筛选玻璃', () => {
           await row.evaluate((element) => { element.scrollLeft += 30; });
           await opened.page.waitForTimeout(100);
         }
-        assert.ok(await menu.isVisible(), `${trigger} 打开的弹层随新作那一排横滚收起了`);
+        assert.ok(await menu.isVisible(), `${trigger} 打开的弹层随竖屏带横滚收起了`);
         // 菜单装不下时本来就要在内部滚；捕获阶段的 scroll 连它自己的也收得到。
         await menu.evaluate((element) => element.dispatchEvent(new Event('scroll')));
         await opened.page.waitForTimeout(100);

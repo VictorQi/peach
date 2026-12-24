@@ -4,20 +4,20 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type { Browser } from 'playwright-core';
 import { launch, layout, settle, VIEWPORTS, visit, withPageDiagnostics } from './harness.ts';
-import { stubHomeDiscoveries } from './home-discoveries-fixture.ts';
+import { performerPath, stubPerformerDiscoveries } from './home-discoveries-fixture.ts';
 
 describe('馆藏卡片与列表', () => {
   let browser: Browser;
   before(async () => { browser = await launch() });
   after(async () => { await browser?.close() });
-  it('从首页新作上下方框选，勾与外框盖过封面，浮条不撑高横排', async () => {
+  it('从人物页新作上下方框选，勾与外框盖过封面，浮条不改变卡片高度', async () => {
     const releases = [87101, 87102].map(id => ({
       id, code: `DEMO-${id}`, title: `新作 ${id}`, has_cover: false, read: false, wanted: false,
     }));
     const writes: unknown[] = [];
-    const opened = await visit(browser, '/', VIEWPORTS[0]!, async page => {
+    const opened = await visit(browser, performerPath, VIEWPORTS[0]!, async page => {
       await page.emulateMedia({ colorScheme: 'light' });
-      await stubHomeDiscoveries(page, releases);
+      await stubPerformerDiscoveries(page, releases);
       await page.route('**/api/feeds/discovery', route => {
         const body = route.request().postDataJSON();
         writes.push(body);
@@ -29,39 +29,38 @@ describe('馆藏卡片与列表', () => {
     });
     const { page } = opened;
     try {
-      const cover = page.locator('#feedNew [data-feed-id="87102"]');
+      const cover = page.locator('[data-feed-new] [data-feed-id="87102"]');
       await cover.waitFor();
-      await page.locator('#grid [data-media-card][data-id]').first().waitFor();
-      const nextContentGap = () => page.locator('#feedNew .feednewrow').evaluate(row =>
-        document.querySelector('#grid')!.getBoundingClientRect().top - row.getBoundingClientRect().bottom);
-      const initialGap = await nextContentGap();
+      const rowHeight = () => page.locator('[data-feed-new] .feednewrow').evaluate(row => row.getBoundingClientRect().height);
+      const initialHeight = await rowHeight();
       const mode = page.locator('#selectMode');
       await cover.locator('.feednewopen').click({ position: { x: 40, y: 40 }, modifiers: ['ControlOrMeta'] });
-      await page.locator('#feedNew [data-feed-id="87102"][data-feed-selected]').waitFor();
+      await page.locator('[data-feed-new] [data-feed-id="87102"][data-feed-selected]').waitFor();
       assert.equal(await mode.getAttribute('aria-pressed'), 'true');
       await mode.click();
-      await page.locator('#feedNew [data-feed-selected]').waitFor({ state: 'detached' });
+      await page.locator('[data-feed-new] [data-feed-selected]').waitFor({ state: 'detached' });
       await mode.click();
       await cover.evaluate(card => card.scrollIntoView({ block: 'center', inline: 'center' }));
       const box = (await cover.boundingBox())!;
-      const hit = page.locator('#feedNew [data-feed-id="87102"][data-rectangle-hit]');
+      // 用资料页横排自己的内边距开始框选，上下相邻区域属于资料卡与筛选器。
+      const hit = page.locator('[data-feed-new] [data-feed-id="87102"][data-rectangle-hit]');
       const dragFrom = async (y: number) => {
         await page.mouse.move(box.x + 30, y);
         await page.mouse.down();
         await page.mouse.move(box.x + 75, box.y + 65);
         await hit.waitFor();
       };
-      await dragFrom(box.y - 30);
+      await dragFrom(box.y - 4);
       await page.keyboard.press('Escape');
       await page.mouse.up();
       await hit.waitFor({ state: 'detached' });
       assert.equal(await cover.getAttribute('data-feed-selected'), null);
-      await dragFrom(box.y + box.height + 14);
+      await dragFrom(box.y + box.height + 4);
       assert.equal(await cover.getAttribute('data-feed-selected'), null);
       await page.mouse.up();
       const dock = page.getByRole('group', { name: '所选新作操作' });
       await dock.waitFor();
-      assert.equal(await nextContentGap(), initialGap);
+      assert.equal(await rowHeight(), initialHeight);
       const visuals = await cover.evaluate(card => {
         const check = getComputedStyle(card.querySelector('[data-media-check]')!);
         const ring = getComputedStyle(card, '::after');
@@ -89,13 +88,12 @@ describe('馆藏卡片与列表', () => {
       ]);
       await cover.locator('.feednewopen').focus();
       await page.keyboard.press('Space');
-      await page.locator('#feedNew [data-feed-id="87102"][data-feed-selected]').waitFor();
+      await page.locator('[data-feed-new] [data-feed-id="87102"][data-feed-selected]').waitFor();
       await dock.waitFor();
-      const catalog = page.locator('#grid [data-media-grid] > [data-media-card][data-id]').first();
-      const expected = await catalog.getAttribute('data-id');
-      await page.locator(`#grid [data-media-card][data-id="${expected}"] [data-media-title]`).click();
-      await page.locator(`#grid [data-media-card][data-id="${expected}"][data-selected]`).waitFor();
-      await dock.waitFor({ state: 'hidden' });
+      const catalog = page.locator('[data-entity-body] [data-media-card][data-id]').first();
+      await catalog.locator('[data-media-title]').click({ timeout: 8000 });
+      await catalog.and(page.locator('[data-selected]')).waitFor({ timeout: 8000 });
+      await dock.waitFor({ state: 'hidden', timeout: 5000 });
       assert.equal(await cover.getAttribute('data-feed-selected'), null);
     } finally { await opened.close() }
   });

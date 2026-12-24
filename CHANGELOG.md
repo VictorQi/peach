@@ -16,6 +16,11 @@ Entries are written for users to scan: one sentence each, saying where something
 
 ## [Unreleased]
 
+### Changed / 变更
+
+- **Library**: Home opens directly on your collection. New releases remain on performer pages (VictorQi/peach#9). / **馆藏**：首页直接显示馆藏，人物页仍可查看新作（VictorQi/peach#9）。
+- **Library**: Long lists skip rendering distant cells while you scroll, and details hide the covered library until you close them (VictorQi/peach#9). / **馆藏**：滚动长列表时跳过远处单元格的绘制，打开详情时隐藏下方的馆藏（VictorQi/peach#9）。
+
 ### Fixed / 修复
 
 - **Updates**: Keep the running version and update check status accurate when an older installation receipt is still on disk (VictorQi/peach#7). / **更新**：保留真实的当前版本和检查状态，避免旧安装回执覆盖它们（VictorQi/peach#7）。

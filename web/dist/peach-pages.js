@@ -2,7 +2,7 @@
 (function() {
 	try {
 		var e = typeof globalThis < "u" ? globalThis : typeof window < "u" ? window : typeof global < "u" ? global : typeof self < "u" ? self : {}, t = new e.Error().stack;
-		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "ea66259a-3fb2-4dda-b289-af7289ba4ac1", e._sentryDebugIdIdentifier = "sentry-dbid-ea66259a-3fb2-4dda-b289-af7289ba4ac1");
+		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "6ad60826-63a9-4486-9677-16396a0c3a12", e._sentryDebugIdIdentifier = "sentry-dbid-6ad60826-63a9-4486-9677-16396a0c3a12");
 	} catch {}
 })();
 var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescriptor, r = Object.getOwnPropertyNames, i = Object.getPrototypeOf, a = Object.prototype.hasOwnProperty, o = (e, t, n) => () => {
@@ -7441,7 +7441,7 @@ var Ge = "peach.settings.v1", Ke = {
 		autoChineseSubtitles: "Turn on Chinese subtitles",
 		autoChineseSubtitlesHelp: "Uses Chinese subtitles from the video's directory until you pick one",
 		autoScroll: "Auto-scroll",
-		autoScrollHelp: "Scrolls the new releases rows on Home and performer pages.",
+		autoScrollHelp: "Scrolls the new releases row on performer pages.",
 		batchSize: "Videos per batch",
 		batchSizeInput: "Videos per batch",
 		close: "Close preferences",
@@ -7456,9 +7456,9 @@ var Ge = "peach.settings.v1", Ke = {
 		playbackLoudness: "Loudness normalization",
 		playbackLoudnessHelp: "Reduce volume differences between videos. For local and fully cached Following videos, Peach measures loudness in the background after playback starts and applies the result as soon as it is ready. Safari and browsers on iPhone or iPad play the original audio.",
 		feedLimit: "Number shown",
-		feedLimitHelp: "Maximum titles per new releases row on Home and performer pages.",
+		feedLimitHelp: "Maximum titles in the new releases row on person pages.",
 		feedLimitInput: "Number of new releases shown",
-		feedNewRows: "Show new releases on Home and actress pages",
+		feedNewRows: "Show new releases on person pages",
 		groupEditions: "Group parts and editions",
 		groupEditionsHelp: "Grouped parts and editions share one card. Switch between them in the detail view.",
 		homePreviewOnly: "Show only videos with a preview image on Home",
@@ -8456,7 +8456,7 @@ var Ge = "peach.settings.v1", Ke = {
 					title: "Browse server media in the web app"
 				},
 				"drag-to-select": {
-					body: "Drag to select cards or list rows, and take batch actions on new releases from the home or entity page",
+					body: "Drag to select cards or list rows, and take batch actions on new releases from the entity page",
 					title: "Drag to select multiple videos"
 				}
 			}
@@ -15988,7 +15988,7 @@ var Ge = "peach.settings.v1", Ke = {
 		autoChineseSubtitles: "自动打开中文字幕",
 		autoChineseSubtitlesHelp: "没选过字幕的影片打开同目录的中文字幕",
 		autoScroll: "自动滚动",
-		autoScrollHelp: "横向滚动首页和人物页的新作栏。",
+		autoScrollHelp: "横向滚动人物页的新作栏。",
 		batchSize: "每批加载作品",
 		batchSizeInput: "每批作品",
 		close: "关闭设置",
@@ -16003,9 +16003,9 @@ var Ge = "peach.settings.v1", Ke = {
 		playbackLoudness: "响度平衡",
 		playbackLoudnessHelp: "缩小视频之间的音量差。本地视频或已完整缓存的关注视频开始播放后，Peach 在后台测量响度，测完即生效。Safari 和 iPhone、iPad 上的浏览器播放原声。",
 		feedLimit: "显示数量",
-		feedLimitHelp: "首页和人物页各自的新作栏最多显示多少部。",
+		feedLimitHelp: "人物页的新作栏最多显示多少部。",
 		feedLimitInput: "新作显示数量",
-		feedNewRows: "首页与人物页显示新作",
+		feedNewRows: "人物页显示新作",
 		groupEditions: "合并分卷与版本",
 		groupEditionsHelp: "同组分卷和版本共用一张卡片，可在详情切换。",
 		homePreviewOnly: "首页只显示有预览图的作品",
@@ -16984,7 +16984,7 @@ var Ge = "peach.settings.v1", Ke = {
 					title: "从网页浏览服务器上的媒体"
 				},
 				"drag-to-select": {
-					body: "拖动框选卡片或列表行，在首页和资料页批量操作新作",
+					body: "拖动框选卡片或列表行，在资料页批量操作新作",
 					title: "拖动框选多个作品"
 				}
 			}
@@ -63670,4 +63670,4 @@ zt(), wR();
 var ER = document.getElementById("peach-page"), DR = ER ? TR[ER.dataset.page ?? ""] : void 0;
 ER && DR && (0, Jt.createRoot)(ER).render(/* @__PURE__ */ (0, W.jsx)(ex, { children: /* @__PURE__ */ (0, W.jsx)(DR, { data: { ...ER.dataset } }) }));
 
-//# debugId=ea66259a-3fb2-4dda-b289-af7289ba4ac1
+//# debugId=6ad60826-63a9-4486-9677-16396a0c3a12

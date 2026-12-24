@@ -93,9 +93,17 @@ describe('舞台岛', () => {
     const catalog = await openItemPage(browser, '/', { ...DESKTOP, width: 1600 }, { ready: card(ITEM.plain) });
     try {
       const page = catalog.page;
+      const source = page.locator(card(ITEM.plain)).first();
+      await source.scrollIntoViewIfNeeded();
+      const before = await source.boundingBox();
+      assert.ok(before);
+      const main = page.locator('#main');
       const listed = catalog.stub.reads.get('/api/items') || 0;
       await page.locator(card(ITEM.plain)).first().click();
       await page.locator(ITEM_READY).waitFor();
+      await main.waitFor({ state: 'hidden', timeout: 5000 });
+      assert.equal(await main.evaluate(node => node.isConnected), true);
+      assert.ok(await page.locator(ITEM_READY).isVisible());
       assert.deepEqual(await stageShape(page), { host: true, modal: true, stages: 1, hosts: 1 });
       const feedback = page.locator('#stage [data-feedback-launcher] button');
       await feedback.waitFor();
@@ -113,6 +121,9 @@ describe('舞台岛', () => {
       await page.locator('#closeStage').click();
       await pathIs(page, '/');
       await page.locator('#stage').waitFor({ state: 'detached', timeout: 10_000 });
+      await main.waitFor({ state: 'visible', timeout: 5000 });
+      const restored = await source.boundingBox();
+      assert.ok(restored && Math.abs(restored.y - before.y) <= 1, '详情关闭后回到打开前的卡片位置');
       await page.locator(card(ITEM.cast)).first().click();
       await page.locator(ITEM_READY).waitFor();
       assert.equal(await page.evaluate(() =>

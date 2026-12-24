@@ -1,3 +1,4 @@
+import { performerPath, preparePerformer } from './home-discoveries-fixture.ts';
 /* 每条主路由在桌面与 390×844 下都要守住的不变量。
  *
  * 这些是界面验收里每一轮都要重测的几何与运行期事实：写成用例之后由测试入口执行，
@@ -654,79 +655,34 @@ describe('路由冒烟', () => {
     }
   });
 
-  /* 首页那一行新作只属于目录页：从首页进统计页要收起保留，取数还没回来就离开的那一轮
-     也不许回头把它画到管理区上。演示库没有订阅，新作由拦截的接口给一条。 */
-  it('离开首页之后新作那一行收起，晚到的取数也不画回来', { timeout: 60_000 }, async () => {
+  it('有旧新作提示时，统计与馆藏往返不会重新加载首页新作', async () => {
     const opened = await visit(browser, '/stats', DESKTOP, prepareKnownHomeFeed);
     try {
-      let hold: Promise<void> | null = null;
-      let served = 0;
-      await opened.page.route(/\/api\/feeds\/discoveries\?/, async (route) => {
-        if (hold) await hold;
-        // 请求可能已随换页撤掉，那时回包会报错；要核对的只是回包之后页面长什么样。
-        await route.fulfill({ json: { ok: true, more: false, items: [{
-          id: 1, code: 'MCSR-191', title: 'MCSR-191 示例作品', link: null, cover_url: null,
-          has_cover: false, cover_frame: null, poster_box: null, release_date: '2025-07-19',
-          studio: null, performers: null, read: false, ignored: false, scrape_error: null,
-        }] } }).catch(() => undefined);
-        served += 1;
+      const { page } = opened;
+      const reads: string[] = [];
+      await page.route(/\/api\/feeds\/discoveries\?/, route => {
+        reads.push(route.request().url());
+        return route.fulfill({ json: { ok: true, items: [] } });
       });
-      const go = (path: string) => opened.page.evaluate((target) => {
-        history.pushState({}, '', target);
-        window.dispatchEvent(new PopStateEvent('popstate'));
-      }, path);
-      const feedCards = opened.page.locator('#feedNew article.feednewcard');
-      await expectBody(opened.page, '/stats', [statsInventoryTab(opened.page)]);
-
-      await go('/');
-      await expectBody(opened.page, '/', [feedCards.first()]);
-      await go('/stats');
-      await expectBody(opened.page, '/stats', [statsInventoryTab(opened.page)]);
-      assert.equal(await opened.page.locator('#feedNew').isHidden(), true, '进统计页之后新作那一行还露着');
-      assert.equal(await feedCards.filter({ visible: true }).count(), 0, '进统计页之后新作卡片仍可见');
-
-      const beforeReturn = served;
-      await go('/');
-      await expectBody(opened.page, '/', [feedCards.first()]);
-      assert.equal(served, beforeReturn + 1, '返回首页读取最新新作');
-      await go('/junk-files');
-      await opened.page.locator('#count [data-junk-filters]').waitFor();
-      assert.equal(await opened.page.locator('#feedNew').isHidden(), true, '垃圾文件页不展示订阅新作');
-      assert.equal(await feedCards.filter({ visible: true }).count(), 0);
-
-      for (const target of ['/stats', '/junk-files']) {
-        hold = null;
-        const reloadPath = new URL(opened.page.url()).pathname;
-        await opened.page.reload({ waitUntil: 'load' });
-        await expectBody(opened.page, reloadPath, [reloadPath === '/stats'
-          ? statsInventoryTab(opened.page) : opened.page.locator('#count [data-junk-filters]')]);
-        let release!: () => void;
-        hold = new Promise((resolve) => { release = resolve; });
-        const asked = opened.page.waitForRequest(/\/api\/feeds\/discoveries\?/);
-        await go('/');
-        await asked;
-        await go(target);
-        const body = target === '/stats' ? statsInventoryTab(opened.page) : opened.page.locator('#count [data-junk-filters]');
-        await expectBody(opened.page, target, [body]);
-        const before = served;
-        release();
-        for (let step = 0; step < 40 && served === before; step += 1) await opened.page.waitForTimeout(100);
-        assert.ok(served > before, '压住的那一次新作取数没有放行');
-        // 回包之后页面只剩一次同步重画；目录区的旧加载态不属于当前页面。
-        await opened.page.waitForTimeout(500);
-        assert.equal(await opened.page.locator('#feedNew').isHidden(), true);
-        assert.equal(await feedCards.filter({ visible: true }).count(), 0, `晚到的新作取数画到了 ${target} 上`);
-        await assertHolds(opened.page, opened.problems, `首页与 ${target} 往返`);
+      for (const path of ['/', '/stats', '/', '/junk-files', '/']) {
+        await page.evaluate(target => {
+          history.pushState({}, '', target);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        }, path);
+        const body = path === '/' ? page.locator('#grid [data-media-card]').first()
+          : path === '/stats' ? statsInventoryTab(page) : page.locator('#count [data-junk-filters]');
+        await expectBody(page, path, [body]);
+        assert.equal(await page.locator('#feedNew').count(), 0);
+        assert.deepEqual(reads, []);
       }
-    } finally {
-      await opened.close();
-    }
+      await assertHolds(page, opened.problems, '馆藏往返');
+    } finally { await opened.close(); }
   });
 
   /* 还没装进本机的新作只有来源给的封套地址，没有边车。贴右缘的话 0.75 的卡片比正封宽，
      左边带进一条书脊；按正封先验比例 0.704 从右缘量回去才只剩正封。 */
   it('远程封套按正封先验比例切，不带进书脊', { timeout: 60_000 }, async () => {
-    const opened = await visit(browser, '/stats', DESKTOP, prepareKnownHomeFeed);
+    const opened = await visit(browser, '/stats', DESKTOP, preparePerformer);
     try {
       await expectBody(opened.page, '/stats', [statsInventoryTab(opened.page)]);
       const remote = 'https://covers.example.test/sleeve.svg';
@@ -741,12 +697,12 @@ describe('路由冒烟', () => {
           has_cover: false, cover_frame: null, poster_box: null, release_date: '2026-09-30',
           studio: null, performers: null, read: false, ignored: false, scrape_error: null,
         }] } }));
-      await opened.page.evaluate(() => {
-        history.pushState({}, '', '/');
+      await opened.page.evaluate(target => {
+        history.pushState({}, '', target);
         window.dispatchEvent(new PopStateEvent('popstate'));
-      });
-      const cover = opened.page.locator('#feedNew img.cover.panel');
-      await expectBody(opened.page, '/', [cover]);
+      }, performerPath);
+      const cover = opened.page.locator('[data-feed-new] img.cover.panel');
+      await expectBody(opened.page, performerPath, [cover]);
       // 1500×1000 的封套，正封宽 704，左缘在 796 列：切掉左边 53.07%，右缘不动。
       assert.equal(await cover.evaluate((img) => img.style.getPropertyValue('--panel-clip')),
         '0% 0% 0% 53.07%');
@@ -758,7 +714,7 @@ describe('路由冒烟', () => {
   /* 最近一轮取封面断在连接上、这一行又还有没封面的卡时，行上方挂一条 Note 指去采集页。
      一排「无封面」自己说不清是官方没出还是线路不通。 */
   it('封面连不上图片主机时新作那一行上方指去配连接方式', { timeout: 60_000 }, async () => {
-    const opened = await visit(browser, '/stats', DESKTOP, prepareKnownHomeFeed);
+    const opened = await visit(browser, '/stats', DESKTOP, preparePerformer);
     try {
       await opened.page.route(/\/api\/feeds\/discoveries\?/, (route) => route.fulfill({ json: {
         ok: true, more: false, cover_network: 3, items: [{
@@ -766,12 +722,12 @@ describe('路由冒烟', () => {
           has_cover: false, cover_frame: null, poster_box: null, release_date: '2025-07-19',
           studio: null, performers: null, read: false, ignored: false, scrape_error: null,
         }] } }));
-      await opened.page.evaluate(() => {
-        history.pushState({}, '', '/');
+      await opened.page.evaluate(target => {
+        history.pushState({}, '', target);
         window.dispatchEvent(new PopStateEvent('popstate'));
-      });
-      const note = opened.page.locator('#feedNew [data-feed-network]');
-      await expectBody(opened.page, '/', [note]);
+      }, performerPath);
+      const note = opened.page.locator('[data-feed-new] [data-feed-network]');
+      await expectBody(opened.page, performerPath, [note]);
       assert.match(await note.innerText(), /3 部新作的封面连不上 DMM 图片主机/);
       assert.equal(await note.locator('a').getAttribute('href'), '/sources');
       await assertHolds(opened.page, opened.problems, '新作连不上图片主机的提示');

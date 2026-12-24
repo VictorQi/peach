@@ -361,7 +361,7 @@
           "title": "Browse server media in the web app"
         },
         "drag-to-select": {
-          "body": "Drag to select cards or list rows, and take batch actions on new releases from the home or entity page",
+          "body": "Drag to select cards or list rows, and take batch actions on new releases from the entity page",
           "title": "Drag to select multiple videos"
         }
       }

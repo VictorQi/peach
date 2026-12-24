@@ -1,20 +1,29 @@
+import { performerPath, preparePerformer } from './home-discoveries-fixture.ts';
 import assert from 'node:assert/strict';
 import {after,before,describe,it} from 'node:test';
-import type {Browser,Route} from 'playwright-core';
+import type {Browser,Page,Route} from 'playwright-core';
 import {isolateBrowseSettings,launch,layout,requiredEnv,VIEWPORTS} from './harness.ts';
 import {prepareKnownHomeFeed} from './home-feed-fixture.ts';
+
+// 每次新进入都有独立的历史键。复用默认键会按后退恢复请求缓存。
+async function enterProfile(page: Page) {
+ await page.evaluate(target=>{
+  history.pushState({key:'profile-'+history.length},'',target);
+  window.dispatchEvent(new PopStateEvent('popstate',{state:history.state}));
+ },performerPath);
+}
 
 describe('新作封面显示时机',()=>{
  let browser:Browser;
  before(async()=>{browser=await launch()});
  after(async()=>{await browser?.close()});
  for(const viewport of VIEWPORTS){
-  it(`${viewport.name} 离开目录后卸载首页新作，晚到封面轮询不会出现在其他页面`,{timeout:180000},async()=>{
+  it(`${viewport.name} 离开人物资料页后卸载新作，晚到封面轮询不会出现在其他页面`,{timeout:180000},async()=>{
    const context=await browser.newContext({viewport:{width:viewport.width,height:viewport.height},reducedMotion:'reduce'});
    try{
     await context.addInitScript(()=>localStorage.setItem('peach.settings.v1',JSON.stringify({detailAutoplay:false,feedAutoScroll:false})));
     const page=await context.newPage();
-    await page.route(/\/api\/entity\/shapes/,route=>route.fulfill({json:{home:{feed:true},entities:[]}}));
+    await preparePerformer(page);
     let first=true;
     let pending:Route|null=null;
     const row={items:[{id:1,code:'EXM-001',title:'示例新作',cover_state:'fetching'}]};
@@ -23,55 +32,56 @@ describe('新作封面显示时机',()=>{
      else pending=route;
     });
     await page.goto(requiredEnv('PEACH_E2E_ORIGIN')+'/stats');
-    const paths=['/jav?tab=wants','/jav?tab=releases','/jav?tab=discover','/performers','/performers/1','/studios','/studios/1','/tags',
+    const paths=['/','/jav?tab=wants','/jav?tab=releases','/jav?tab=discover','/performers','/studios','/tags',
      '/stats','/tasks','/follow','/playlists','/trash','/junk-files','/?browse=folders'];
     for(const path of paths){
      first=true;
-     await page.evaluate(()=>{history.pushState({},'','/');window.dispatchEvent(new PopStateEvent('popstate'))});
-     await page.locator('#feedNew [data-feed-id]').waitFor({state:'visible'});
-     // 等下一次封面轮询发出后离开，响应在目标页面出现之后才返回。
+     await enterProfile(page);
+     await page.locator('[data-feed-new] [data-feed-id]').first().waitFor({state:'visible',timeout:10000});
+     // 轮询响应在目标页可见后返回，人物行必须始终不可见。
      await page.waitForRequest(request=>request.url().includes('/api/feeds/discoveries?'));
      await page.evaluate(path=>{history.pushState({},'',path);window.dispatchEvent(new PopStateEvent('popstate'))},path);
-     await page.waitForFunction(()=>{
-      const host=document.getElementById('feedNew');
-      return host?.hidden&&host.childElementCount===0&&!host.hasAttribute('aria-busy');
-     });
+     await page.locator('[data-feed-new]').waitFor({state:'hidden',timeout:5000});
      assert.ok(pending,`${path} 已发出封面轮询`);
      const response=page.waitForResponse(response=>response.url().includes('/api/feeds/discoveries?'));
      await (pending as Route).fulfill({json:{items:[{...row.items[0],title:'封面轮询已返回',cover_state:'missing'}]}});
      pending=null;
      await response;
      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-     assert.deepEqual(await page.locator('#feedNew').evaluate(host=>({hidden:(host as HTMLElement).hidden,children:host.childElementCount})),
-      {hidden:true,children:0},`${path} 不恢复首页新作`);
+     assert.equal(await page.locator('[data-feed-new]:visible').count(),0,`${path} 不恢复人物新作`);
     }
    }finally{await context.close()}
   });
 
-  it(`${viewport.name} 新作首屏在途时离开再返回，旧响应不能替换新页面`,{timeout:60000},async()=>{
+  it(`${viewport.name} 人物页读取过程中离开再返回，只显示当前响应`,{timeout:60000},async()=>{
    const context=await browser.newContext({viewport:{width:viewport.width,height:viewport.height},reducedMotion:'reduce'});
    try{
     const page=await context.newPage();
+    // 路由拦截器接到响应控制权后才能放行，request 事件可能先到。
     const pending:Route[]=[];
-    await page.route(/\/api\/entity\/shapes/,route=>route.fulfill({json:{home:{feed:true},entities:[]}}));
-    await page.route(/\/api\/feeds\/discoveries\?/,route=>{pending.push(route)});
+    const entered=Promise.withResolvers<Route>();
+    const returned=Promise.withResolvers<Route>();
+    await preparePerformer(page);
+    await page.route(/\/api\/feeds\/discoveries\?/,route=>{
+     pending.push(route);
+     if(pending.length===1)entered.resolve(route);
+     if(pending.length===2)returned.resolve(route);
+    });
     await page.goto(requiredEnv('PEACH_E2E_ORIGIN')+'/stats');
-    const entering=page.waitForRequest(request=>request.url().includes('/api/feeds/discoveries?'));
-    await page.evaluate(()=>{history.pushState({},'','/');window.dispatchEvent(new PopStateEvent('popstate'))});
-    await entering;
+    await enterProfile(page);
+    const older=await entered.promise;
     await page.evaluate(()=>{history.pushState({},'','/jav?tab=wants');window.dispatchEvent(new PopStateEvent('popstate'))});
-    await page.waitForFunction(()=>document.getElementById('feedNew')?.hidden);
-    const returning=page.waitForRequest(request=>request.url().includes('/api/feeds/discoveries?'));
-    await page.evaluate(()=>{history.pushState({},'','/');window.dispatchEvent(new PopStateEvent('popstate'))});
-    await returning;
-    assert.equal(pending.length,2,'返回目录开启新的首屏读取');
-    await pending[1]!.fulfill({json:{items:[{id:2,code:'EXM-002',title:'当前新作'}]}});
-    await page.locator('#feedNew [data-feed-id="2"]').waitFor({state:'visible'});
+    await page.locator('[data-feed-new]').waitFor({state:'hidden',timeout:5000});
+    await enterProfile(page);
+    const newer=await returned.promise;
+    assert.equal(pending.length,2,'返回人物页开启新的首屏读取');
+    await newer.fulfill({json:{items:[{id:2,code:'EXM-002',title:'当前新作'}]}});
+    await page.locator('[data-feed-new] [data-feed-id="2"]').waitFor({state:'visible'});
     const oldResponse=page.waitForResponse(response=>response.url().includes('/api/feeds/discoveries?'));
-    await pending[0]!.fulfill({json:{items:[{id:1,code:'EXM-001',title:'上一页新作'}]}});
+    await older.fulfill({json:{items:[{id:1,code:'EXM-001',title:'上一页新作'}]}});
     await oldResponse;
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-    assert.deepEqual(await page.locator('#feedNew [data-feed-id]').evaluateAll(cards=>cards.map(card=>card.getAttribute('data-feed-id'))),['2']);
+    assert.deepEqual(await page.locator('[data-feed-new] [data-feed-id]').evaluateAll(cards=>cards.map(card=>card.getAttribute('data-feed-id'))),['2']);
    }finally{await context.close()}
   });
 
@@ -91,13 +101,13 @@ describe('新作封面显示时机',()=>{
      const one=cases[Number(new URL(route.request().url()).searchParams.get('code')!.slice(-1))-1]!;
      return route.fulfill({contentType:'image/svg+xml',body:`<svg xmlns="http://www.w3.org/2000/svg" width="${one.width}" height="${one.height}"><rect width="${one.width}" height="${one.height}" fill="#f00"/><rect x="${one.width-one.front}" width="${one.front}" height="${one.height}" fill="#0f0"/></svg>`});
     });
-    await page.route(/\/api\/entity\/shapes/,route=>route.fulfill({json:{home:{feed:true},entities:[]}}));
+    await preparePerformer(page);
     await page.route(/\/api\/feeds\/discoveries\?/,route=>route.fulfill({json:{ok:true,items:cases.map((one,index)=>({
      id:index+1,code:`EXM-00${index+1}`,title:one.wide?'Blu-ray 示例新作':'示例新作',cover_url:`https://covers.example.test/fit/${index}`,poster_box:one.poster_box,cover_frame:{layout:one.layout},
     }))}}));
-    await page.goto(requiredEnv('PEACH_E2E_ORIGIN')+'/');
+    await page.goto(requiredEnv('PEACH_E2E_ORIGIN')+performerPath);
     for(let index=0;index<cases.length;index++){
-     const card=page.locator(`#feedNew [data-feed-id="${index+1}"]`);
+     const card=page.locator(`[data-feed-new] [data-feed-id="${index+1}"]`);
      await card.scrollIntoViewIfNeeded();
      await card.locator('img.cover[data-frame]').waitFor({state:'visible'});
      const shape=await card.evaluate(el=>{
@@ -126,14 +136,14 @@ describe('新作封面显示时机',()=>{
     const page=await context.newPage();
     const name='有很长名字的规范人物';
     await page.route(/\/entity-image\?kind=performer&id=42/,route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="#777"/></svg>'}));
-    await page.route(/\/api\/entity\/shapes/,route=>route.fulfill({json:{home:{feed:true},entities:[]}}));
+    await preparePerformer(page);
     await page.route(/\/api\/feeds\/discoveries\?/,route=>route.fulfill({json:{ok:true,items:[
      {id:1,code:'EXM-001',title:'示例新作',link:'https://javdb.com/v/example',performers:name+'、乙、丙、丁',release_date:'2026-10-30',
       performer_refs:[{id:42,name,has_image:true,image_version:'7'},...['乙','丙','丁'].map((name,index)=>({id:43+index,name,has_image:false}))]},
      {id:2,code:'EXM-002',title:'未建档新作',performers:'未建档人物'}]}}));
     await page.goto(requiredEnv('PEACH_E2E_ORIGIN')+'/stats');
-    await page.evaluate(()=>{history.pushState({},'','/');window.dispatchEvent(new PopStateEvent('popstate'))});
-    const card=page.locator('#feedNew [data-feed-id="1"]');
+    await enterProfile(page);
+    const card=page.locator('[data-feed-new] [data-feed-id="1"]');
     await card.waitFor({state:'visible'});
     const avatar=card.getByRole('link',{name:'打开女优页：'+name,exact:true});
     await avatar.locator('img').waitFor({state:'visible'});
@@ -146,7 +156,7 @@ describe('新作封面显示时机',()=>{
     const names=await credit.boundingBox();
     const date=await card.locator('.feednewdate').boundingBox();
     assert.ok(names&&date&&names.width>=30&&date.y>=names.y+names.height-1,'姓名和完整日期各有可见的一行');
-    assert.equal(await page.locator('#feedNew [data-feed-id="2"] .mav .ini').textContent(),'未');
+    assert.equal(await page.locator('[data-feed-new] [data-feed-id="2"] .mav .ini').textContent(),'未');
     const geometry=await layout(page);
     assert.ok(geometry.scrollWidth<=geometry.viewportWidth+1);
     await page.screenshot({path:`../build/feed-avatars-${viewport.name}.png`});
@@ -157,8 +167,15 @@ describe('新作封面显示时机',()=>{
     }));
     assert.notEqual(feedback.credit,'rgba(0, 0, 0, 0)');
     assert.equal(feedback.card,'none');
+    await page.route('**/performers/42',async route=>{
+     const response=await route.fetch({url:requiredEnv('PEACH_E2E_ORIGIN')+'/'});
+     await route.fulfill({response});
+    });
+    await page.route(url=>url.pathname==='/api/entity',route=>route.fulfill({json:{
+     id:42,kind:'performer',canonical_name:name,aliases:[],tags:[],related_performers:[],links:[],metadata:{},has_image:true,
+    }}));
     await credit.click();
-    await page.waitForURL('**/performers/42');
+    await page.waitForURL(url=>url.pathname==='/performers/42',{timeout:8000});
    }finally{await context.close()}
   });
  }
@@ -194,11 +211,11 @@ describe('新作封面显示时机',()=>{
      await route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1000"><rect width="796" height="1000" fill="#f00"/><rect x="796" width="704" height="1000" fill="#0f0"/></svg>'});
     });
     await page.route(/\/api\/feeds\/discoveries\?/,route=>route.fulfill({json:{ok:true,items:[{id:1,code:'EXM-001',title:'示例新作',has_cover:false,cover_url:remote}]}}));
-    await page.route(/\/api\/entity\/shapes/,route=>route.fulfill({json:{home:{feed:true},entities:[]}}));
+    await preparePerformer(page);
     await page.goto(requiredEnv('PEACH_E2E_ORIGIN')+'/stats');
     for(let round=0;round<2;round++){
-     await page.evaluate(()=>{history.pushState({},'','/');window.dispatchEvent(new PopStateEvent('popstate'))});
-     const image=page.locator('#feedNew img.cover.panel');
+     await enterProfile(page);
+     const image=page.locator('[data-feed-new] img.cover.panel');
      await image.waitFor({state:'visible'});
      assert.equal(await image.evaluate(img=>img.style.getPropertyValue('--panel-clip')),'0% 0% 0% 53.07%');
      const positions=await image.evaluate(async img=>{
@@ -218,7 +235,7 @@ describe('新作封面显示时机',()=>{
      assert.ok(Math.abs(ratio-1.5)<.01,'裁切使用源图宽高比');
      assert.deepEqual(await page.evaluate(()=>(window as any).__unframed),[],'已加载封面在取景完成前保持隐藏');
      await page.evaluate(()=>{history.pushState({},'','/stats');window.dispatchEvent(new PopStateEvent('popstate'))});
-     await page.locator('#feedNew').waitFor({state:'hidden'});
+     await page.locator('[data-feed-new]').waitFor({state:'hidden',timeout:5000});
     }
    }finally{await context.close()}
   });
@@ -252,8 +269,9 @@ describe('新作封面显示时机',()=>{
     await prepareKnownHomeFeed(page);
     await page.route(/\/cover-image\?code=EXM-001$/,route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="632" height="900"><rect width="632" height="900" fill="#0f0"/></svg>'}));
     await page.route(/\/api\/feeds\/discoveries\?/,route=>route.fulfill({json:{ok:true,items:[{id:1,code:'EXM-001',title:'示例新作',has_cover:false,cover_url:remote}]}}));
-    await page.goto(requiredEnv('PEACH_E2E_ORIGIN')+'/');
-    const image=page.locator('#feedNew img.cover[data-frame="front"]');await image.waitFor({state:'visible'});
+    await preparePerformer(page);
+    await page.goto(requiredEnv('PEACH_E2E_ORIGIN')+performerPath);
+    const image=page.locator('[data-feed-new] img.cover[data-frame="front"]');await image.waitFor({state:'visible'});
     assert.equal(await image.evaluate(img=>getComputedStyle(img).objectFit),'contain');
    }finally{await context.close()}
   });

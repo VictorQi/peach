@@ -399,13 +399,14 @@ function dispose({ miniplayer = true }: { miniplayer?: boolean } = {}): void {
   // 右键菜单开着时挪进了舞台、Toast 栈打开时就挪了进来：先放回 body，别跟着浮窗一起被卸掉。
   closePlayerMenu();
   adoptToasts(null);
+  // 原生浮窗关闭时同步恢复触发键的焦点，先让底下的馆藏卡片重新可见。
+  document.body.removeAttribute('data-detail-open');
   if (dialog?.open) dialog.close();
   view = null;
   closeRequested = false;
   dismissArmed = false;
   paint();
   player.setStageMeta(null);
-  document.body.removeAttribute('data-detail-open');
   const returning = pageReturn;
   pageReturn = null;
   const restorePosition = () => {

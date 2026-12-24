@@ -44,9 +44,9 @@ describe('首页加载结构',()=>{
   }finally{await context.close()}
  });
  for(const viewport of VIEWPORTS)for(const hasFeed of [true,false]){
-  it(`${viewport.name} 新作区 ${hasFeed?'有内容':'为空'}`,{timeout:60000},async()=>{
+  it(`${viewport.name} 已有新作缓存 ${hasFeed?'非空':'为空'}，进入首页时只显示馆藏骨架`,{timeout:60000},async()=>{
    const context=await browser.newContext({viewport:{width:viewport.width,height:viewport.height}});
-   let release:()=>void=()=>{},releaseItems:()=>void=()=>{};
+   let releaseItems:()=>void=()=>{};
    try{
     await context.addInitScript(({hasFeed})=>{
      localStorage.setItem('peach.settings.v1',JSON.stringify({detailAutoplay:false,homeLayout:hasFeed?'big':'small'}));
@@ -91,10 +91,10 @@ describe('首页加载结构',()=>{
      await new Promise(resolve=>setTimeout(resolve,650));
      await route.fulfill({json:{sidebarOrder:['','jav','follow','performers','tags','studios','flagged','manage']}});
     });
-    const held=new Promise<void>(resolve=>{release=resolve});
-    await page.route(/\/api\/feeds\/discoveries\?/,async route=>{
-     await held;
-     await route.fulfill({json:{ok:true,items:hasFeed?[{id:1,code:'EXM-001',title:'示例新作',has_cover:false}]:[]}});
+    let discoveries=0;
+    await page.route(/\/api\/feeds\/discoveries\?/,route=>{
+     discoveries++;
+     return route.fulfill({json:{ok:true,items:[]}});
     });
     await page.goto(requiredEnv('PEACH_E2E_ORIGIN')+'/',{waitUntil:'load'});
     await page.locator('#grid .catalog-skeleton').waitFor({state:'visible'});
@@ -105,32 +105,19 @@ describe('首页加载结构',()=>{
     const before=(await card.boundingBox())!;
     const first=await card.elementHandle();
     const tiers=await page.locator('[data-catalog-tier]').first().elementHandle();
-    assert.equal(await page.locator('#feedNew .feednewskeleton').count()>0,hasFeed);
-    if(hasFeed){
-     assert.equal(await page.locator('#feedNew .feednewrow').evaluate(node=>getComputedStyle(node).scrollbarWidth),'none','新作骨架不显示原生横向滚动条');
-     assert.equal(await page.locator('#feedNew > .ovtrack.ov-x:visible').count(),0,'新作骨架不显示外层横向轨道');
-     const colors=await page.locator('#feedNew .feednewskeleton .pic').first().evaluate(node=>{
-      const probe=document.createElement('i');probe.style.background='var(--hover)';node.append(probe);
-      const expected=getComputedStyle(probe).backgroundColor,actual=getComputedStyle(node).backgroundColor;
-      probe.remove();return {expected,actual};
-     });
-     assert.equal(colors.actual,colors.expected,'骨架圆角底色与占位层一致');
-    }
+    assert.equal(await page.locator('#feedNew, .feednewskeleton').count(),0,'旧缓存不能为首页预留新作区');
     assert.equal(await page.evaluate(()=>(window as any).__catalogSkeletons),1,'目录骨架只展示一轮');
     assert.deepEqual(await page.evaluate(()=>(window as any).__catalogRatios),[hasFeed?3/4:16/9]);
-    release();
-    if(hasFeed)await page.locator('#feedNew [data-feed-id]').first().waitFor({state:'visible'});
-    await page.waitForTimeout(1400);
+    assert.equal(discoveries,0);
     const after=(await card.boundingBox())!;
-    assert.ok(Math.abs(after.y-before.y)<=1,`新作加载影响网格位置：${before.y} → ${after.y}`);
+    assert.ok(Math.abs(after.y-before.y)<=1,`可选请求影响网格位置：${before.y} → ${after.y}`);
     assert.equal(await first!.evaluate(node=>node.isConnected),true);
     assert.equal(await tiers!.evaluate(node=>node.isConnected),true);
     assert.equal(await page.evaluate(()=>(window as any).__firstCard?.isConnected&&(window as any).__firstTier?.isConnected),true);
-    assert.equal(await page.locator('#feedNew [data-skeleton]').count(),0);
-    assert.equal(await page.locator('#feedNew').getAttribute('aria-label'),'未入库的新作');
+    assert.equal(await page.locator('#feedNew').count(),0);
     assert.ok(scopes.length>0);
     assert.deepEqual([...new Set(scopes)],['local,115'],'来源离线不隐藏已编目的馆藏');
-   }finally{release();releaseItems();await context.close()}
+   }finally{releaseItems();await context.close()}
   });
  }
 });
@@ -161,9 +148,10 @@ describe('馆藏首屏独立于可选请求',()=>{
      else if(endpoint==='/api/entity/shapes')await route.fulfill({json:{entities:[],home:{feed:true}}});
      else await route.fulfill({json:{searchHistoryLimit:0}});
     });
-    await page.route(/\/api\/feeds\/discoveries\?/,async route=>{
-     await held;
-     await route.fulfill({json:{items:[{id:90001,code:'EXM-001',title:'晚到的新作',has_cover:false}]}});
+    const discoveryRequests:string[]=[];
+    await page.route(/\/api\/feeds\/discoveries\?/,route=>{
+     discoveryRequests.push(route.request().url());
+     return route.fulfill({json:{items:[]}});
     });
     await page.route(/\/api\/items\?/,async route=>{
      reads++;
@@ -208,7 +196,8 @@ describe('馆藏首屏独立于可选请求',()=>{
     await page.waitForTimeout(500);
     const after=(await card.boundingBox())!;
     assert.ok(Math.abs(before.y-after.y)<=1,`晚到的来源和新作提示不推移馆藏：${before.y} → ${after.y}`);
-    assert.equal(await page.locator('#feedNew:visible').count(),0,'本次未预留的新作行在下一次进页显示');
+    assert.deepEqual(discoveryRequests,[],'晚到的形状提示不能触发首页新作请求');
+    assert.equal(await page.locator('#feedNew').count(),0);
     assert.ok(reads>=2);
    }finally{release();await context.close()}
   });

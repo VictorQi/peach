@@ -1,5 +1,9 @@
 .peach-react [data-catalog-table] .bui-table :is(th,td) { border-radius: 0; }
 .peach-react [data-catalog-table] .bui-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* 长列表滚动：离视口远的行让浏览器跳过单元格的样式、布局与绘制，不再为上万个节点逐帧付光栅成本。
+   表格行的内容高度靠可见单元格撑出，全行都跳过时会塌到最小高度，所以给单元格一个与常态行同高
+   的下限（表格单元格的 height 是下限，内容更高时仍会撑开；只作用于馆藏列表，不影响队列与 JAV 表）。 */
+.peach-react [data-catalog-list] tbody td { content-visibility: auto; height: 82px; box-sizing: border-box; }
 .peach-react [data-catalog-rating] { display: flex; flex-direction: column; align-items: stretch; gap: 8px; white-space: normal; }
 .peach-react [data-catalog-rating] [data-rating-stars] { align-self: flex-start; }
 /* 名称格：缩略图与标题横排。媒体库与艺人各占一列（`[data-list-library]`、`[data-list-people]`）。 */

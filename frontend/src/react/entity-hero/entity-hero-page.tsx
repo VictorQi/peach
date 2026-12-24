@@ -157,7 +157,7 @@ export function EntityHeroPage({ kind, name, entity, feedNew, feedHost, feedErro
       </section>
       {editingProfile ? <ProfileEditor kind={kind} entity={entity} portrait={helpers.portraitImg()} shownPortrait={editingProfile.portrait}
         actions={actions} receipt={helpers.receipt} close={() => setEditingProfile(null)} /> : null}
-      {/* 新作那一行摆在壳留好的 `section.feednew[data-feed-new]` 里，与首页那一行同一个组件。 */}
+      {/* 新作那一行摆在壳留好的 `section.feednew[data-feed-new]` 里。 */}
       {feedHost ? createPortal(<FeedNewRow feedNew={feedNew} host={feedHost} wire={helpers.wireFeedRow}
         act={(feedId, action) => actions.feedAction(feedId, action)} error={feedError} retry={retryFeed} />, feedHost) : null}
     </>

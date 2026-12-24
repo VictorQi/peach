@@ -1,6 +1,6 @@
 import type { Page } from 'playwright-core';
 
-/** 只供显式模拟非空首页新作的用例使用：首帧已知形状与 discoveries 夹具保持一致。 */
+/** 模拟旧版本写入非空缓存、服务器仍返回首页有新作的情况。 */
 export async function prepareKnownHomeFeed(page: Page): Promise<void> {
   await page.addInitScript(() => localStorage.setItem('peach.home-feed.v1', '1'));
   await page.route('**/api/entity/shapes', async route => {

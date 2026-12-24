@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import type { Browser } from 'playwright-core';
 import { launch, requiredEnv, VIEWPORTS } from './harness.ts';
-import { stubHomeDiscoveries } from './home-discoveries-fixture.ts';
+import { performerPath, stubPerformerDiscoveries } from './home-discoveries-fixture.ts';
 
 describe('宽封套与来源封面', () => {
   let browser: Browser;
@@ -21,7 +21,7 @@ describe('宽封套与来源封面', () => {
         await page.route('**/cover?code=EXM-006*', route => route.fulfill({ contentType: 'image/svg+xml', body: svg }));
         await page.route('**/cover?code=MDVR-276*', route => route.fulfill({ contentType: 'image/svg+xml',
           body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="#ccc"/></svg>' }));
-        await stubHomeDiscoveries(page, [
+        await stubPerformerDiscoveries(page, [
           ...['MIDA-122', 'MIDA-239', 'MIDA-198'].map((code, id) => ({ id: id + 1, code, title: '作品（ブルーレイディスク）', cover_url: remote })),
           { id: 4, code: 'EXM-004', title: '横版剧照', cover_url: remote },
           { id: 5, code: 'MIDA-085', title: '作品（ブルーレイディスク）', cover_url: '/jav-cover?code=MIDA-085' },
@@ -29,9 +29,9 @@ describe('宽封套与来源封面', () => {
             poster_box: { x0: 428, y0: 0, x1: 800, y1: 438, px: [800, 438] } },
           { id: 7, code: 'MDVR-276', title: '【VR】作品', has_cover: true, cover_frame: { cx: .22, cy: .2, layout: 'still' } },
         ]);
-        await page.goto(requiredEnv('PEACH_E2E_ORIGIN') + '/');
+        await page.goto(requiredEnv('PEACH_E2E_ORIGIN') + performerPath);
         for (const id of [1, 2, 3, 5, 6]) {
-          const image = page.locator(`#feedNew [data-feed-id="${id}"] img.cover`);
+          const image = page.locator(`[data-feed-new] [data-feed-id="${id}"] img.cover`);
           await image.scrollIntoViewIfNeeded();
           await image.evaluate((img: HTMLImageElement) => img.decode());
           const frame = await image.evaluate((img: HTMLImageElement) => {
@@ -47,12 +47,12 @@ describe('宽封套与来源封面', () => {
           assert.ok(frame.x0 >= frame.pic.x - 1 && frame.x1 <= frame.pic.right + 1, JSON.stringify(frame));
           assert.ok(frame.y0 >= frame.pic.y - 1 && frame.y1 <= frame.pic.bottom + 1, JSON.stringify(frame));
         }
-        const still = page.locator('#feedNew [data-feed-id="4"] img.cover');
+        const still = page.locator('[data-feed-new] [data-feed-id="4"] img.cover');
         await still.scrollIntoViewIfNeeded();
         await still.evaluate((img: HTMLImageElement) => img.decode());
         assert.equal(await still.getAttribute('data-frame'), 'still');
         assert.equal(await still.evaluate(img => img.classList.contains('panel')), false);
-        const vr = page.locator('#feedNew [data-feed-id="7"] img.cover');
+        const vr = page.locator('[data-feed-new] [data-feed-id="7"] img.cover');
         await vr.scrollIntoViewIfNeeded();
         await vr.evaluate((img: HTMLImageElement) => img.decode());
         assert.equal(await vr.getAttribute('data-frame'), 'still');
