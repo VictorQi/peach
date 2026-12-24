@@ -251,12 +251,9 @@ body[data-density="dense"] .card:not(.feednewcard) .meta .size{flex:none;white-s
 /* 卡片悬停时底色向四周多铺 8px（`box-shadow` 的 spread），而横滚容器把纵向溢出一并
    裁掉：四边各留 8px 内边距，再用同样的负外边距收回来，卡片落点不动。 */
 .feednewrow{padding:8px;margin:-8px -8px 0}
-/* 往右翻时卡片从侧栏底下穿过去，和首页那几排头像（`catalog-filter.css` 的 `[data-catalog-tier]`）同一个
-   理由、同一种写法：让出轨道宽度加 `main` 的 16px 内边距，再原样加回内边距，第一张
-   仍站在这一屏的左对齐线上。首页与人物页的这一行都直接住在 `main` 里，所以让出的是
-   同一个数。窄屏或开启「限制首页横滑范围」的首页新作行使用原有的 8px 悬停留白。 */
+/* 人物页的新作卡横滚时可以滑到侧栏下面；补回同样的左内边距让首卡对齐内容区。 */
 @media(min-width:761px){
-  .feednewrow:not(:where([data-contain-home-scroll] #feedNew *)){margin-left:calc(-1 * (var(--railW) + 16px));padding-left:calc(var(--railW) + 16px)}
+  .feednewrow{margin-left:calc(-1 * (var(--railW) + 16px));padding-left:calc(var(--railW) + 16px)}
 }
 /* 连不上图片主机那条 Note 与下面一行隔 12px：横排自己往上收了 8px，这里先垫回来。 */
 [data-feed-network]{margin-bottom:20px}
@@ -270,15 +267,6 @@ body[data-density="dense"] .card:not(.feednewcard) .meta .size{flex:none;white-s
 .feednewcard .mavstack .mav{position:absolute;top:6px;width:var(--media-avatar-tight);height:var(--media-avatar-tight);margin:0;
   left:calc(5px + (100% - var(--media-avatar-tight) - 7px) / var(--media-avatar-gaps) * var(--media-avatar-index))}
 .feednewcard .mavstack .mav+.mav{margin-left:0}
-/* 首页那一行行尾的「查看全部新作」：和卡同宽、只占封面那一格的高，底色与圆角同旁边新作卡的封面格，
-   一排看下来是同一种格子；字和箭头排成一行，与分页「下一页」那颗键同一个写法。悬停换到同一组令牌的
-   悬停档。 */
-.feednewall{flex:none;align-self:flex-start;width:168px;aspect-ratio:var(--card-ratio);display:flex;
-  align-items:center;justify-content:center;gap:4px;border-radius:var(--surface-radius);background:var(--color-background-tertiary-default);
-  color:var(--ink-2);font-size:var(--fs-sm);font-weight:500;text-decoration:none;transition:background-color .2s ease-out,color .2s ease-out}
-.feednewall:hover{background:var(--color-background-tertiary-hover);color:var(--ink)}
-.feednewall:focus-visible{outline:2px solid var(--tungsten);outline-offset:2px}
-.feednewall svg{width:var(--icon-inline);height:var(--icon-inline);stroke:currentColor;fill:none;stroke-width:2}
 /* 已看过的不移走，只退到背景里：已读是标记，不是关掉。 */
 .feednewcard.isread{opacity:.55}
 /* 上方框选区延伸到筛选栏下缘，外边距抵消内边距。 */
