@@ -305,7 +305,7 @@ describe('JAV 推荐与加载结构', () => {
       await section.locator('[data-table-column-filter="jav-discover-tags"]').click();
       await page.locator('[data-filter-option="恋足"]').click();
       await search.fill('PCH');
-      await section.evaluate(node => { (node as HTMLElement).dataset.returnProbe = 'kept' });
+      const originalSection = await section.elementHandle();
       const count = reads.length;
       const drawer = () => page.evaluate(() => document.body.classList.contains('drawer-open'));
       const drawerOpen = await drawer();
@@ -345,7 +345,10 @@ describe('JAV 推荐与加载结构', () => {
         await page.locator('#stage[open] [data-item-side]').waitFor();
         const top = await page.evaluate(() => (window as typeof window & { stageOpenedAt?: number }).stageOpenedAt);
         assert.equal(typeof top, 'number', `${exit} 打开详情时没有记下位置`);
-        assert.equal(await section.getAttribute('data-return-probe'), 'kept');
+        // 详情展开后背景退出可访问树；检查进入前取得的同一个节点。
+        assert.deepEqual(await originalSection.evaluate(node => ({
+          mounted: node.isConnected, visibility: getComputedStyle(node).visibility,
+        })), { mounted: true, visibility: 'hidden' });
         if (exit === 'close') await page.locator('#closeStage').click();
         else if (exit === 'escape') await page.keyboard.press('Escape');
         else await page.goBack();
@@ -357,7 +360,8 @@ describe('JAV 推荐与加载结构', () => {
         assert.equal(await page.locator('[data-filter-option="恋足"]').getAttribute('aria-checked'), 'true');
         await page.keyboard.press('Escape');
         assert.equal(await section.locator('[data-entity-sort="release_date"]').getAttribute('data-sort-current'), 'true');
-        assert.equal(await section.getAttribute('data-return-probe'), 'kept');
+        assert.equal(await section.evaluate((node, original) => node === original, originalSection), true);
+        assert.equal(await section.isVisible(), true);
         assert.equal(reads.length, count, JSON.stringify(reads));
         await released();
         await page.waitForFunction(previous => Math.abs(window.scrollY - previous!) < 2, top);
