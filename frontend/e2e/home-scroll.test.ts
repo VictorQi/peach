@@ -8,7 +8,7 @@ describe('馆藏长列表', () => {
   before(async () => { browser = await launch(); });
   after(async () => { await browser?.close(); });
 
-  it('长列表随机滚动与跨断点缩放后仍能定位作品', { timeout: 150_000 }, async t => {
+  it('长列表没有预览时，随机定位和跨断点滚动保留占位并能找到作品', { timeout: 150_000 }, async t => {
     const videos = Array.from({ length: 100 }, (_, i) => ({
       id: 99300 + i, name: '馆藏 ' + i, medium: 'video', duration: 90, has_thumb: false,
     }));
@@ -41,6 +41,13 @@ describe('馆藏长列表', () => {
         const start = await metrics();
         const result = await page.evaluate(async () => {
           const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-catalog-row]'));
+          let changes = 0;
+          const previewChanges = new MutationObserver(records => { changes += records.length });
+          for (const row of rows) {
+            const picture = row.querySelector('[data-list-picture]')!;
+            if (!picture.textContent?.trim()) throw Error('缺少无图占位 ' + row.dataset.id);
+            previewChanges.observe(picture, { childList: true });
+          }
           const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
           let seed = 650;
           const frames = [];
@@ -61,10 +68,12 @@ describe('馆藏长列表', () => {
             previous = now;
           }
           frames.sort((a, b) => a - b);
-          return { rows: rows.length, p95: frames[28], slow: frames.filter(ms => ms > 33.4).length, y: scrollY };
+          previewChanges.disconnect();
+          return { changes, rows: rows.length, p95: frames[28], slow: frames.filter(ms => ms > 33.4).length, y: scrollY };
         });
         const end = await metrics();
         t.diagnostic(JSON.stringify({ width, ...result, layoutMs: Math.round(1000 * (end.LayoutDuration - start.LayoutDuration)), styleMs: Math.round(1000 * (end.RecalcStyleDuration - start.RecalcStyleDuration)) }));
+        assert.equal(result.changes, 0, '没有封面时，滚动与定位不应反复装卸占位文字');
         assert.equal(result.rows, 100);
         assert.ok(result.y > 0);
       }

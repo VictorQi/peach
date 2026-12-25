@@ -23,6 +23,7 @@ Entries are written for users to scan: one sentence each, saying where something
 
 ### Fixed / 修复
 
+- **Library**: Long lists scroll more smoothly when items lack previews (VictorQi/peach#10). / **馆藏**：长列表中有作品缺少预览图时，滚动更流畅（VictorQi/peach#10）。
 - **Updates**: Keep the running version and update check status accurate when an older installation receipt is still on disk (VictorQi/peach#7). / **更新**：保留真实的当前版本和检查状态，避免旧安装回执覆盖它们（VictorQi/peach#7）。
 - **Settings**: Count files under long Windows paths when measuring storage (VictorQi/peach#7). / **配置**：存储统计可计入 Windows 长路径下的文件（VictorQi/peach#7）。
 - **Settings**: Report missing FFmpeg or ffprobe under media tools (VictorQi/peach#7). / **配置**：媒体工具诊断会指出缺失的 FFmpeg 或 ffprobe（VictorQi/peach#7）。

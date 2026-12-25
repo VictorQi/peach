@@ -307,13 +307,14 @@ export function ListIdentity({ item, helpers, javImage, disabled = false, watchA
   item: MediaItem; helpers: Pick<CatalogGridProps['helpers'], 'displayName' | 'titleHtml'>; javImage: string;
   disabled?: boolean; watchArtwork?: WatchArtwork | undefined; href?: string; onOpen?(event: MouseEvent<HTMLElement>): void;
 }) {
+  // 无图作品始终保留占位。滚动时反复插拔占位会让整张表重新计算样式。
+  const artwork = useMemo(() => cardArtwork(item, 'small', false, javImage), [item, javImage]);
+  const observe = artwork.html ? watchArtwork : undefined;
   const picture = useRef<HTMLSpanElement>(null);
   const [near, setNear] = useState(false);
   useEffect(() => {
-    if (picture.current && watchArtwork) return watchArtwork(picture.current, setNear);
-  }, [watchArtwork]);
-  const showArtwork = !watchArtwork || near;
-  const artwork = showArtwork ? cardArtwork(item, 'small', false, javImage) : null;
+    if (picture.current && observe) return observe(picture.current, setNear);
+  }, [observe]);
   /* 与卡片同一判据：按画幅筛时组里只剩这一卷或这一个版本，就按单个文件写。 */
   const parts = Number(item.part_group?.count) > 1 ? item.part_group || null : null;
   const editions = Number(item.edition_group?.count) > 1 ? item.edition_group || null : null;
@@ -329,9 +330,9 @@ export function ListIdentity({ item, helpers, javImage, disabled = false, watchA
   const targetProps = href ? { href } : { type: 'button' as const, disabled };
   return <div data-list-identity="">
     <Target {...targetProps} data-list-open="" data-rectangle-trigger="" tabIndex={-1} aria-hidden="true" onClick={onOpen}>
-      <span ref={picture} data-list-picture="">{artwork?.html
-        ? <ArtSlot artwork={artwork} relayout={root => relayoutCovers(root, 'small')} />
-        : showArtwork ? <span>{t('catalog:catalogList.noPreview')}</span> : null}
+      <span ref={picture} data-list-picture="">{!artwork.html
+        ? <span>{t('catalog:catalogList.noPreview')}</span>
+        : (!observe || near) && <ArtSlot artwork={artwork} relayout={root => relayoutCovers(root, 'small')} />}
         {parts && !editions ? <span data-media-group="">{t('catalog:catalogList.partCount', { count: Number(parts.count) })}</span> : null}
         {editions ? <span data-media-group="" title={editionNames(editions)}>{t('catalog:catalogList.editionCount', { count: Number(editions.count) })}</span> : null}
         {watched > 0
