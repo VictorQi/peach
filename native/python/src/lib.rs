@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 mod catalog;
 mod detail;
+mod directory;
 mod entity;
 mod lists;
 mod player;
 mod resume;
+mod roots;
 mod search;
 mod stats;
 mod taste;
@@ -345,6 +347,18 @@ mod _peach_native {
     #[pymodule_export]
     use super::detail::saved_sources;
     #[pymodule_export]
+    use super::directory::directory_changes;
+    #[pymodule_export]
+    use super::directory::directory_conflict;
+    #[pymodule_export]
+    use super::directory::directory_page;
+    #[pymodule_export]
+    use super::directory::directory_parts;
+    #[pymodule_export]
+    use super::directory::directory_plan;
+    #[pymodule_export]
+    use super::directory::directory_rule;
+    #[pymodule_export]
     use super::entity::entity_index;
     #[pymodule_export]
     use super::entity::entity_labels;
@@ -406,6 +420,16 @@ mod _peach_native {
     use super::resume::playback_event;
     #[pymodule_export]
     use super::resume::recent_playback;
+    #[pymodule_export]
+    use super::roots::configure_roots;
+    #[pymodule_export]
+    use super::roots::legacy_roots;
+    #[pymodule_export]
+    use super::roots::project_roots;
+    #[pymodule_export]
+    use super::roots::root_positions;
+    #[pymodule_export]
+    use super::roots::root_steps;
     #[pymodule_export]
     use super::search::catalog_tops;
     #[pymodule_export]

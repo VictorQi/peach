@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:65403c26c647 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:161a7e672c81 -->
 
 # Peach Native migration matrix
 
@@ -26,7 +26,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 3 | `index` | Browse people, tags and organization membership | 2 / 2 | detail | Original UI verified |
 | 3 | `lists` | Read favorites, queues and playlists | 2 / 0 | catalog | Original UI verified |
 | 3 | `stats` | Review statistics and taste | 7 / 1 | index, lists | Original UI verified |
-| 4 | `folders` | Save folders, mounts and library identities | 15 / 0 | stats | Pending analysis |
+| 4 | `folders` | Save folders, mounts and library identities | 15 / 0 | stats | Original UI verified |
 | 4 | `jobs` | Control and recover background jobs | 10 / 0 | folders | Pending analysis |
 | 4 | `scan` | Scan incrementally and reconnect moved files | 5 / 0 | jobs | Pending analysis |
 | 4 | `personal` | Edit playlists, queue and search preferences | 5 / 0 | jobs, lists | Pending analysis |
@@ -125,3 +125,9 @@ Rust reads playlists and members within the current profile snapshot and ranks f
 ## Statistics and taste windows
 
 Inventory, coverage lists, watch totals and recent rows each use one consistent ledger snapshot per request. Disk probes run outside it. Rust counts visible files, deduplicates playback and volumes, and builds time windows, rankings and signal totals. Window validation precedes source discovery. The original task center alone manages refresh jobs and checkpoints. Python retains SQLite connections, browser parsing and identity resolution, local time, text, caches and presentation. Reverting requires no schema change.
+
+## Save a fourth folder, assign a purpose and restore files
+
+When a fourth root is saved, Rust matches existing identities using explicit bindings, legacy identifiers, locations and mounts. Reconnection keeps the prior library. Python still handles platform spelling, credentials and configuration files. The save lock protects the final revision check. The writer backs up the old settings and publishes the reload signal after the configuration and scan request are visible. A publication error restores both. Scan request consumption uses the same lock. A crash between separate file replacements still needs recovery testing.
+
+Directory enumeration stays in the existing interruptible mount worker. Rust handles natural order, range and choice filters, facets and focus before paging. The most specific applicable rule wins. Protected fields and manually removed performers contribute to conflicts. Preview and save compute the same version. Moves prepare all ledger changes ahead of time and check the recycle receipt against the original rows. The original transaction checks both paths again after the move, including an initially unindexed source. A concurrent change triggers a reverse move with a distinct failure response if compensation fails. Python retains the filesystem operations, SQLite commits and rule link and withdrawal writes. Revert this batch and rebuild the extension to roll back. The schema is unchanged.

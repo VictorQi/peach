@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/README.md sha256:4edd5b47f4ea -->
+<!-- translated-from: docs/zh-CN/adr/README.md sha256:dc1272d0b85c -->
 
 # Architecture decision records (ADR)
 
@@ -369,3 +369,4 @@ Each ADR belongs to exactly one group. The "Relations" column only lists superse
 | [0200](0200-native-picture-cache.md) | Generate and publish derived images within the existing media request | Accepted | Protect manual framing and cached images across replacements and share one download per sample. | — |
 | [0201](0201-native-playback.md) | Keep conversion choices and cancellation in the player session | Accepted | Keep seeks and fallbacks, reap processes on exit and reject stale slices. | — |
 | [0202](0202-native-catalog.md) | Share one read snapshot for a catalog page and its totals | Accepted | Preserve folder and search identities across concurrent imports. | — |
+| [0203](0203-native-writes.md) | Keep configuration publication and job writes with the existing owners | Accepted | A scan, manual edit or file move can change ownership or job state between preview and commit. | — |

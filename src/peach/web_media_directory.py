@@ -3,7 +3,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import json
 import os
 
-from . import media_io, media_libraries, settings_file
+from . import media_io, media_libraries, native_stream, settings_file
 from .discovery_rules import FILE_BROWSER_TRASH
 from .media_folders import path_predicate
 from .media_sources import CLOUD_LOCATIONS
@@ -30,6 +30,11 @@ def media_roots():
 def relative_parts(value):
     if not isinstance(value, str):
         raise UserValueError('errors.nasDirectories.outsideRoots')
+    if module := native_stream.extension():
+        normalized = module.directory_parts(value, value.casefold(), FILE_BROWSER_TRASH)
+        if normalized is None:
+            raise UserValueError('errors.nasDirectories.outsideRoots')
+        return tuple(normalized)
     parts = PurePosixPath(value)
     if (parts.is_absolute() or '\\' in value or ':' in value or '..' in parts.parts or '\x00' in value
             or any(part.casefold() == FILE_BROWSER_TRASH for part in parts.parts)):
@@ -120,7 +125,9 @@ def asset_directory(contract, roots, value):
     """从账本定位文件，嵌套配置优先采用最具体的授权根。"""
     try:
         asset_id = int(value)
-    except (ValueError, TypeError):
+        if not 1 <= asset_id < 2**63:
+            raise ValueError
+    except (ValueError, TypeError, OverflowError):
         raise UserValueError('api.folders.folderMissing') from None
     with contract.read_connection() as connection:
         asset = connection.execute('SELECT location,path FROM asset WHERE id=?', (asset_id,)).fetchone()

@@ -42,6 +42,8 @@ try {
     ]);
     assert.equal(response.status(), 200, await response.text());
     assert.equal(response.request().postDataJSON().action, 'resume');
+  } else if (action === 'rules') {
+    await applyFolderRule();
   } else if (action === 'taste') {
     await browseTaste();
   } else if (action === 'stats') {
@@ -803,4 +805,38 @@ async function browseTaste() {
   await figure.filter({ hasText: /^1$/ }).waitFor();
   await page.screenshot({ path: join(artifacts, 'taste-week.png') });
   assert.equal(submits, 1);
+}
+
+async function applyFolderRule() {
+  await page.goto(new URL('/?browse=folders&loc=local', page.url()).href);
+  const tree = await page.request.get(new URL('/api/folders?loc=local', page.url()).href);
+  assert.ok(tree.ok());
+  const root = (await tree.json()).roots[0];
+  await page.locator('#catalogFolderHeader').getByRole('button', { name: root.name, exact: true }).click();
+  await page.waitForFunction(id => new URLSearchParams(location.search).get('folder') === id, root.id);
+  await page.locator('#grid [data-media-card]').first().waitFor();
+  await page.getByRole('button', { name: '设置目录用途', exact: true }).click();
+  const rule = page.getByRole('dialog', { name: '设置目录用途', exact: true });
+  await rule.locator('[aria-haspopup="listbox"]').click();
+  await page.getByRole('option', { name: '创作者／账号' }).click();
+  await rule.getByRole('textbox', { name: /关联名称/ }).fill('Demo');
+  const planned = page.waitForResponse(r => new URL(r.url()).pathname === '/api/folders/preview');
+  await rule.getByRole('button', { name: '预览影响', exact: true }).click();
+  const preview = await (await planned).json();
+  assert.deepEqual([preview.total, preview.applicable, preview.conflicts.map((row: { id: number }) => row.id)], [2, 1, [2]]);
+  await rule.getByRole('region', { name: '目录用途影响范围' }).waitFor();
+  await page.screenshot({ path: join(artifacts, 'folder-preview.png') });
+  const applied = page.waitForResponse(r => new URL(r.url()).pathname === '/api/folders/rule');
+  await rule.getByRole('button', { name: '保存目录用途', exact: true }).click();
+  const response = await applied;
+  assert.equal(response.request().postDataJSON().plan_version, preview.plan_version);
+  assert.equal(response.request().postDataJSON().expected_revision, 0);
+  assert.deepEqual(await response.json(), { ok: true, applied: 1, conflicts: 1 });
+  await rule.waitFor({ state: 'hidden' });
+  await page.reload();
+  await page.locator('#grid [data-media-card]').first().waitFor();
+  const saved = await page.request.get(new URL('/api/folders?loc=local&folder=' + root.id, page.url()).href);
+  const data = await saved.json();
+  assert.deepEqual([data.rules_revision, data.rule.name, data.conflicts[0].id], [1, 'Demo', 2]);
+  await page.screenshot({ path: join(artifacts, 'folder-saved.png') });
 }

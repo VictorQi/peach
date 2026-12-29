@@ -351,9 +351,15 @@ class LocalMediaTests(unittest.TestCase):
         movie = self.video(self.root / 'Fourth', '16/15', audio=True)
         movie = movie.rename(movie.with_name('fourthmovie.mp4'))
 
-        Server.visit('save')
+        original = settings_file.load_config(environ={'PEACH_DATA_ROOT': str(Server.data)})
+        self.assertEqual(len(original.storage_roots), 3)
+        Server.visit('save', released=movie)
         saved = settings_file.load_config(environ={'PEACH_DATA_ROOT': str(Server.data)})
         self.assertEqual(len(saved.storage_roots), 4)
+        for key, value in original.storage_roots.items():
+            self.assertEqual(saved.storage_roots[key], value)
+            owner = value["library_id"]
+            self.assertEqual(saved.library_catalog[owner], original.library_catalog[owner])
         self.assertTrue((saved.directory('state') / onboarding.RELOAD_NAME).is_file())
         manager = SimpleNamespace(child_environment=lambda: offline_environment(
             self.root, Server.proxy, PEACH_TRANSCODE_BACKEND='software'))
