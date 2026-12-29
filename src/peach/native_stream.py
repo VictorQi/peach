@@ -1,4 +1,5 @@
 """仅装入产品自带的 Rust 扩展。过渡期没有构建产物的源码安装仍可启动。"""
+from contextlib import closing
 from dataclasses import dataclass
 from functools import cache
 from importlib.machinery import ExtensionFileLoader
@@ -39,6 +40,18 @@ def local_job(binary, source, stat):
             or not Path(binary).is_absolute() or not Path(binary).is_file()):
         return None
     return extension()
+
+
+def read_local_artifact(path: Path) -> bytes:
+    """只读固定目录中已发布的普通文件，整份响应沿用原来的长度与压缩契约。"""
+    known = path.lstat()
+    if not S_ISREG(known.st_mode):
+        raise FileNotFoundError(path.name)
+    local = source(path, known, 0, path.parent)
+    if local is None:
+        return path.read_bytes()
+    with closing(local.open(None)) as reader:
+        return b''.join(iter(lambda: reader.read(1024 * 1024), b''))
 
 
 @dataclass(frozen=True)

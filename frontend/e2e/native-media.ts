@@ -16,6 +16,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'share-preview' ? '/performers/73'
   : action === 'resource-clean' ? '/data-cleanup/resource-sync'
+  : action === 'upgrade-controls' ? '/settings/library?section=' + encodeURIComponent('应用与维护')
   : action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
   : action === 'editions' ? '/?thumb=0&sort=new&dir=asc' : '/?thumb=0';
 const opened = await visit(browser, route, VIEWPORTS[0], async page => {
@@ -50,6 +51,8 @@ try {
     await sharePreview();
   } else if (action === 'resource-clean') {
     await checkResources();
+  } else if (action === 'upgrade-controls') {
+    await upgradeControls();
   } else if (action === 'browse-scanning') {
     await browseDuringScan();
   } else if (action === 'resume') {
@@ -197,6 +200,46 @@ try {
   secondSegment.resolve();
   await opened.close();
   await browser.close();
+}
+
+async function upgradeControls() {
+  const section = page.locator('#upgradeRepairs');
+  await section.waitFor();
+  const start = section.getByRole('button', { name: '开始更新', exact: true });
+  await start.waitFor({ timeout: 10000 });
+  const retry = section.getByRole('button', { name: '重试失败项', exact: true });
+  const restarted = page.waitForResponse(r => r.request().method() === 'POST'
+    && new URL(r.url()).pathname === '/api/configuration/upgrade-repairs/retry');
+  await retry.click();
+  const reply = await restarted;
+  assert.equal(reply.status(), 200, await reply.text());
+  const reset = await reply.json();
+  assert.equal(reset.enabled, false);
+  assert.ok(reset.items.every((item: { failed?: number }) => !item.failed));
+  const apply = async (button: string, action: string) => {
+    const command = page.waitForResponse(r => r.request().method() === 'POST'
+      && new URL(r.url()).pathname === '/api/configuration/upgrade-repairs');
+    await section.getByRole('button', { name: button, exact: true }).click();
+    const response = await command;
+    assert.equal(response.status(), 200, await response.text());
+    assert.equal(response.request().postDataJSON().action, action);
+    const body = await response.json();
+    assert.equal(body.available, true);
+    assert.equal(body.started, true);
+    assert.equal(body.enabled, action === 'start');
+    assert.ok(Array.isArray(body.items));
+  };
+  await apply('开始更新', 'start');
+  await apply('停止派发', 'pause');
+  await page.reload();
+  await section.getByRole('button', {name: '继续更新', exact: true}).waitFor();
+  await section.screenshot({path:join(artifacts,'upgrade-paused.png')});
+  const report = await page.request.get(new URL('/api/configuration/upgrade-repairs/review', page.url()).href);
+  assert.equal(report.status(), 200);
+  assert.match(report.headers()['content-disposition'], /upgrade-review\.json/);
+  assert.deepEqual((await report.json()).codes, []);
+  await apply('继续更新', 'start');
+  await apply('停止派发', 'pause');
 }
 
 async function checkResources() {
