@@ -29,7 +29,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from PIL import Image
 
-from . import artifact_rules, picture
+from . import artifact_rules, native_stream, picture
 from .catalog_rules import normalise_code_key
 from .fsutil import atomic_path, cache_paths_safe
 from .scraping_access import SOURCES, source_for
@@ -92,11 +92,25 @@ def site_label(site: str) -> str:
 
 def original_url(url: str) -> str:
     """同一张图的原图地址。只改写核实过的 DMM 小图形态，别的原样交回。"""
+    if module := native_stream.extension():
+        text = str(url or "").strip()
+        return module.sample_original(text) or text
     matched = _DMM_SMALL.match(str(url or "").strip())
     if not matched:
         return str(url or "").strip()
     cid, n = matched.group("cid"), matched.group("n")
     return f"https://pics.dmm.co.jp/digital/video/{cid}/{cid}jp-{n}.jpg"
+
+
+def _origin(url: str):
+    try:
+        parts = urlsplit(url)
+        if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+                or parts.port not in (None, 443) or any(ord(c) < 32 for c in url)):
+            return None
+        return source_for(url)
+    except (TypeError, ValueError):
+        return None
 
 
 def usable(urls: Iterable[str]) -> list[str]:
@@ -108,7 +122,7 @@ def usable(urls: Iterable[str]) -> list[str]:
     found: list[str] = []
     for raw in urls or ():
         url = original_url(str(raw or ""))
-        if urlsplit(url).scheme != "https" or source_for(url) is None or url in found:
+        if not _origin(url) or url in found:
             continue
         found.append(url)
         if len(found) >= MAX_PER_CODE:
@@ -146,13 +160,22 @@ def land(connection: sqlite3.Connection, code: str, site: str, urls: Iterable[st
     kept = usable(urls)
     if not key or not kept:
         return 0
-    if connection.execute(f"SELECT 1 FROM {TABLE} WHERE code=? LIMIT 1", (key,)).fetchone():
-        return 0
     moment = now or datetime.now(timezone.utc).isoformat(timespec="seconds")
-    connection.executemany(
-        f"INSERT INTO {TABLE}(code,position,url,site,source,fetched_at) VALUES(?,?,?,?,?,?)",
-        [(key, index, url, str(site), str(source), moment) for index, url in enumerate(kept, 1)])
-    return len(kept)
+    encoded = json.dumps(kept, ensure_ascii=False)
+    if module := native_stream.extension():
+        return module.sample_land(connection, key, str(site), str(source), moment, encoded)
+    return connection.execute(
+        f"INSERT INTO {TABLE}(code,position,url,site,source,fetched_at) "
+        "SELECT ?1,CAST(key AS INTEGER)+1,value,?2,?3,?4 FROM json_each(?5) "
+        f"WHERE NOT EXISTS(SELECT 1 FROM {TABLE} WHERE code=?1) ORDER BY CAST(key AS INTEGER)",
+        (key, str(site), str(source), moment, encoded)).rowcount
+
+
+def _sample_rows(connection, key):
+    if module := native_stream.extension():
+        return module.sample_rows(connection, key, MAX_PER_CODE)
+    return connection.execute(f"SELECT position,url,site FROM {TABLE} WHERE code=? AND position>0 "
+                              "ORDER BY position LIMIT ?", (key, MAX_PER_CODE))
 
 
 def sample_url(connection: sqlite3.Connection, code: str, position: int) -> str | None:
@@ -169,23 +192,16 @@ def detail_refs(connection: sqlite3.Connection, code: str | None) -> list[dict[s
     key = code_key(code)
     if not key or not table_ready(connection):
         return []
-    return [{"n": int(row[0])} for row in connection.execute(
-        f"SELECT position FROM {TABLE} WHERE code=? AND position>0 ORDER BY position LIMIT ?",
-        (key, MAX_PER_CODE))]
+    return [{"n": int(row[0])} for row in _sample_rows(connection, key)]
 
 
 def official_refs(connection: sqlite3.Connection, code: str | None) -> list[tuple[int, str]]:
     key = code_key(code)
     if not key or not table_ready(connection):
         return []
-    rows = connection.execute(f"SELECT position,url,site FROM {TABLE} WHERE code=? AND position>0 "
-                              "ORDER BY position LIMIT ?", (key, MAX_PER_CODE))
     refs = []
-    for position, url, site in rows:
-        try:
-            origin = source_for(url) if urlsplit(url).scheme == "https" else None
-        except ValueError:
-            continue
+    for position, url, site in _sample_rows(connection, key):
+        origin = _origin(url)
         if (site in _OFFICIAL_GALLERIES and origin == site) or (site == "r18dev" and origin == "dmm"):
             refs.append((int(position), url))
     return refs
@@ -473,8 +489,14 @@ class SampleCache:
     @staticmethod
     def _save(data: bytes, original: Path, miss: Path) -> bool:
         try:
-            with Image.open(io.BytesIO(data)) as probe:
-                probe.verify()
+            if len(data) > MAX_IMAGE_BYTES:
+                raise ValueError("oversized sample")
+            module = native_stream.extension()
+            if module is None or module.sample_preview(data) is None:
+                with Image.open(io.BytesIO(data)) as probe:
+                    probe.verify()
+                with Image.open(io.BytesIO(data)) as decoded:
+                    decoded.load()
         except Exception:  # noqa: BLE001 - 不是图片、截断、解码炸弹
             original.parent.mkdir(parents=True, exist_ok=True)
             miss.write_bytes(b"")
@@ -502,6 +524,8 @@ def downloader(secrets_root: Path) -> Callable[[str], bytes | None]:
     from .scripting import USER_AGENT
 
     def download(url: str) -> bytes | None:
+        if not _origin(url):
+            raise ValueError("invalid sample origin")
         transport = SourceTransport(Path(secrets_root), max_requests=3,
                                     max_bytes=MAX_IMAGE_BYTES, max_seconds=20)
         try:

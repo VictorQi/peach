@@ -15,6 +15,7 @@ mod repair;
 mod resume;
 mod roots;
 mod scan;
+mod scrape;
 mod search;
 mod sidecar;
 mod stats;
@@ -586,6 +587,40 @@ mod _peach_native {
     use super::scan::scan_transfer;
     #[pymodule_export]
     use super::scan::scan_unique;
+    #[pymodule_export]
+    use super::scrape::cover_improves;
+    #[pymodule_export]
+    use super::scrape::cover_member;
+    #[pymodule_export]
+    use super::scrape::cover_order;
+    #[pymodule_export]
+    use super::scrape::cover_preferred;
+    #[pymodule_export]
+    use super::scrape::cover_refresh;
+    #[pymodule_export]
+    use super::scrape::sample_land;
+    #[pymodule_export]
+    use super::scrape::sample_original;
+    #[pymodule_export]
+    use super::scrape::sample_preview;
+    #[pymodule_export]
+    use super::scrape::sample_rows;
+    #[pymodule_export]
+    use super::scrape::source_budget;
+    #[pymodule_export]
+    use super::scrape::source_cooldown;
+    #[pymodule_export]
+    use super::scrape::source_order;
+    #[pymodule_export]
+    use super::scrape::source_plan;
+    #[pymodule_export]
+    use super::scrape::source_public;
+    #[pymodule_export]
+    use super::scrape::source_ranks;
+    #[pymodule_export]
+    use super::scrape::source_redirect;
+    #[pymodule_export]
+    use super::scrape::source_retries;
     #[pymodule_export]
     use super::search::catalog_tops;
     #[pymodule_export]

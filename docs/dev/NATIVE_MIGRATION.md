@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:bdad417ae20b -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:a6c5f9ec6b89 -->
 
 # Peach Native migration matrix
 
@@ -35,7 +35,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 4 | `organize` | Preview, apply and roll back file organization | 5 / 0 | cleanup | Original UI verified |
 | 4 | `repair` | Repair a damaged media file | 2 / 0 | organize | Original UI verified |
 | 5 | `sidecar` | Read local NFO files and sidecar artwork | — | repair | Original UI verified |
-| 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Pending analysis |
+| 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Original UI verified |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Pending analysis |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Pending analysis |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Pending analysis |
@@ -169,3 +169,7 @@ The transitional Python host owns login, command types, local profile selection,
 ## Local movie metadata and artwork
 
 `peach-sidecar` selects exact, single matching, shared multipart or single-movie descriptions and excludes numbered stills. Input is limited to 1 MiB. The reader rejects DTD and entity declarations, honors the original encoding, repairs only bare ampersands and retains the exact evidence bytes. `peach-picture` validates and converts artwork while preserving user covers. Code assignment checks the active movie, path, location and prior code. Cover publication checks the source identity before and after reading. The host retains directory and mount I/O, release aliases, scheduling, atomic file publication, SQLite connections and review. A title without a confirmed release code stays in review.
+
+## Providers, verified covers and sample images
+
+`peach-scrape` filters the configured provider chain, groups collection stages and preserves field-specific evidence priority, display order and stable ties. Rust handles request budgets, cooldowns, redirect header filtering, retry selection, cover comparisons and the 24-hour reuse decision. A single SQL statement fills an empty gallery as a group inside the caller’s transaction. Truncated images are rejected and deferred requests remain retryable. Only credential presence flags enter the public status projection. Python retains transport, provider parsers, credential storage, scheduling, studio recognition and cache management. The native image module verifies the downloaded bytes.

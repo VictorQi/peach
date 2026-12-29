@@ -60,7 +60,7 @@ from peach.config import COVER_DIR, DATABASE_PATH, GENERATED_DIR, SOURCES_DIR
 from peach.http import HttpRequest, HttpTransport, HttpxTransport
 from peach.scripting import HostLimiter
 from peach.scraping_access import SourceBudgetExhausted, SourcePaused
-from peach import interface_text
+from peach import interface_text, native_stream
 from peach.metadata import RelayableError, relay_args, relayed
 from peach.config import SECRETS_DIR
 from peach.jobs import DiskGuard, JobPolicyError
@@ -173,6 +173,8 @@ def candidate_quality(candidate: Candidate | None) -> int:
 def candidate_improves(candidate: Candidate, pixels: int,
                        baseline_quality: int, baseline_pixels: int) -> bool:
     """图片角色或像素数至少有一项严格改善，候选才算升级。"""
+    if module := native_stream.extension():
+        return module.cover_improves(candidate_quality(candidate), pixels, baseline_quality, baseline_pixels)
     return candidate_quality(candidate) > baseline_quality or pixels > baseline_pixels
 
 
@@ -1113,12 +1115,16 @@ def _download_best(transport: HttpTransport, measured, record, *, minimum_width:
     """
     animated = unusable_dvd = 0
 
-    def priority(item):
-        pixels, candidate, size = item
-        dvd = is_package_image(candidate.url) and dvd_canvas(size)
-        return candidate_quality(candidate) > 0, dvd, pixels, candidate_quality(candidate)
-
-    for _pixels, winner, size in sorted(measured, key=priority, reverse=True):
+    measured = list(measured)
+    ranks = [(candidate_quality(candidate), is_package_image(candidate.url) and dvd_canvas(size), pixels)
+             for pixels, candidate, size in measured]
+    if module := native_stream.extension():
+        order = module.cover_order(ranks)
+    else:
+        order = sorted(range(len(ranks)), reverse=True, key=lambda i: (
+            ranks[i][0] > 0, ranks[i][1], ranks[i][2], ranks[i][0]))
+    for index in order:
+        _pixels, winner, size = measured[index]
         try:
             data = _fetch(transport, winner.url, referer=winner.referer,
                           limit=16 * 1024 * 1024, deadline=deadline)

@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
+from . import native_stream
+
 
 POLICY_VERSION = "metadata-source-policy-v6"
 PEACH_FIELDS = (
@@ -167,6 +169,12 @@ def preferred_tag_source(code: str | None) -> str | None:
     return PREFERRED_COMMUNITY_SOURCE if code and classify(code) == "censored" else None
 
 
+def _native_rank(module, field, name, code):
+    return module.source_ranks(name, source_tier(name), FIELD_SOURCE_ORDER.get(field, ()),
+                               FIELD_SOURCE_PRIORITY.get(field, ()),
+                               field == "tags" and bool(preferred_tag_source(code)))
+
+
 def chain_rank(field: str, source: str, *, code: str | None = None) -> tuple[int, int, str]:
     """字段优先级链上的排序键，越小越先采信。
 
@@ -175,6 +183,9 @@ def chain_rank(field: str, source: str, *, code: str | None = None) -> tuple[int
     保证同分时顺序是确定的——不确定的顺序会让同一批候选在两次运行里落不同的值。
     """
     name = str(source or "").strip()
+    if module := native_stream.extension():
+        tier, index, _ = _native_rank(module, field, name, code)
+        return tier, index, name
     if name == LOCAL_NFO_SOURCE:
         return (-2, 0, name)
     if field == "tags" and preferred_tag_source(code):
@@ -250,6 +261,8 @@ FIELD_SOURCE_ORDER = {
 def field_rank(field: str, source: str, *, code: str | None = None) -> int:
     """这家来源在这个字段的顺序表里排第几，从 1 起；表里没有的排在末尾之后。"""
     order = FIELD_SOURCE_ORDER[field]
+    if module := native_stream.extension():
+        return _native_rank(module, field, source, code)[2]
     if field == "tags" and preferred_tag_source(code) and source == LOCAL_NFO_SOURCE:
         return -1
     if field == "tags" and source == preferred_tag_source(code):
@@ -268,6 +281,10 @@ def sort_candidates(field: str, candidates: Iterable[Mapping[str, object]], *,
     rows = [dict(candidate) for candidate in candidates]
     for row in rows:
         row["field_rank"] = field_rank(field, str(row.get("source") or ""), code=code)
+    if module := native_stream.extension():
+        indexes = module.source_order([(row["field_rank"], float(row.get("confidence") or 0),
+                                        str(row.get("source") or "")) for row in rows])
+        return [rows[i] for i in indexes]
     rows.sort(key=lambda row: (
         int(row["field_rank"]),
         -float(row.get("confidence") or 0),

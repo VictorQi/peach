@@ -45,6 +45,8 @@ try {
     assert.equal(response.request().postDataJSON().action, 'resume');
   } else if (action === 'pause-job' || action === 'resume-job') {
     await restartableJob(action === 'pause-job' ? 'pause' : 'resume');
+  } else if (action.startsWith('source-')) {
+    await sourceCollection();
   } else if (action.startsWith('scan-nfo')) {
     await collectSidecar();
   } else if (action.startsWith('scan-')) {
@@ -899,6 +901,53 @@ async function restartableJob(action: 'pause' | 'resume') {
     assert.equal(await row.count(), 1);
   }
   await page.screenshot({ path: join(artifacts, action === 'pause' ? 'job-paused.png' : 'job-done.png') });
+}
+
+async function sourceCollection() {
+  const dashboard = page.waitForResponse(r => new URL(r.url()).pathname === '/api/scraping');
+  await page.goto(new URL('/sources#hd-cover', page.url()).href);
+  const { sources } = await (await dashboard).json();
+  assert.ok(sources.some((row: { source: string }) => row.source === 'dmm'));
+  for (const source of sources) {
+    for (const key of ['cookie', 'cookies_text', 'api_key']) assert.ok(!(key in source));
+  }
+  const form = page.getByRole('form', { name: '高清封面', exact: true });
+  await form.getByRole('textbox', { name: '馆藏番号' }).fill('PCHX-702');
+  const started = page.waitForResponse(r => new URL(r.url()).pathname === '/api/scraping/cover'
+    && r.request().method() === 'POST');
+  await form.getByRole('button', { name: '抓取封面' }).click();
+  const reply = await started;
+  assert.ok(reply.ok(), await reply.text());
+  assert.equal(reply.request().postDataJSON().code, 'PCHX-702');
+  await form.getByText(/复用 24 小时内核验过的本机封面/).waitFor({ timeout: 15000 });
+  const result = await (await page.request.get(new URL('/api/scraping/cover', page.url()).href)).json();
+  assert.equal(result.status, 'complete');
+  assert.equal(result.requests, 0);
+  assert.equal(result.bytes, 0);
+  assert.deepEqual([result.width, result.height], [1600, 1000]);
+  await form.screenshot({ path: join(artifacts, action + '.png') });
+  await page.goto(new URL('/assets/1', page.url()).href);
+  const toggle = page.locator('#stage [data-jav-preview-toggle]');
+  await toggle.waitFor({ timeout: 12000 });
+  if (await toggle.getAttribute('aria-pressed') === 'false') await toggle.click();
+  const strip = page.locator('#stage [data-media-thumbnails]');
+  for (const n of [1, 2]) {
+    const small = strip.locator('img[src^="/sample-thumb"][src$="n=' + n + '"]');
+    await small.waitFor();
+    assert.equal(await width(small), 640);
+    await small.click();
+    const current = page.locator('#stage img[data-catalog-picture][src$="n=' + n + '"]');
+    await current.waitFor();
+    assert.equal(await width(current), n === 1 ? 880 : 1020);
+    assert.ok((await current.getAttribute('src'))!.startsWith('/sample-image?code=PCHX-702&'));
+  }
+  await page.screenshot({ path: join(artifacts, 'source-samples.png') });
+  await strip.locator('[data-media-thumbnail="-2"]').click();
+  await page.waitForFunction(() => {
+    const video = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return video && video.readyState >= 2 && video.videoWidth > 0;
+  });
+  await closePlayback();
 }
 
 async function collectSidecar() {

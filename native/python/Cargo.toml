@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+peach-scrape = { path = "../scrape" }
 peach-sidecar = { path = "../sidecar" }
 peach-repair = { path = "../repair" }
 peach-organize = { path = "../organize" }

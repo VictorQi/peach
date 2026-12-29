@@ -569,6 +569,7 @@ dependencies = [
  "peach-read",
  "peach-repair",
  "peach-scan",
+ "peach-scrape",
  "peach-sidecar",
  "pyo3",
  "pyo3-build-config",
@@ -588,6 +589,10 @@ version = "0.1.0"
 
 [[package]]
 name = "peach-scan"
+version = "0.1.0"
+
+[[package]]
+name = "peach-scrape"
 version = "0.1.0"
 
 [[package]]

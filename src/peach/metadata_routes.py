@@ -25,6 +25,7 @@ from typing import Iterable, Mapping, Sequence
 
 from .catalog_rules import is_amateur_code, is_korean_mib_code, is_uncensored_code, is_uncensored_label_code
 from .content_words import OTHER_SYSTEM_MARKS
+from . import native_stream
 from .metadata_policy import SOURCE_SPECS
 from .user_messages import UserValueError
 
@@ -279,12 +280,17 @@ def route_for_code(code: str | None, *hints: str | None,
     （`maker_sites`），一个番号只属于一家片商，所以三家有一家认了就不再问 `makers`。
     """
     chain = route(classify(code, *hints), overrides=overrides)
+    onepondo = False
     if "1pondo" in chain:
         from .sources.onepondo import movie_id, names_this_studio
-        if not (movie_id(str(code or "")) and names_this_studio(*hints)):
-            chain = tuple(source for source in chain if source != "1pondo")
-    if any(source in MAKER_EVIDENCE for source in chain):
-        claimed = maker_sites(code, *hints)
+        onepondo = bool(movie_id(str(code or "")) and names_this_studio(*hints))
+    verify = any(source in MAKER_EVIDENCE for source in chain)
+    claimed = maker_sites(code, *hints) if verify else ()
+    if module := native_stream.extension():
+        return tuple(module.source_plan(chain, tuple(MAKER_EVIDENCE), claimed, onepondo, [])[0])
+    if not onepondo:
+        chain = tuple(source for source in chain if source != "1pondo")
+    if verify:
         chain = tuple(source for source in chain
                       if (source not in MAKER_EVIDENCE or source in claimed)
                       and not (source == "makers" and claimed))
@@ -320,22 +326,20 @@ def stages_for_code(code: str | None, *hints: str | None,
     return stages_for_chain(route_for_code(code, *hints, overrides=overrides))
 
 
+_STAGES = (("fc2", FC2_STAGE), ("community", COMMUNITY_STAGE),
+           ("amane_official", AMANE_OFFICIAL_STAGE), ("amane", AMANE_STAGE))
+
+
 def stage_name(source: str) -> str:
     """这个来源在采集任务里属于哪一档。合档的四组见 `FC2_STAGE`、`COMMUNITY_STAGE`、
     `AMANE_OFFICIAL_STAGE`、`AMANE_STAGE`。"""
-    if source in FC2_STAGE:
-        return "fc2"
-    if source in COMMUNITY_STAGE:
-        return "community"
-    if source in AMANE_OFFICIAL_STAGE:
-        return "amane_official"
-    if source in AMANE_STAGE:
-        return "amane"
-    return source
+    return next((name for name, members in _STAGES if source in members), source)
 
 
 def stages_for_chain(chain: Sequence[str]):
     """任意一条有序来源链按档摊开，顺序同链。`scrape_codes --sources` 点名的链也走这里。"""
+    if module := native_stream.extension():
+        return tuple(module.source_plan(tuple(chain), (), (), True, _STAGES)[1])
     stages: list[str] = []
     for source in chain:
         name = stage_name(source)
