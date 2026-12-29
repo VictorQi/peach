@@ -63,7 +63,6 @@ impl Bounds {
     }
 }
 
-use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, HashMap, HashSet},
@@ -232,11 +231,7 @@ pub fn plan(
     previous: Vec<i64>,
     blocked: &[bool],
 ) -> (String, usize, usize, Vec<usize>) {
-    use std::fmt::Write;
-    let mut version = String::with_capacity(64);
-    for byte in Sha256::digest(payload) {
-        write!(&mut version, "{byte:02x}").expect("writing to a String");
-    }
+    let version = crate::digest_hex(payload);
     let withdrawn = previous.into_iter().collect::<HashSet<_>>().len();
     let conflicts = blocked
         .iter()

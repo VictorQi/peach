@@ -55,10 +55,13 @@ function Work({ code, item, actions, readOnly, cardCover }: WorkProps & { item: 
     queryClient.setQueryData<JavDetail>(javDetailKey(code), current => {
       if (!current) return current;
       if (key === 'preview') return { ...current, preview_state: next.preview_state,
+        ...(next.identity_ambiguous ? { identity_ambiguous: true } : {}),
         preview_video_url: next.preview_video_url, preview_message: next.preview_message };
       if (next.identity_ambiguous) return { ...current, ...next,
         preview_state: 'unavailable', preview_video_url: undefined, preview_message: undefined };
       if (current.state === 'ready' && next.state === 'partial') return { ...current, message: next.message };
+      if (current.source_id && next.source_id && current.source_id !== next.source_id)
+        return { ...current, ...next, preview_state: 'unavailable', preview_video_url: undefined, preview_message: undefined };
       return { ...current, ...next };
     });
   }) };
@@ -124,7 +127,8 @@ function Work({ code, item, actions, readOnly, cardCover }: WorkProps & { item: 
           studio: item.studio, release_date: item.release_date, origin: `jav:${item.code}` })}>{t('catalog:shared.searchTorrents')}</Button>
       </div>
       {want.error ? <Note tone="error">{want.error}</Note> : null}
-      <Reviews code={item.code} count={item.comments_count} released={item.release_date} />
+      {!item.identity_ambiguous && <Reviews key={item.source_id || item.code} code={item.code}
+        sourceId={item.source_id} count={item.comments_count} released={item.release_date} />}
       <Resources item={item} actions={actions} readOnly={readOnly} />
     </div></aside>
     <CloudDownloadDialog prefill={download} close={() => setDownload(null)} receipt={actions.receipt} />
@@ -188,28 +192,33 @@ function PreviewVideo({ src }: { src: string }) {
   </Button>}>{failure}</Note> : null}</div>;
 }
 
-function Reviews({ code, count, released }: { code: string; count: number; released?: string }) {
+function Reviews({ code, sourceId, count, released }: {
+  code: string; sourceId?: string | null; count: number; released?: string;
+}) {
   const client = useQueryClient();
   const [opened, setOpened] = useState(false);
-  const cached = useMemo(() => cachedReviews(code, released), [code, released]);
+  const scope = `${code}@${sourceId || ''}`;
+  const cached = useMemo(() => cachedReviews(scope, released), [scope, released]);
   const refresh = useRef(false);
-  const result = useInfiniteQuery({ queryKey: ['jav-reviews', code], enabled: opened, initialPageParam: 1,
+  const result = useInfiniteQuery({ queryKey: ['jav-reviews', scope], enabled: opened, initialPageParam: 1,
     initialData: cached ? { pages: cached.pages, pageParams: cached.pageParams } : undefined,
     initialDataUpdatedAt: cached?.saved,
     staleTime: state => reviewsFresh(state.state.data?.pages || [], state.state.dataUpdatedAt, released) ? Infinity : 0,
     gcTime: 86_400_000, refetchOnWindowFocus: false,
     queryFn: async ({ signal, pageParam }) => {
-      const page = await fetchJavReviews(code, pageParam, signal, refresh.current);
-      rememberReviews(code, page);
+      const page = await fetchJavReviews(code, pageParam, signal, refresh.current, sourceId);
+      rememberReviews(scope, page);
+      if (page.identity_changed) return page;
       if (!page.ok || page.cache_stale) {
-        const previous = client.getQueryData<InfiniteData<JavReviews>>(['jav-reviews', code])?.pages.find(row => row.page === pageParam);
+        const previous = client.getQueryData<InfiniteData<JavReviews>>(['jav-reviews', scope])?.pages.find(row => row.page === pageParam);
         if (previous?.ok) return { ...previous, cache_stale: true, message: page.message || t('catalog:javComments.failed') };
       }
       return page;
     }, getNextPageParam: nextReviewPage });
   useEffect(() => { if (!result.isFetching) refresh.current = false }, [result.isFetching]);
   const pages = result.data?.pages || [];
-  const items = [...new Map(pages.flatMap(page => page.items).map(item => [item.id, item])).values()];
+  const items = pages.some(page => page.identity_changed) ? []
+    : [...new Map(pages.flatMap(page => page.items).map(item => [item.id, item])).values()];
   const failure = result.error ? errorMessage(result.error) : pages.find(page => !page.ok || page.cache_stale)?.message;
   return <section data-jav-reviews="">
     <Disclosure trailing summary={<><RiChat3Line aria-hidden />{t('catalog:javComments.title')}{count > 0 ? ` · ${count}` : ''}</>}

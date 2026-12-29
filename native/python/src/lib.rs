@@ -32,6 +32,7 @@ mod timeline;
 mod upgrade;
 mod versions;
 mod wants;
+mod work;
 use peach_read::reader::{Layout, Reader, Stamp};
 use peach_read::{Form, RangeError, parse};
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
@@ -886,6 +887,18 @@ mod _peach_native {
     use super::wants::want_search;
     #[pymodule_export]
     use super::wants::want_status;
+    #[pymodule_export]
+    use super::work::work_evidence;
+    #[pymodule_export]
+    use super::work::work_header;
+    #[pymodule_export]
+    use super::work::work_input;
+    #[pymodule_export]
+    use super::work::work_local;
+    #[pymodule_export]
+    use super::work::work_review;
+    #[pymodule_export]
+    use super::work::work_wanted;
 
     #[pyfunction]
     fn playback_gain(level: f64, peak: f64) -> f64 {

@@ -18,6 +18,11 @@ function entries(): Entry[] {
   } catch { return [] }
 }
 export function rememberReviews(code: string, result: JavReviews) {
+  if (result.identity_changed) {
+    try { localStorage.setItem(KEY, JSON.stringify(entries().filter(row => row.code !== code))) }
+    catch { /* 存储不可用时由内存中的身份标记阻止旧评论继续显示。 */ }
+    return;
+  }
   if (!result.ok || result.cache_stale) return;
   try {
     const checked = Date.parse(result.checked_at || '');

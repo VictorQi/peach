@@ -17,6 +17,7 @@ from urllib.parse import urlencode, urlsplit
 
 from PIL import Image
 
+from . import native_stream
 from .catalog_rules import normalise_code_key, release_identity, same_release_code
 from .coded_text import Said, parallel
 from .catalog_vocabulary import RESOURCE_CHINESE_SUBTITLES, RESOURCE_HD
@@ -282,6 +283,18 @@ def verified_fanza_regular(movies: list[dict], regular: str, *, series_field: st
     if all(series) and series[0] != series[1]:
         return None
     return next(movie for movie in movies if movie['id'] == regular)
+
+
+def valid_movie_id(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    if module := native_stream.extension():
+        return module.work_input(value, True)
+    return re.fullmatch(r'[A-Za-z0-9]{1,128}', value) is not None
+
+
+def _valid_identities(value):
+    return isinstance(value, list) and all(valid_movie_id(identity) for identity in value)
 
 
 class PublicAPI:
@@ -620,13 +633,14 @@ class PublicAPI:
                        and same_release_code(canonical, row.get("number"))]
             if not matches:
                 raise PublicNotFound("errors.javdbPublic.notFound")
-            if any(not isinstance(row.get('id'), str)
-                   or not re.fullmatch(r'[A-Za-z0-9]+', row['id']) for row in matches):
+            if any(not valid_movie_id(row.get('id')) for row in matches):
                 raise PublicSourceUnavailable("errors.javdbPublic.notFound")
             return list(dict.fromkeys(row['id'] for row in matches))
 
         if source_id is None:
             identities = self._cached("movie-id:" + canonical, identify, refresh=refresh)
+            if not _valid_identities(identities):
+                raise PublicSourceUnavailable('errors.javdbPublic.identityMismatch')
             if len(identities) == 2:
                 # 旧快照保存的是 ID 列表；补取搜索原题后仍须核对两份详情。
                 if not matches:
@@ -640,7 +654,7 @@ class PublicAPI:
                 raise PublicIdentityAmbiguous("errors.javdbPublic.identityAmbiguous",
                                               {"identities": list(identities)})
             movie_id = identities[0]
-        elif isinstance(source_id, str) and re.fullmatch(r'[A-Za-z0-9]+', source_id):
+        elif valid_movie_id(source_id):
             movie_id = source_id
         else:
             raise PublicSourceUnavailable("errors.javdbPublic.identityMismatch")
@@ -656,26 +670,27 @@ class PublicAPI:
         return verified_fanza_regular(movies, regular)
 
     def _movie(self, canonical, movie_id, *, refresh):
-
         from .sources.javdb import page_movie
+
+        def checked(movie):
+            if (not isinstance(movie, dict) or movie.get('id') != movie_id
+                    or not same_release_code(canonical, movie.get('number'))):
+                raise PublicSourceUnavailable('errors.javdbPublic.identityMismatch')
+            return movie
 
         def fetch():
             movie = self._login_walled(lambda: self._json("/v4/movies/" + movie_id).get("movie"),
                                        f"/v/{movie_id}?locale=zh", lambda text: page_movie(text, movie_id))
-            if (not isinstance(movie, dict) or not same_release_code(canonical, movie.get("number"))
-                    or movie.get("id") != movie_id):
-                raise PublicSourceUnavailable("errors.javdbPublic.identityMismatch")
-            return {**movie, 'javdb_rule': RULE}
+            return {**checked(movie), 'javdb_rule': RULE}
 
-        return self._cached(f"movie:{canonical}:{movie_id}", fetch, refresh=refresh)
+        return checked(self._cached(f"movie:{canonical}:{movie_id}", fetch, refresh=refresh))
 
     def remember_movie_identity(self, code: str, source: dict):
         """已取得的编目身份可复用，完整资料仍须通过来源的身份核对。"""
         canonical = normalise_code_key(code)
         identity = source.get("id")
-        if (not current_evidence(source) or not isinstance(identity, str)
-                or not same_release_code(canonical, source.get("number"))
-                or not re.fullmatch(r"[A-Za-z0-9]+", identity)):
+        if (not current_evidence(source) or not valid_movie_id(identity)
+                or not same_release_code(canonical, source.get("number"))):
             return
         key = 'movie-id:' + canonical
         with self.lock:
@@ -695,8 +710,8 @@ class PublicAPI:
             raise PublicSourceUnavailable("errors.javdbPublic.unrecognizedFormat")
         return [row for row in rows if isinstance(row, dict)]
 
-    def peek_movie_identity(self, code: str) -> str | None:
-        """只读当前确认的唯一来源身份，歧义和缺失保持未取得。"""
+    def observed_identities(self, code: str) -> tuple[str, ...] | None:
+        """区分尚无记录和已知歧义，避免从旧资料反向选择来源。"""
         with self.lock:
             canonical = normalise_code_key(code)
             identity_key = 'movie-id:' + canonical
@@ -705,10 +720,16 @@ class PublicAPI:
             if identity is None:
                 stored = self._store().load(identity_cache_key(identity_key))
                 identity = stored.value if stored else None
-            if not isinstance(identity, list) or len(identity) != 1:
+            if identity is None:
                 return None
-            value = identity[0]
-            return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9]+', value) else None
+            if not _valid_identities(identity):
+                return ()
+            return tuple(identity)
+
+    def peek_movie_identity(self, code: str) -> str | None:
+        """只读当前确认的唯一来源身份，歧义和缺失保持未取得。"""
+        identities = self.observed_identities(code)
+        return identities[0] if identities and len(identities) == 1 else None
 
     def peek_movie(self, code: str) -> dict | None:
         """只读已取得的资料，不触发网络；供发现排序投影。"""
@@ -729,8 +750,7 @@ class PublicAPI:
     def _bound_movie(self, code, movie):
         if movie is None:
             return self.movie(code)
-        if (not isinstance(movie, dict) or not isinstance(movie.get('id'), str)
-                or not re.fullmatch(r'[A-Za-z0-9]+', movie['id'])
+        if (not isinstance(movie, dict) or not valid_movie_id(movie.get('id'))
                 or not same_release_code(code, movie.get('number'))):
             raise PublicSourceUnavailable('errors.javdbPublic.identityMismatch')
         return movie
@@ -830,7 +850,7 @@ class PublicAPI:
         if provider == 'javdb':
             if source_id is None:
                 key += f':search-{RULE}'
-            elif not isinstance(source_id, str) or not re.fullmatch(r'[A-Za-z0-9]+', source_id):
+            elif not valid_movie_id(source_id):
                 raise PublicSourceUnavailable('errors.javdbPublic.identityMismatch')
             else:
                 key += ':' + source_id
