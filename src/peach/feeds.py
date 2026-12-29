@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
+from . import native_stream
 from .catalog_rules import normalise_code_key, release_code_from_text
 from .coded_text import Said, coded, columns, restored
 from .content_words import COMPILATION_TITLE, DMM_HOURS, DMM_MINUTES, JAVDB_WORK_COUNT, VR_RELEASE_MARKER
@@ -137,13 +138,23 @@ def compilation_kind(title: str | None, performers: str | None,
     跟着变，不用重刮。名单只列一个人、标题带精选记号或片长到四小时的是单人合集；名单
     没取到时按记号与片长算大合集，名单到八人起不看标题也是大合集。切片厂牌先于这些判。
     """
-    if str(studio or "").strip() in EXCERPT_STUDIOS:
+    excerpt = str(studio or "").strip() in EXCERPT_STUDIOS
+    text = unicodedata.normalize('NFKC', title or '')
+    if not text.isascii() and any(not ch.isascii() and ch.isdecimal() for ch in text):
+        text = ''.join(str(unicodedata.decimal(ch)) if ch.isdecimal() else ch for ch in text)
+    if module := native_stream.extension():
+        return module.release_compilation(text, performers or '', excerpt)
+    if excerpt:
         return EXCERPT
-    names =[name for name in (performers or "").split("、") if name.strip()]
-    text = title or ""
+    names = [name for name in (performers or "").split("、") if name.strip()]
+
+    def amount(digits):
+        significant = digits.lstrip('0')
+        return int(significant[:4] or '0')
+
     marked = (bool(_COMPILATION_TITLE.search(text))
-              or any(int(hours) * 60 >= COMPILATION_MINUTES for hours in _HOURS.findall(text))
-              or any(int(minutes) >= COMPILATION_MINUTES for minutes in _MINUTES.findall(text)))
+              or any(amount(hours) * 60 >= COMPILATION_MINUTES for hours in _HOURS.findall(text))
+              or any(amount(minutes) >= COMPILATION_MINUTES for minutes in _MINUTES.findall(text)))
     if len(names) == 1:
         return SOLO_COMPILATION if marked else None
     if marked or len(names) >= COMPILATION_PERFORMERS:

@@ -13,6 +13,7 @@ pub mod gallery;
 pub mod lists;
 pub mod parts;
 pub mod related;
+pub mod releases;
 pub mod roots;
 pub mod search;
 pub mod stats;

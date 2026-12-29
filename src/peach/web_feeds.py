@@ -992,7 +992,7 @@ def _register_release_tag_filter(contract, connection) -> bool:
     return True
 
 
-def _discovery_performers(connection, contract, rows) -> dict[int, list[dict]]:
+def _discovery_performers(connection, contract, rows, *, projected=False) -> dict[int, list[dict]]:
     """新作出演名单按已有身份解析，头像契约与馆藏卡片共用。"""
     from .web_jav_discovery import _cached_movie
     from .web_jav_detail import discovery_cover_url, source_performer_refs, visible_actors
@@ -1007,10 +1007,14 @@ def _discovery_performers(connection, contract, rows) -> dict[int, list[dict]]:
         for found in identities.values() if found}
     performers = {}
     for row in rows:
-        source = _cached_movie(row['code'], contract)
-        row['cover_url'] = discovery_cover_url(row, source)
-        if 'actors' in source:
-            refs = source_performer_refs(contract, connection, visible_actors(connection, source, excluded))
+        if projected:
+            actors = row.get('_source_actors')
+        else:
+            source = _cached_movie(row['code'], contract)
+            row['cover_url'] = discovery_cover_url(row, source)
+            actors = visible_actors(connection, source, excluded) if 'actors' in source else None
+        if actors is not None:
+            refs = source_performer_refs(contract, connection, actors)
             performers[int(row['id'])] = refs
             row['performers'] = '、'.join(ref['name'] for ref in refs)
             continue

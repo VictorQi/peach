@@ -224,14 +224,17 @@ class PublicRequestBudget:
     paused_at_start: float = 0.0
     control: object = None
 
-    def check(self):
+    def remaining_seconds(self):
         # 用开始计时那一刻的任务控制：取数据时屏蔽了停点（`_settled`），这时再读 CURRENT 是空的。
         control = self.control
         paused = control.paused_seconds - self.paused_at_start if control is not None else 0.0
+        return self.max_seconds - (time.monotonic() - self.started - paused)
+
+    def check(self):
         for reason, exhausted in (
                 ("request_budget", self.requests >= self.max_requests),
                 ("byte_budget", self.bytes >= self.max_bytes),
-                ("time_budget", time.monotonic() - self.started - paused >= self.max_seconds)):
+                ("time_budget", self.remaining_seconds() <= 0)):
             if exhausted:
                 self.stop_reason = reason
                 raise PublicBudgetExceeded("errors.javdbPublic.budgetExceeded")
