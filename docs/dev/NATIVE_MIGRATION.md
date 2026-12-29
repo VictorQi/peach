@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:1ef40c5f81d0 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:21b24a07552a -->
 
 # Peach Native migration matrix
 
@@ -33,7 +33,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 4 | `edit` | Protect manual edits, tags and cover crops | 18 / 2 | scan | Original UI verified |
 | 4 | `cleanup` | Review duplicates and restore discarded files | 18 / 4 | edit, personal | Original UI verified |
 | 4 | `organize` | Preview, apply and roll back file organization | 5 / 0 | cleanup | Original UI verified |
-| 4 | `repair` | Repair a damaged media file | 2 / 0 | organize | Pending analysis |
+| 4 | `repair` | Repair a damaged media file | 2 / 0 | organize | Original UI verified |
 | 5 | `sidecar` | Read local NFO files and sidecar artwork | — | repair | Pending analysis |
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Pending analysis |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Pending analysis |
@@ -161,3 +161,7 @@ The transitional Python host owns login, command types, local profile selection,
 ## File organization and rollback
 
 `peach-organize` parses optional template groups, assigns names in ledger order and classifies moves, renames, collisions and skips. It writes through the original connection only while the path and active status match. Execution compares the reviewed plan, and undo names the confirmed journal. Forward and reverse operations save intent and file identity. Recovery commits only on matching evidence and leaves a changed file for inspection. Older requests without a preview token keep the original confirmation flow. Python still binds paths, applies Unicode rules, reads fields, writes CSV and backups, owns jobs and journals and operates mount workers and cloud receipts. Tests use temporary roots and simulated cloud providers.
+
+## Media timing and index repair
+
+`peach-repair` reads and rebuilds bounded MP4 metadata, validates frame order, corrects presentation and edit timing, and moves 32-bit and 64-bit chunk offsets. For missing indexes Rust selects references, checks durations and decode results and updates the existing ledger under path, active-status and media guards. Staging uses exclusive creation. Replacement checks both files, retains the original alongside the movie and restores it on ledger failure. On Windows a replacement can inherit the previous name’s creation time. That case still requires matching file ID, size and modification time. Python retains the mount worker, tool launches, jobs, scratch directories, file exchange, SQLite connection and legacy sidecar compatibility. Only synthetic movies were changed.

@@ -19,6 +19,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from . import native_stream
 from .smb_media import input_url
 
 from .mp4index import _iter_boxes
@@ -110,7 +111,7 @@ def _top_level(handle) -> list[tuple[bytes, int, int, int]]:
             body = offset + 16
         elif box_size == 0:
             box_size = size - offset
-        if box_size < 8 or offset + box_size > size:
+        if box_size < body - offset or offset + box_size > size:
             break
         boxes.append((header[4:8], offset, body, offset + box_size))
         offset += box_size
@@ -185,6 +186,20 @@ def _display_order(ffprobe: Path, source: Path, decode_times: list[int], *, prog
     if completed.returncode:
         raise RepairUnavailable("errors.mp4repair.probeExitCode", {"code": completed.returncode})
 
+    module = native_stream.extension()
+    allowed = min(MAX_UNDECODABLE, len(decode_times) // UNDECODABLE_RATIO)
+    if module is not None:
+        try:
+            rank, missing = module.repair_rank(decode_times, completed.stdout, allowed)
+        except (ValueError, OverflowError) as error:
+            if str(error) == "frameCountMismatch":
+                raise RepairUnavailable("errors.mp4repair.frameCountMismatch", {
+                    "decoded": len(completed.stdout.splitlines()), "samples": len(decode_times)}) from error
+            raise _native_failure(error) from error
+        if missing:
+            LOGGER.warning("mp4 header repair: %d undecodable sample(s) %s placed before their "
+                           "decode-order successor", len(missing), missing)
+        return rank
     index_of = {value: index for index, value in enumerate(decode_times)}
     if len(index_of) != len(decode_times):
         raise RepairUnavailable("errors.mp4repair.duplicateDts")
@@ -192,7 +207,7 @@ def _display_order(ffprobe: Path, source: Path, decode_times: list[int], *, prog
     seen = 0
     for line in completed.stdout.decode("utf-8", "replace").splitlines():
         text = line.strip().rstrip(",")
-        if not text or text == "N/A":
+        if not text.isascii() or not text.isdecimal():
             raise RepairUnavailable("errors.mp4repair.frameWithoutTimestamp")
         index = index_of.get(int(text))
         if index is None:
@@ -203,7 +218,6 @@ def _display_order(ffprobe: Path, source: Path, decode_times: list[int], *, prog
         seen += 1
     missing = [index for index, value in enumerate(rank) if value < 0]
     if missing:
-        allowed = min(MAX_UNDECODABLE, len(decode_times) // UNDECODABLE_RATIO)
         if len(missing) > allowed:
             raise RepairUnavailable("errors.mp4repair.frameCountMismatch",
                                     {"decoded": seen, "samples": len(decode_times)})
@@ -285,6 +299,9 @@ def _retimed_edit_list(elst: bytes | None, shift: int, segment_duration: int,
     表丢了而这行留着，加回去就复原了；写成两倍反而会真的切掉两帧。
     空编辑（media_time 为 -1）是延迟起播，跟显示顺序无关，原样放过。
     """
+    module = native_stream.extension()
+    if module is not None:
+        return module.repair_edits(elst, shift, segment_duration, tolerance)
     payload = _edit_times(elst, lambda value: value + shift
                           if value >= 0 and abs(value - shift) > tolerance else value)
     return payload if payload is not None else struct.pack(">IIIiI", 0, 1, segment_duration, shift, 1 << 16)
@@ -409,12 +426,49 @@ def read_layout(path) -> _Layout:
     return _layout(Path(path))
 
 
+def _native_repair(module, source, ffprobe, layout, progress):
+    data, body = layout.moov_box, layout.moov_body
+    tail = layout.moov_before_start is None
+    try:
+        stts, edits, duration = module.repair_inspect(data, body)
+        times = module.repair_decode(stts)
+        rank = _display_order(ffprobe, source, times, progress=progress)
+        ctts, shift, tolerance = module.repair_timing(times, rank)
+        if tail and edits:
+            def checked_start(value):
+                if value > shift + tolerance:
+                    raise RepairUnavailable("errors.mp4repair.editStartAmbiguous")
+                return value
+            _edit_times(edits, checked_start)
+        updated = _retimed_edit_list(edits, shift, duration, tolerance)
+        rebuilt = module.repair_rebuild(data, body, tail, ctts, updated)
+    except (ValueError, OverflowError) as error:
+        raise _native_failure(error) from error
+    start = layout.moov_before_start
+    if start is None:
+        prefix = layout.before + rebuilt
+    else:
+        prefix = layout.before[:start] + rebuilt + layout.before[start + len(data):]
+    return RepairedHeader(prefix + layout.mdat_header, layout.mdat[2], layout.mdat[3], layout.suffix)
+
+
+def _native_failure(error):
+    reason = str(error)
+    if not reason.isascii() or not reason.isalnum() or isinstance(error, OverflowError):
+        reason = "rebuiltHeaderLengthMismatch"
+    return RepairUnavailable(f"errors.mp4repair.{reason}")
+
+
+
 def repaired_header(source: Path, ffprobe: Path, *, progress=None, read_layout=None) -> RepairedHeader:
     """算出修好的头。修不了就抛 `RepairUnavailable`。
 
     `read_layout` 代替本进程读片头（批量修复交给带期限的子进程读）。
     """
     layout = (read_layout or _layout)(source)
+    module = native_stream.extension()
+    if module is not None:
+        return _native_repair(module, source, ffprobe, layout, progress)
     mdat = layout.mdat
     tree = _parse(layout.moov_box, layout.moov_body, len(layout.moov_box))
     root = _Box(b"moov", None, tree)
@@ -564,7 +618,8 @@ def _upgrade_legacy_header(header: RepairedHeader) -> RepairedHeader:
 def read_sidecar(path: Path) -> RepairedHeader | None:
     """读不出来就当没有边车：调用方照旧走转码分片。"""
     try:
-        blob = path.read_bytes()
+        with path.open("rb") as stream:
+            blob = stream.read(HEADER_LIMIT + len(SIDECAR_MAGIC) + 33)
     except OSError:
         return None
     magic = blob[:len(SIDECAR_MAGIC)]
@@ -572,7 +627,7 @@ def read_sidecar(path: Path) -> RepairedHeader | None:
         return None
     prefix_len, suffix_len, start, end = struct.unpack_from(">QQQQ", blob, len(SIDECAR_MAGIC))
     body = blob[len(SIDECAR_MAGIC) + 32:]
-    if len(body) != prefix_len + suffix_len:
+    if not 0 <= start < end <= (1 << 63) - 1 or len(body) > HEADER_LIMIT or len(body) != prefix_len + suffix_len:
         return None
     header = RepairedHeader(prefix=body[:prefix_len], payload_start=start, payload_end=end,
                             suffix=body[prefix_len:])
@@ -731,6 +786,9 @@ class HeaderRepairStore:
                 options = {key: value for key, value in (('progress', progress), ('read_layout', read_layout))
                            if value is not None}
                 header = repaired_header(source, ffprobe.path, **options)
+                checkpoint()
+                if self._name(asset_id, source) != name:
+                    return False
                 write_sidecar(self.root / name, header)
             finally:
                 self._slots.release()

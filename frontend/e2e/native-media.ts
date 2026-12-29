@@ -49,6 +49,8 @@ try {
     await scanFolder();
   } else if (action === 'personal' || action === 'personal-reopen') {
     await editPersonal(action === 'personal-reopen');
+  } else if (action.startsWith('repair-')) {
+    await repairMovie();
   } else if (action.startsWith('organize-')) {
     await organizeMovie();
   } else if (action.startsWith('orphan-')) {
@@ -79,7 +81,7 @@ try {
   } else if (action === 'pictures') {
     await pictures();
   } else {
-    assert.ok(action === 'play' || action === 'play-returned' || action === 'seek' || action === 'hls' || action === 'captions' || action === 'timeline' || action === 'history');
+    assert.ok(action === 'play' || action === 'play-returned' || action === 'index-reopen' || action === 'seek' || action === 'hls' || action === 'captions' || action === 'timeline' || action === 'history');
     if (action === 'history') await startLoudness();
     const gain = action === 'history' ? page.waitForResponse(async response => {
       if (new URL(response.url()).pathname !== '/api/playback-loudness' || !response.ok()) return false;
@@ -134,6 +136,10 @@ try {
       await timelinePreview(video);
     } else if (action === 'captions') {
       await importCaptions(card, video);
+    } else if (action === 'index-reopen') {
+      const duration = Number(requiredEnv('PEACH_E2E_REPAIRED_DURATION'));
+      assert.ok(duration > 10);
+      await seekAndResume(card, video, undefined, duration);
     } else if (action === 'seek') {
       await seekAndResume(card, video);
     }
@@ -370,13 +376,14 @@ async function timelinePreview(video: Locator) {
   await closePlayback();
 }
 
-async function pauseAndSeek(video: Locator) {
+async function pauseAndSeek(video: Locator, repairedDuration?: number) {
   await page.locator('#stage media-play-button').click();
   await page.waitForFunction(() => document.querySelector<HTMLVideoElement>('#stage video.vjs-tech')?.paused);
   const info = await video.evaluate((node: HTMLVideoElement & { webkitAudioDecodedByteCount: number }) => ({
     duration: node.duration, audio: node.webkitAudioDecodedByteCount,
   }));
-  assert.equal(info.duration, 12);
+  if (repairedDuration !== undefined) assert.equal(info.duration, repairedDuration);
+  else assert.equal(info.duration, 12);
   assert.ok(info.audio > 0, '样片没有解码出音轨');
   const progress = await page.locator('#stage .vjs-progress-control').boundingBox();
   assert.ok(progress);
@@ -454,8 +461,8 @@ async function importCaptions(card: Locator, video: Locator) {
   await closePlayback();
 }
 
-async function seekAndResume(card: Locator, video: Locator, playlist?: string) {
-  const seconds = await pauseAndSeek(video);
+async function seekAndResume(card: Locator, video: Locator, playlist?: string, repairedDuration?: number) {
+  const seconds = await pauseAndSeek(video, repairedDuration);
   const fullscreen = page.locator('#stage media-fullscreen-button');
   await fullscreen.click();
   await page.waitForFunction(() => !!document.fullscreenElement);
@@ -1197,4 +1204,49 @@ async function organizeMovie() {
     });
     await closePlayback();
   }
+}
+
+async function repairMovie() {
+  if (action === 'repair-reopen') {
+    await page.goto(new URL('/assets/1', page.url()).href);
+    const video = page.locator('#stage video.vjs-tech');
+    await page.waitForFunction(() => {
+      const el = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+      return el && el.readyState >= 2 && el.videoWidth > 0;
+    });
+    await pauseAndSeek(video);
+    const src = new URL(await video.evaluate((node: HTMLVideoElement) => node.currentSrc));
+    assert.equal(src.origin, new URL(page.url()).origin);
+    assert.equal(src.protocol, 'http:');
+    const head = await page.request.get(src.href, { headers: { Range: 'bytes=0-65535' } });
+    assert.equal(head.status(), 206);
+    assert.ok((await head.body()).includes(Buffer.from('ctts')));
+    await page.screenshot({ path: join(artifacts, 'repair-playing.png') });
+    await closePlayback();
+    return;
+  }
+  const path = '/api/media-repair';
+  await page.goto(new URL('/data-cleanup/media-repair', page.url()).href);
+  await page.getByRole('button', { name: '开始修复', exact: true }).click();
+  const confirm = page.locator('[data-modal-confirm]');
+  await confirm.waitFor();
+  await page.screenshot({ path: join(artifacts, 'repair-library.png') });
+  const post = page.waitForResponse(r => new URL(r.url()).pathname === path && r.request().method() === 'POST');
+  const finished = page.waitForResponse(async r => {
+    if (new URL(r.url()).pathname !== path || !r.ok()) return false;
+    const data = await r.json();
+    return data.status === 'complete' || data.status === 'failed';
+  }, { timeout: 50000 });
+  await confirm.click();
+  const response = await post;
+  assert.equal(response.status(), 200, await response.text());
+  const request = response.request().postDataJSON();
+  assert.equal(request.restart, true);
+  assert.ok(request.library);
+  const final = await (await finished).json();
+  assert.equal(final.status, 'complete', final.error);
+  assert.equal(final.library, request.library);
+  assert.deepEqual([final.found, final.repaired, final.failed], [1, 1, 0]);
+  await page.getByRole('button', { name: '开始修复', exact: true }).waitFor();
+  await page.screenshot({ path: join(artifacts, 'repair-done.png') });
 }

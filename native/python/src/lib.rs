@@ -11,6 +11,7 @@ mod organize;
 mod personal;
 mod player;
 mod relations;
+mod repair;
 mod resume;
 mod roots;
 mod scan;
@@ -524,6 +525,26 @@ mod _peach_native {
     use super::relations::edit_revert;
     #[pymodule_export]
     use super::relations::edit_roster;
+    #[pymodule_export]
+    use super::repair::repair_acceptable;
+    #[pymodule_export]
+    use super::repair::repair_current;
+    #[pymodule_export]
+    use super::repair::repair_decode;
+    #[pymodule_export]
+    use super::repair::repair_edits;
+    #[pymodule_export]
+    use super::repair::repair_inspect;
+    #[pymodule_export]
+    use super::repair::repair_rank;
+    #[pymodule_export]
+    use super::repair::repair_rebuild;
+    #[pymodule_export]
+    use super::repair::repair_references;
+    #[pymodule_export]
+    use super::repair::repair_replaced;
+    #[pymodule_export]
+    use super::repair::repair_timing;
     #[pymodule_export]
     use super::resume::MemoryPatch;
     #[pymodule_export]

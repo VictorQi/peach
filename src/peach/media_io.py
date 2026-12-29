@@ -924,6 +924,7 @@ SERVED = {
     'layout': ('peach.mp4repair', 'read_layout'),
     'stage': ('peach.mp4recover', 'stage_replacement'),
     'swap': ('peach.mp4recover', 'swap_in'),
+    'restore_repair': ('peach.mp4recover', 'restore_original'),
     'unstage': ('peach.mp4recover', 'discard_staged'),
 }
 

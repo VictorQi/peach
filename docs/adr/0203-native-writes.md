@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0203-native-writes.md sha256:6240b047e7a2 -->
+<!-- translated-from: docs/zh-CN/adr/0203-native-writes.md sha256:21fde2b458ad -->
 
 # ADR-0203 Keep configuration publication and job writes with the existing owners
 
@@ -45,3 +45,7 @@ The transitional Python host owns login, command types, local profile selection,
 ## File organization and rollback
 
 `peach-organize` parses optional template groups, assigns names in ledger order and classifies moves, renames, collisions and skips. It writes through the original connection only while the path and active status match. Execution compares the reviewed plan, and undo names the confirmed journal. Forward and reverse operations save intent and file identity. Recovery commits only on matching evidence and leaves a changed file for inspection. Older requests without a preview token keep the original confirmation flow. Python still binds paths, applies Unicode rules, reads fields, writes CSV and backups, owns jobs and journals and operates mount workers and cloud receipts. Tests use temporary roots and simulated cloud providers.
+
+## Media timing and index repair
+
+`peach-repair` reads and rebuilds bounded MP4 metadata, validates frame order, corrects presentation and edit timing, and moves 32-bit and 64-bit chunk offsets. For missing indexes Rust selects references, checks durations and decode results and updates the existing ledger under path, active-status and media guards. Staging uses exclusive creation. Replacement checks both files, retains the original alongside the movie and restores it on ledger failure. On Windows a replacement can inherit the previous name’s creation time. That case still requires matching file ID, size and modification time. Python retains the mount worker, tool launches, jobs, scratch directories, file exchange, SQLite connection and legacy sidecar compatibility. Only synthetic movies were changed.

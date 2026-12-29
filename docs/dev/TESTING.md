@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:a2d918d000d0 -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:9b2a0fd96077 -->
 
 # Testing
 
@@ -150,6 +150,7 @@ The rescan comparison checks all nine crops and their dimensions against OCR rec
 & .\scripts\test.ps1 -Focus test_native_edit,test_native_user_cover,test_native_relations,test_native_tags
 & .\scripts\test.ps1 -Focus test_native_cleanup,test_native_maintenance
 & .\scripts\test.ps1 -Focus test_native_organize
+& .\scripts\test.ps1 -Focus test_native_repair
 ```
 
 `test_native_stream` builds a debug extension in a separate output directory and compares regular files, virtual MP4 responses, SMB ranges and STRM text against the original implementation. Its concurrency case occupies every streaming thread, cancels an equal number of queued requests and checks open counts and cleanup. The Windows UI case loads the release extension and verifies audio decoding, fullscreen, subtitles, seeking, resume and handle release. In a synced Windows environment run `& .\scripts\build_native_media.ps1 -TargetDirectory target` to build both native components.
@@ -191,6 +192,8 @@ On Windows, `test_native_playback` starts from search and checks two segments, d
 `test_native_cleanup` and `test_native_maintenance` cover same-count substitutions, dismissals after confirmation, stale undo, file replacement, failed restoration, offline roots, changed links and cache use. The isolated original page transfers ratings, likes and history, reopens playback after restart and checks foreign keys and the transfer count.
 
 `test_native_organize` compares 1,024 template cases and 20 plans, then exercises changed selections, rename races, duplicate entries, interruptions and reversal. The original page renames a movie, restarts, rolls back and plays it. The test checks its digest, rating, foreign keys, journal and backups.
+
+`test_native_repair` compares movie headers and timing tables and tests replacement and recovery. The original maintenance page repairs a synthetic movie with B frames and checks 300 frames and streaming after restart. With `PEACH_UNTRUNC` pointing at the verified bundled tool the same command also restores a copy with its index removed, checks the retained original and resumes after restart.
 
 For a source checkout, run `cargo build --release --locked -p peach-media --target-dir target`. Scans pick up the binary under `target/release`. The Windows packaging entry calls `scripts/build_native_media.ps1`, checks the binary and target dependency licenses and puts them under `tools/native`. Focused tests do not produce delivery evidence. See the [migration matrix](NATIVE_MIGRATION.md) for behavior and remaining Python dependencies.
 
