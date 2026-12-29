@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from . import interface_text, native_stream
 from .catalog_rules import solo_performer_clause
 from .library_favorites import KEY, favorite_entry, favorite_entries, favorite_entities
-from .profiles import DEFAULT_PROFILE_ID, read_settings
+from .profiles import DEFAULT_PROFILE_ID, begin_profile_edit, read_settings
 from .user_messages import UserValueError
 from .web_catalog import VISIBLE_CATALOG_ASSET, entity_ref, q_items
 
@@ -133,9 +133,25 @@ def _reorder_filters(rows, ids):
     return [by_id[key] for key in ids]
 
 
+def _shortcut_edit(module, rows, action, key="", item=None, order=None):
+    if module:
+        return module.change_shortcuts(rows, action, key, item, order)
+    if action == "reorder_filters":
+        return _reorder_filters(rows, order)
+    if action == "delete_filter":
+        return [row for row in rows if row["id"] != key]
+    if action == "favorite":
+        rows = [row for row in rows if row["key"] != key]
+        if item is not None and len(rows) >= 1000:
+            raise UserValueError("api.libraryShortcuts.favoritesLimit")
+    return [*rows, item] if item is not None else rows
+
+
 def w_library_shortcuts(contract, body):
     action = body.get("action")
     with contract.write_transaction() as c:
+        begin_profile_edit(c)
+        module = native_stream.extension()
         settings = read_settings(c)
         data = _snapshot(c, settings)
         if action == "favorite":
@@ -148,27 +164,34 @@ def w_library_shortcuts(contract, body):
                 if tag is None:
                     raise UserValueError("api.libraryShortcuts.onlineTagMissing")
                 item['name'] = tag['k']
-            data["favorites"] = [row for row in data["favorites"] if row["key"] != item["key"]]
-            if body["on"]:
-                if len(data["favorites"]) >= 1000:
-                    raise UserValueError("api.libraryShortcuts.favoritesLimit")
-                data["favorites"].append(item)
+            data["favorites"] = _shortcut_edit(module, data["favorites"], action, item["key"],
+                                                  item if body["on"] else None)
         elif action == "save_filter":
             name = body.get("name")
             if not isinstance(name, str) or not 0 < len(name.strip()) <= 80:
                 raise UserValueError("api.libraryShortcuts.filterNameLength")
             if len(data["filters"]) >= 100:
                 raise UserValueError("api.libraryShortcuts.filtersLimit")
-            data["filters"].append({"id": uuid.uuid4().hex, "name": name.strip(), "href": clean_href(body.get("href"))})
+            item = {"id": uuid.uuid4().hex, "name": name.strip(), "href": clean_href(body.get("href"))}
+            data["filters"] = _shortcut_edit(module, data["filters"], action, item=item)
         elif action == "delete_filter":
-            data["filters"] = [row for row in data["filters"] if row["id"] != body.get("id")]
+            if isinstance(body.get("id"), str):
+                data["filters"] = _shortcut_edit(module, data["filters"], action, body["id"])
         elif action == "reorder_filters":
-            data["filters"] = _reorder_filters(data["filters"], body.get("ids"))
+            ids = body.get("ids")
+            if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+                raise UserValueError("api.libraryShortcuts.filtersChanged")
+            data["filters"] = _shortcut_edit(module, data["filters"], action, order=ids)
         else:
             raise UserValueError("api.libraryShortcuts.unsupportedAction")
         settings[KEY] = data
-        updated = c.execute("UPDATE profile SET settings_json=?,updated_at=? WHERE id=?",
-                            (json.dumps(settings, ensure_ascii=False), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), DEFAULT_PROFILE_ID)).rowcount
+        encoded = json.dumps(settings, ensure_ascii=False)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        if module:
+            updated = module.write_shortcuts(c, DEFAULT_PROFILE_ID, encoded, stamp)
+        else:
+            updated = c.execute("UPDATE profile SET settings_json=?,updated_at=? WHERE id=?",
+                                (encoded, stamp, DEFAULT_PROFILE_ID)).rowcount
         if not updated:
             raise UserValueError("api.libraryShortcuts.profileMissing")
     return {"ok": True, **q_library_shortcuts(contract)}

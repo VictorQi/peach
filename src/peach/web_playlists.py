@@ -1,12 +1,12 @@
 """Profile 级持久播放列表的读写契约。"""
 from __future__ import annotations
 
-from itertools import islice
+from itertools import count, islice
 from typing import Protocol
 
 from . import native_stream
 from .personal_records import VANISHED
-from .web_activity import DEFAULT_PROFILE_ID
+from .profiles import DEFAULT_PROFILE_ID, begin_profile_edit, personal_id
 from .web_catalog import con_entities, entity_ref
 from .media_sources import cost_for
 from .user_messages import UserValueError
@@ -42,7 +42,7 @@ def _name(value: object) -> str:
 def _ids(value: object, *, allow_empty: bool = True) -> list[int]:
     if not isinstance(value, list):
         raise TypeError("asset_ids must be a list")
-    ids = list(dict.fromkeys(int(item) for item in value))
+    ids = list(dict.fromkeys(personal_id(item) for item in value))
     if not allow_empty and not ids:
         raise UserValueError("api.playlists.itemsRequired")
     if len(ids) > MAX_PLAYLIST_ITEMS:
@@ -86,16 +86,18 @@ def _ordered_ids(connection, playlist_id: int) -> list[int]:
 
 
 def _replace_order(connection, playlist_id: int, ids: list[int]) -> None:
-    # UNIQUE(playlist_id,position) 使直接原位交换会短暂撞位；先整体移到临时高位区间，
-    # 再按最终顺序写回，事务外永远看不到中间状态。
-    connection.execute(
-        "UPDATE playlist_item SET position=position+1000000 WHERE playlist_id=?",
-        (playlist_id,),
-    )
-    connection.executemany(
-        "UPDATE playlist_item SET position=? WHERE playlist_id=? AND asset_id=?",
-        [(position, playlist_id, asset_id) for position, asset_id in enumerate(ids)],
-    )
+    occupied = {row[0] for row in connection.execute(
+        "SELECT position FROM playlist_item WHERE playlist_id=?", (playlist_id,))}
+    if len(occupied) == len(ids) and all(i in occupied for i in range(len(ids))):
+        if _ordered_ids(connection, playlist_id) == ids:
+            return
+    # 新位置与所有旧位置都不可冲突，旧账本里可能已有稀疏高位。
+    temporary = (i for i in count(len(ids)) if i not in occupied)
+    for positions in (temporary, count()):
+        connection.executemany(
+            "UPDATE playlist_item SET position=? WHERE playlist_id=? AND asset_id=?",
+            [(next(positions), playlist_id, asset_id) for asset_id in ids],
+        )
 
 
 def _playlist_cards(connection):
@@ -198,90 +200,114 @@ def q_playlist(contract: PlaylistContract, args):
     return playlist
 
 
+def _command(action, body):
+    playlist_id = 0 if action == "create" else personal_id(body["id"])
+    ids = []
+    name = _name(body.get("name")) if action in ("create", "rename") else ""
+    source_kind = "mix" if body.get("source_kind") == "mix" else "manual"
+    seed_id = None
+    if action == "create":
+        ids = _ids(body.get("asset_ids", []))
+        if body.get("source_seed_asset_id") is not None:
+            seed_id = personal_id(body["source_seed_asset_id"])
+    elif action in ("add", "reorder"):
+        ids = _ids(body.get("asset_ids"), allow_empty=action == "reorder")
+    elif action in ("remove", "progress"):
+        ids = [personal_id(body["asset_id"])]
+    return action, playlist_id, ids, name, source_kind, seed_id
+
+
 def w_playlist(contract: PlaylistContract, body):
     action = str(body.get("action") or "")
-    contract.cache_bust()
+    command = _command(action, body)
     with contract.write_transaction() as connection:
-        now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
-        if action == "create":
-            name = _name(body.get("name"))
-            ids = _existing_video_ids(connection, _ids(body.get("asset_ids", [])))
-            source_kind = "mix" if body.get("source_kind") == "mix" else "manual"
-            seed_id = int(body["source_seed_asset_id"]) if body.get("source_seed_asset_id") else None
-            if seed_id is not None and seed_id not in ids:
-                raise UserValueError("api.playlists.mixSeedMissing")
-            cursor = connection.execute(
-                f"INSERT INTO playlist(profile_id,name,source_kind,source_seed_asset_id,"
-                f"current_asset_id,created_at,updated_at) VALUES(?,?,?,?,?,{now},{now})",
-                (DEFAULT_PROFILE_ID, name, source_kind, seed_id, ids[0] if ids else None),
+        begin_profile_edit(connection)
+        module = native_stream.extension()
+        playlist_id = (module.playlist_write(connection, DEFAULT_PROFILE_ID, command) if module
+                       else _write_playlist(connection, command))
+    if action == "delete":
+        return {"ok": True, "deleted": playlist_id}
+    return {"ok": True, "playlist": q_playlist(contract, {"id": playlist_id})}
+
+
+def _write_playlist(connection, command):
+    action, playlist_id, ids, name, source_kind, seed_id = command
+    now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+    if action == "create":
+        _existing_video_ids(connection, ids)
+        if seed_id is not None and seed_id not in ids:
+            raise UserValueError("api.playlists.mixSeedMissing")
+        cursor = connection.execute(
+            f"INSERT INTO playlist(profile_id,name,source_kind,source_seed_asset_id,"
+            f"current_asset_id,created_at,updated_at) VALUES(?,?,?,?,?,{now},{now})",
+            (DEFAULT_PROFILE_ID, name, source_kind, seed_id, ids[0] if ids else None),
+        )
+        playlist_id = int(cursor.lastrowid)
+        connection.executemany(
+            f"INSERT INTO playlist_item(playlist_id,asset_id,position,added_at) "
+            f"VALUES(?,?,?,{now})",
+            [(playlist_id, asset_id, position) for position, asset_id in enumerate(ids)],
+        )
+    else:
+        row = _playlist(connection, playlist_id)
+        if action == "rename":
+            connection.execute(
+                f"UPDATE playlist SET name=?,updated_at={now} WHERE id=?",
+                (name, playlist_id),
             )
-            playlist_id = int(cursor.lastrowid)
+        elif action == "delete":
+            # 运行时 sqlite 连接不依赖 PRAGMA foreign_keys；子表必须显式清理。
+            connection.execute("DELETE FROM playlist_item WHERE playlist_id=?", (playlist_id,))
+            connection.execute("DELETE FROM playlist WHERE id=?", (playlist_id,))
+            return playlist_id
+        elif action == "add":
+            additions = _existing_video_ids(connection, ids)
+            current = _ordered_ids(connection, playlist_id)
+            additions = [asset_id for asset_id in additions if asset_id not in current]
+            if additions and len(current) + len(additions) > MAX_PLAYLIST_ITEMS:
+                raise UserValueError("api.playlists.tooManyItems", {"limit": MAX_PLAYLIST_ITEMS})
+            _replace_order(connection, playlist_id, current)
             connection.executemany(
                 f"INSERT INTO playlist_item(playlist_id,asset_id,position,added_at) "
                 f"VALUES(?,?,?,{now})",
-                [(playlist_id, asset_id, position) for position, asset_id in enumerate(ids)],
+                [(playlist_id, asset_id, len(current) + offset)
+                 for offset, asset_id in enumerate(additions)],
+            )
+            if row["current_asset_id"] is None and additions:
+                connection.execute(
+                    "UPDATE playlist SET current_asset_id=? WHERE id=?",
+                    (additions[0], playlist_id),
+                )
+            connection.execute(f"UPDATE playlist SET updated_at={now} WHERE id=?", (playlist_id,))
+        elif action == "remove":
+            asset_id = ids[0]
+            connection.execute(
+                "DELETE FROM playlist_item WHERE playlist_id=? AND asset_id=?",
+                (playlist_id, asset_id),
+            )
+            remaining = _ordered_ids(connection, playlist_id)
+            _replace_order(connection, playlist_id, remaining)
+            current_id = row["current_asset_id"]
+            if current_id == asset_id:
+                current_id = remaining[0] if remaining else None
+            connection.execute(
+                f"UPDATE playlist SET current_asset_id=?,updated_at={now} WHERE id=?",
+                (current_id, playlist_id),
+            )
+        elif action == "reorder":
+            current = _ordered_ids(connection, playlist_id)
+            if len(ids) != len(current) or set(ids) != set(current):
+                raise UserValueError("api.playlists.reorderIncomplete")
+            _replace_order(connection, playlist_id, ids)
+            connection.execute(f"UPDATE playlist SET updated_at={now} WHERE id=?", (playlist_id,))
+        elif action == "progress":
+            asset_id = ids[0]
+            if asset_id not in _ordered_ids(connection, playlist_id):
+                raise UserValueError("api.playlists.progressOutsidePlaylist")
+            connection.execute(
+                f"UPDATE playlist SET current_asset_id=?,updated_at={now} WHERE id=?",
+                (asset_id, playlist_id),
             )
         else:
-            playlist_id = int(body["id"])
-            row = _playlist(connection, playlist_id)
-            if action == "rename":
-                connection.execute(
-                    f"UPDATE playlist SET name=?,updated_at={now} WHERE id=?",
-                    (_name(body.get("name")), playlist_id),
-                )
-            elif action == "delete":
-                # 运行时 sqlite 连接不依赖 PRAGMA foreign_keys；子表必须显式清理。
-                connection.execute("DELETE FROM playlist_item WHERE playlist_id=?", (playlist_id,))
-                connection.execute("DELETE FROM playlist WHERE id=?", (playlist_id,))
-                return {"ok": True, "deleted": playlist_id}
-            elif action == "add":
-                additions = _existing_video_ids(
-                    connection, _ids(body.get("asset_ids"), allow_empty=False),
-                )
-                current = _ordered_ids(connection, playlist_id)
-                additions = [asset_id for asset_id in additions if asset_id not in current]
-                connection.executemany(
-                    f"INSERT INTO playlist_item(playlist_id,asset_id,position,added_at) "
-                    f"VALUES(?,?,?,{now})",
-                    [(playlist_id, asset_id, len(current) + offset)
-                     for offset, asset_id in enumerate(additions)],
-                )
-                if row["current_asset_id"] is None and additions:
-                    connection.execute(
-                        "UPDATE playlist SET current_asset_id=? WHERE id=?",
-                        (additions[0], playlist_id),
-                    )
-                connection.execute(f"UPDATE playlist SET updated_at={now} WHERE id=?", (playlist_id,))
-            elif action == "remove":
-                asset_id = int(body["asset_id"])
-                connection.execute(
-                    "DELETE FROM playlist_item WHERE playlist_id=? AND asset_id=?",
-                    (playlist_id, asset_id),
-                )
-                remaining = _ordered_ids(connection, playlist_id)
-                _replace_order(connection, playlist_id, remaining)
-                current_id = row["current_asset_id"]
-                if current_id == asset_id:
-                    current_id = remaining[0] if remaining else None
-                connection.execute(
-                    f"UPDATE playlist SET current_asset_id=?,updated_at={now} WHERE id=?",
-                    (current_id, playlist_id),
-                )
-            elif action == "reorder":
-                ids = _ids(body.get("asset_ids"))
-                current = _ordered_ids(connection, playlist_id)
-                if len(ids) != len(current) or set(ids) != set(current):
-                    raise UserValueError("api.playlists.reorderIncomplete")
-                _replace_order(connection, playlist_id, ids)
-                connection.execute(f"UPDATE playlist SET updated_at={now} WHERE id=?", (playlist_id,))
-            elif action == "progress":
-                asset_id = int(body["asset_id"])
-                if asset_id not in _ordered_ids(connection, playlist_id):
-                    raise UserValueError("api.playlists.progressOutsidePlaylist")
-                connection.execute(
-                    f"UPDATE playlist SET current_asset_id=?,updated_at={now} WHERE id=?",
-                    (asset_id, playlist_id),
-                )
-            else:
-                raise ValueError("unknown playlist action")
-    return {"ok": True, "playlist": q_playlist(contract, {"id": playlist_id})}
+            raise ValueError("unknown playlist action")
+    return playlist_id

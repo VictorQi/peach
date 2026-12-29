@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0203-native-writes.md sha256:e3268c012792 -->
+<!-- translated-from: docs/zh-CN/adr/0203-native-writes.md sha256:50abf4363c8f -->
 
 # ADR-0203 Keep configuration publication and job writes with the existing owners
 
@@ -27,3 +27,9 @@ Python still owns command files, threads and processes, OS probes, domain callba
 The original full and incremental scan commands use one background job. Rust `peach-scan` orders directories and cursors, classifies sidecars, groups ambiguous paths, restores missing rows, relocates unambiguous file identities, pairs durations and transfers personal references. Only confirmed insertions enter pending work. Manual trash stays untouched. Each transfer and undo uses a savepoint on the original connection. Undo restores pending work and failed receipts leave no partial edits.
 
 Python retains the mount subprocess, identity observations, platform path normalization, batch commits, subtitle pairing, code and creator matching, snapshot serialization and progress. Only one implementation runs per transaction. Stop work and revert this batch to roll back. No table changes.
+
+## Playlist and personal edits
+
+The original detail, list and queue controls persist watch-later, likes and notes, creation, additions, removal, renaming, order, resume and deletion. Rust `peach-personal` reads scoped members in the existing write transaction, enforces the total limit after deduplication, and compacts ranks through vacant positions without replacing addition times. Favorites, saved filters and shared search history keep their original scopes.
+
+The transitional Python host owns login, command types, local profile selection, online tag lookup, URL validation, settings serialization and commit. A request runs one implementation. Drain writes before reverting. No schema changes.

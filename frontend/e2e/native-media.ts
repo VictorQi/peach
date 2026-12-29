@@ -47,6 +47,8 @@ try {
     await restartableJob(action === 'pause-job' ? 'pause' : 'resume');
   } else if (action.startsWith('scan-')) {
     await scanFolder();
+  } else if (action === 'personal' || action === 'personal-reopen') {
+    await editPersonal(action === 'personal-reopen');
   } else if (action === 'rules') {
     await applyFolderRule();
   } else if (action === 'taste') {
@@ -913,4 +915,82 @@ async function scanFolder() {
   await complete.waitFor();
   assert.equal(await complete.count(), 1);
   await page.screenshot({ path: join(artifacts, action + '.png') });
+}
+
+async function editPersonal(reopen: boolean) {
+  const goto = async (path: string) => { await page.goto(new URL(path, page.url()).href) };
+  const write = async (path: string, button: Locator, action?: string) => {
+    const reply = page.waitForResponse(r => new URL(r.url()).pathname === path && r.request().method() === 'POST'
+      && (!action || r.request().postDataJSON().action === action));
+    await button.click();
+    const result = await reply;
+    assert.equal(result.status(), 200, await result.text());
+    const body = await result.json();
+    assert.equal(body.ok, true);
+    return body;
+  };
+  await goto('/assets/1');
+  const later = page.locator('#stageLater');
+  if (!reopen) assert.equal((await write('/api/watch-later', later)).watch_later, true);
+  await page.locator('#stageLater[aria-pressed="true"]').waitFor();
+  await page.locator('#preferenceToggle').click();
+  const reason = page.locator('#likeReason');
+  if (!reopen) {
+    await reason.fill('周末再看');
+    const reply = await write('/api/preference', page.locator('#savePreference'));
+    assert.equal(reply.like_reason, '周末再看');
+  }
+  await page.locator('#likeBtn[aria-pressed="true"]').waitFor();
+  assert.equal(await reason.inputValue(), '周末再看');
+  await page.screenshot({ path: join(artifacts, reopen ? 'personal-restored.png' : 'personal-mark.png') });
+  if (!reopen) {
+    for (const [id, operation] of [[1, 'create'], [2, 'add']] as const) {
+      if (id === 2) await goto('/assets/2');
+      await page.locator('#addPlaylist').click();
+      const dialog = page.locator('[data-playlist-dialog="add"]');
+      if (id === 1) await dialog.locator('input[name="name"]').fill('周末播放');
+      else await dialog.locator('[data-pick-playlist="1"]').click();
+      const reply = await write('/api/playlist', dialog.getByRole('button', { name: '保存', exact: true }), operation);
+      assert.equal(reply.playlist.item_count, id);
+      await dialog.waitFor({ state: 'hidden' });
+    }
+  }
+  await goto('/playlists');
+  const card = page.locator('[data-playlist-card="1"]');
+  assert.ok((await card.innerText()).includes('周末播放'));
+  await card.locator('[data-mix-open]').click();
+  await page.locator('#stage [data-queue-item="1"][aria-current="true"]').waitFor();
+  const order = () => page.locator('#stage [data-queue-row]').evaluateAll(nodes =>
+    nodes.map(node => Number(node.getAttribute('data-queue-row'))));
+  if (!reopen) {
+    assert.deepEqual(await order(), [1, 2]);
+    await page.locator('#stage [data-edit-playlist]').click();
+    const sort = page.getByRole('dialog', { name: '调整播放顺序 · 周末播放' });
+    await sort.locator('[data-tab="2"]').getByRole('button', { name: /上移/ }).click();
+    const reply = await write('/api/playlist', sort.getByRole('button', { name: '保存顺序' }), 'reorder');
+    assert.deepEqual(reply.playlist.items.map((row: { id: number }) => row.id), [2, 1]);
+    await sort.waitFor({ state: 'hidden' });
+  }
+  assert.deepEqual(await order(), [2, 1]);
+  await page.waitForFunction(() => {
+    const video = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return video && video.readyState >= 2 && video.videoWidth > 0;
+  });
+  await page.screenshot({ path: join(artifacts, reopen ? 'personal-reopen.png' : 'personal-order.png') });
+  await closePlayback();
+  await goto('/watch-later?thumb=0');
+  await page.locator('#grid [data-media-card]').filter({ hasText: /fourthmovie/ }).waitFor();
+  assert.equal(await page.locator('#grid [data-media-card]').count(), 1);
+  await page.getByRole('button', { name: '我的收藏', exact: true }).click();
+  const saved = page.getByRole('dialog', { name: '我的收藏', exact: true });
+  await saved.getByRole('tab', { name: '保存的筛选', exact: true }).click();
+  if (!reopen) {
+    await saved.getByRole('textbox', { name: '筛选名称' }).fill('我的待看');
+    await write('/api/library-shortcuts', saved.getByRole('button', { name: '保存当前筛选' }), 'save_filter');
+  }
+  const filter = saved.getByRole('link', { name: '我的待看', exact: true });
+  const address = new URL((await filter.getAttribute('href'))!, page.url());
+  assert.equal(address.pathname, '/watch-later');
+  assert.equal(address.searchParams.get('thumb'), '0');
+  await page.screenshot({ path: join(artifacts, reopen ? 'personal-filter.png' : 'personal-save.png') });
 }

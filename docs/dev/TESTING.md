@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:2dca9df1fcdf -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:124585bc1baf -->
 
 # Testing
 
@@ -146,6 +146,7 @@ The rescan comparison checks all nine crops and their dimensions against OCR rec
 & .\scripts\test.ps1 -Focus test_native_folder_save,test_native_folders,test_native_directory,test_native_media
 & .\scripts\test.ps1 -Focus test_native_jobs,test_task_runs,test_task_control,test_task_center_integration,test_followups,test_update_tasks,test_downloads_retry
 & .\scripts\test.ps1 -Focus test_native_scan,test_scan,test_record_rehome,test_processing_inventory,test_processing_traffic,test_media_probe,test_media_io
+& .\scripts\test.ps1 -Focus test_native_personal,test_native_lists,test_web_library_shortcuts,test_interaction
 ```
 
 `test_native_stream` builds a debug extension in a separate output directory and compares regular files, virtual MP4 responses, SMB ranges and STRM text against the original implementation. Its concurrency case occupies every streaming thread, cancels an equal number of queued requests and checks open counts and cleanup. The Windows UI case loads the release extension and verifies audio decoding, fullscreen, subtitles, seeking, resume and handle release. In a synced Windows environment run `& .\scripts\build_native_media.ps1 -TargetDirectory target` to build both native components.
@@ -179,6 +180,8 @@ On Windows, `test_native_playback` starts from search and checks two segments, d
 `test_native_jobs` compares 1,024 command sequences on isolated ledgers, an interrupted parent behind 501 children, restart and failed cancellation. The original UI pauses after the first item, restarts and runs only items two and three. Separate races check the activity list and polling response.
 
 `test_native_scan` compares two temporary ledgers across restart, single-file ingest, 1,024 filenames and 512 duration candidate sets. It injects transfer and undo failures. The original page runs a full scan and two incremental scans after rename and return, verifies three jobs and one movie, then searches for its manual title and plays the renamed file.
+
+`test_native_personal` replays 96 seeded operations, including profile boundaries, concurrency, sparse ranks, limits and rollback tests. The original page saves a queue, preference note, two ordered movies and a filter, then reopens and verifies the ledger after restart.
 
 For a source checkout, run `cargo build --release --locked -p peach-media --target-dir target`. Scans pick up the binary under `target/release`. The Windows packaging entry calls `scripts/build_native_media.ps1`, checks the binary and target dependency licenses and puts them under `tools/native`. Focused tests do not produce delivery evidence. See the [migration matrix](NATIVE_MIGRATION.md) for behavior and remaining Python dependencies.
 

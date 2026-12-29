@@ -7,9 +7,8 @@ from typing import Protocol
 
 from . import native_stream
 from .personal_records import VANISHED, being_purged
+from .profiles import DEFAULT_PROFILE_ID, begin_profile_edit, personal_id
 from .user_messages import UserValueError
-
-DEFAULT_PROFILE_ID = "local-default"
 
 
 class ActivityContract(Protocol):
@@ -137,9 +136,11 @@ def w_feedback(contract: ActivityContract, body):
 
 
 def w_watch_later(contract: ActivityContract, body):
-    contract.cache_bust()
-    aid = int(body["id"])
+    aid = personal_id(body["id"])
     with contract.write_transaction() as connection:
+        begin_profile_edit(connection)
+        if module := native_stream.extension():
+            return {"ok": True, "watch_later": module.write_later(connection, DEFAULT_PROFILE_ID, aid)}
         if not connection.execute("SELECT 1 FROM asset WHERE id=?", (aid,)).fetchone():
             raise ValueError("asset not found")
         exists = connection.execute(
@@ -163,8 +164,7 @@ def w_watch_later(contract: ActivityContract, body):
 
 
 def w_preference(contract: ActivityContract, body):
-    contract.cache_bust()
-    aid = int(body["id"])
+    aid = personal_id(body["id"])
     liked = 1 if bool(body.get("liked")) else 0
     reason = body.get("reason", "")
     if not isinstance(reason, str):
@@ -172,6 +172,10 @@ def w_preference(contract: ActivityContract, body):
     if len(reason) > 2000:
         raise ValueError("reason is limited to 2000 characters")
     with contract.write_transaction() as connection:
+        begin_profile_edit(connection)
+        if module := native_stream.extension():
+            saved, note = module.write_preference(connection, DEFAULT_PROFILE_ID, aid, bool(liked), reason)
+            return {"ok": True, "liked": saved, "like_reason": note}
         if not connection.execute("SELECT 1 FROM asset WHERE id=?", (aid,)).fetchone():
             raise ValueError("asset not found")
         if not liked and not reason:

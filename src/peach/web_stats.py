@@ -370,6 +370,10 @@ def w_taste_source(contract: WebContract, body):
 def w_search_history(contract: WebContract, body):
     operation = body.get("operation", "remember")
     query = str(body.get("query", "")).strip()
+    if module := native_stream.extension():
+        with contract.write_transaction() as connection:
+            module.write_history(connection, operation, query)
+        return {"ok": True, "operation": operation}
     if operation == "remove":
         if not query:
             raise ValueError("query is required")

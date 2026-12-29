@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:6ed528c95833 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:278a86617678 -->
 
 # Peach Native migration matrix
 
@@ -29,7 +29,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 4 | `folders` | Save folders, mounts and library identities | 15 / 0 | stats | Original UI verified |
 | 4 | `jobs` | Control and recover background jobs | 10 / 0 | folders | Original UI verified |
 | 4 | `scan` | Scan incrementally and reconnect moved files | 5 / 0 | jobs | Original UI verified |
-| 4 | `personal` | Edit playlists, queue and search preferences | 5 / 0 | jobs, lists | Pending analysis |
+| 4 | `personal` | Edit playlists, queue and search preferences | 5 / 0 | jobs, lists | Original UI verified |
 | 4 | `edit` | Protect manual edits, tags and cover crops | 18 / 2 | scan | Pending analysis |
 | 4 | `cleanup` | Review duplicates and restore discarded files | 18 / 4 | edit, personal | Pending analysis |
 | 4 | `organize` | Preview, apply and roll back file organization | 5 / 0 | cleanup | Pending analysis |
@@ -143,3 +143,9 @@ Python still owns command files, threads and processes, OS probes, domain callba
 The original full and incremental scan commands use one background job. Rust `peach-scan` orders directories and cursors, classifies sidecars, groups ambiguous paths, restores missing rows, relocates unambiguous file identities, pairs durations and transfers personal references. Only confirmed insertions enter pending work. Manual trash stays untouched. Each transfer and undo uses a savepoint on the original connection. Undo restores pending work and failed receipts leave no partial edits.
 
 Python retains the mount subprocess, identity observations, platform path normalization, batch commits, subtitle pairing, code and creator matching, snapshot serialization and progress. Only one implementation runs per transaction. Stop work and revert this batch to roll back. No table changes.
+
+## Playlist and personal edits
+
+The original detail, list and queue controls persist watch-later, likes and notes, creation, additions, removal, renaming, order, resume and deletion. Rust `peach-personal` reads scoped members in the existing write transaction, enforces the total limit after deduplication, and compacts ranks through vacant positions without replacing addition times. Favorites, saved filters and shared search history keep their original scopes.
+
+The transitional Python host owns login, command types, local profile selection, online tag lookup, URL validation, settings serialization and commit. A request runs one implementation. Drain writes before reverting. No schema changes.

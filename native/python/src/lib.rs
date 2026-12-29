@@ -5,6 +5,7 @@ mod directory;
 mod entity;
 mod jobs;
 mod lists;
+mod personal;
 mod player;
 mod resume;
 mod roots;
@@ -422,6 +423,18 @@ mod _peach_native {
     use super::lists::playlist_faces;
     #[pymodule_export]
     use super::lists::playlist_selection;
+    #[pymodule_export]
+    use super::personal::change_shortcuts;
+    #[pymodule_export]
+    use super::personal::playlist_write;
+    #[pymodule_export]
+    use super::personal::write_history;
+    #[pymodule_export]
+    use super::personal::write_later;
+    #[pymodule_export]
+    use super::personal::write_preference;
+    #[pymodule_export]
+    use super::personal::write_shortcuts;
     #[pymodule_export]
     use super::player::PlayerProgress;
     #[pymodule_export]

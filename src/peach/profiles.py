@@ -14,3 +14,18 @@ def read_settings(connection):
     except (ValueError, TypeError):
         value = {}
     return value if isinstance(value, dict) else {}
+
+
+def personal_id(value):
+    """兼容旧页面传入的十进制字符串，不把布尔量和小数截成另一部影片的 ID。"""
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        value = int(value)
+    if type(value) is not int or not 0 < value < 2 ** 63:
+        raise ValueError("id must be a positive integer")
+    return value
+
+
+def begin_profile_edit(connection):
+    """进程内写锁不能挡住另一条 SQLite 连接，读成员或配置前先取得写事务。"""
+    if not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")
