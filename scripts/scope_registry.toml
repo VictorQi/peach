@@ -55,7 +55,7 @@ sync = [
     "test_runtime_prepare.py", "test_listening.py", "test_desktop_alerts.py",
 ]
 metadata = [
-    "test_native_avatarpick.py", "test_native_scrape.py", "test_native_sidecar.py",
+    "test_native_sharing.py", "test_native_avatarpick.py", "test_native_scrape.py", "test_native_sidecar.py",
     "test_junk_visual.py", "test_custom_metadata.py", "test_scraping_access.py", "test_browser_transport.py", "test_metadata*.py",
     "test_follow_source_browser_login.py",
     "test_genre_taxonomy.py", "test_processing_control.py", "test_processing_traffic.py",
@@ -309,6 +309,8 @@ follow = [
 "src/peach/seed_contributions.py" = ["metadata", "tooling"]
 "src/peach/seed_observations.py" = ["metadata", "tooling"]
 "src/peach/seed_sharing.py" = ["metadata", "tooling", "web"]
+"src/peach/community_sharing.py" = ["metadata", "tooling", "web"]
+"src/peach/library_sharing.py" = ["metadata", "tooling", "web"]
 "src/peach/seed_catalog.py" = ["metadata", "tooling", "packaging"]
 "src/peach/seed_name_proposals.py" = ["metadata", "web"]
 "src/peach/seed_contribution_archive.py" = ["metadata", "tooling"]

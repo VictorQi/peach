@@ -14,6 +14,7 @@ const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'review-later' ? '/review?category=creator_tags'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
+  : action === 'share-preview' ? '/performers/73'
   : action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
   : action === 'editions' ? '/?thumb=0&sort=new&dir=asc' : '/?thumb=0';
 const opened = await visit(browser, route, VIEWPORTS[0], async page => {
@@ -44,6 +45,8 @@ try {
     assert.equal((await response.json()).saved, true);
   } else if (action === 'review-later' || action === 'review-approve') {
     await reviewCreator();
+  } else if (action === 'share-preview') {
+    await sharePreview();
   } else if (action === 'browse-scanning') {
     await browseDuringScan();
   } else if (action === 'resume') {
@@ -191,6 +194,61 @@ try {
   secondSegment.resolve();
   await opened.close();
   await browser.close();
+}
+
+async function sharePreview() {
+  const editor = page.locator('[data-profile-editor="performer"]');
+  await page.locator('[data-entity-title] [data-profile-edit-open]').click();
+  const planned = page.waitForResponse(r => new URL(r.url()).pathname === '/api/configuration/seed-sharing/name');
+  await editor.getByRole('button', { name: '贡献中文名', exact: true }).click();
+  const plan = await planned;
+  assert.equal(plan.status(), 200);
+  assert.equal(plan.headers()['cache-control'], 'no-store');
+  const identity = await plan.json();
+  assert.equal(identity.eligible, true);
+  assert.deepEqual(identity.original_names, ['テスト']);
+  assert.deepEqual(identity.refs, [{ provider: 'example', kind: 'actress', id: 'sample73' }]);
+  const dialog = page.locator('[data-name-contribution-dialog]');
+  await dialog.getByRole('textbox', { name: /中文名/ }).fill('测试译名');
+  const saved = page.waitForResponse(r => new URL(r.url()).pathname === '/api/configuration/seed-sharing/name'
+    && r.request().method() === 'POST');
+  await dialog.getByRole('button', { name: '提交候选' }).click();
+  const result = await saved;
+  assert.equal(result.status(), 200, await result.text());
+  assert.equal((await result.json()).status, 'candidate');
+  await dialog.waitFor({ state: 'detached' });
+  const changes: string[] = [];
+  page.on('request', req => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname.endsWith('-sharing')) changes.push(new URL(req.url()).pathname);
+  });
+  const stateReady = page.waitForResponse(r => new URL(r.url()).pathname === '/api/configuration/community-sharing');
+  await page.goto(new URL('/settings/library?section=' + encodeURIComponent('应用与维护'), page.url()).href);
+  const state = await (await stateReady).json();
+  assert.equal(state.metadata.name_candidates.pending, 1);
+  for (const component of [state.library, state.metadata, state.product_usage]) assert.equal(component.enabled, false);
+  const region = page.getByRole('region', { name: 'Peach 共建计划', exact: true });
+  const previewReady = page.waitForResponse(r => new URL(r.url()).pathname === '/api/configuration/seed-sharing/preview');
+  await region.getByRole('button', { name: '预览分享内容', exact: true }).click();
+  const preview = await previewReady;
+  assert.equal(preview.status(), 200, await preview.text());
+  assert.equal(preview.headers()['cache-control'], 'no-store');
+  const payload = (await preview.json()).data;
+  const names = payload.claims.filter((c: {field: string}) => c.field === 'chinese-name');
+  assert.equal(names.length, 1);
+  assert.equal(names[0].value, '测试译名');
+  assert.doesNotMatch(JSON.stringify(payload), /local73|fourthmovie|Sample Performer/);
+  const details = region.getByRole('region', { name: '分享内容预览', exact: true });
+  await details.getByText('分享范围与数据明细', { exact: true }).click();
+  await details.getByText(/测试译名/).first().waitFor();
+  await region.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(artifacts, 'share-preview.png') });
+  await region.getByRole('button', { name: '取消', exact: true }).click();
+  await details.waitFor({ state: 'detached' });
+  await page.reload();
+  const toggle = region.getByRole('switch', { name: '发送可选遥测', exact: true });
+  await toggle.waitFor();
+  assert.equal(await toggle.isChecked(), false);
+  assert.deepEqual(changes, []);
 }
 
 async function reviewCreator() {

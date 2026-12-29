@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:6153d193ab12 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:4fa9ee1ebbd1 -->
 
 # Peach Native migration matrix
 
@@ -37,7 +37,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `sidecar` | Read local NFO files and sidecar artwork | — | repair | Original UI verified |
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Original UI verified |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
-| 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Contract verified (review page, 5 / 18) |
+| 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Contract verified (review and sharing, 12 / 18) |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Pending analysis |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Pending analysis |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
@@ -186,4 +186,10 @@ The transitional Python host owns login, command types, local profile selection,
 
 On the original review page, defer a creator suggestion, restart, restore it and approve it. The ledger retains one previous decision and both tag projections. `peach-review` deduplicates candidates in source order, checks evidence freshness and classifies each queue once for both counts and cards. Rust checks the video scope, records decisions, genre mappings and field revisions, archives prior decisions and reverts verified writes in the existing transaction. Reverts recheck the decision, field value and owner. Empty scopes, stale revisions and concurrent restores leave no partial writes.
 
-`test_native_review` compares access, responses and independent ledgers for five `/api/review` endpoints, including interrupted writes, repeated approvals, manual edits and restart. Python retains HTTP, authorization, CSV reading, provider and entity rules, image installation, backups, transaction boundaries and the path for builds without the extension. Restoring the previous build requires no schema migration. Sharing settings, upgrade repairs and resource reconciliation have separate checks.
+`test_native_review` compares access, responses and independent ledgers for five `/api/review` endpoints, including interrupted writes, repeated approvals, manual edits and restart. Python retains HTTP, authorization, CSV reading, provider and entity rules, image installation, backups, transaction boundaries and the path for builds without the extension. Restoring the previous build requires no schema migration. Upgrade repairs and resource reconciliation have separate checks.
+
+## Local name suggestions and sharing previews
+
+Submit a suggested translation from the original profile editor, preview it in settings and cancel. The suggestion remains local and sharing stays off. `peach-review` reads the profile and public references, keeps local identifiers out of the preview and omits the entire cast of a title when an edition contains a personal display name. Rust checks preview expiry, schema, size limits, scope changes, weekly attempts and late receipts. Disabling invalidates outstanding previews. Revoked or superseded permissions cannot authorize a later attempt.
+
+`test_native_sharing` compares authentication, local access, origin checks, suggestion files, previews, concurrent choices and restart across seven endpoints. The tests use synthetic data with no external delivery. The host retains public data validation, file locking, atomic writes, compression, scheduling and transport. Source installations without the extension also reject mistyped versions and outdated previews.

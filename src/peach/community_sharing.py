@@ -5,7 +5,7 @@ import logging
 
 from filelock import Timeout
 
-from . import library_sharing, product_usage
+from . import library_sharing, native_stream, product_usage
 from .user_messages import UserValueError
 
 _LOG = logging.getLogger(__name__)
@@ -14,6 +14,19 @@ _LOG = logging.getLogger(__name__)
 def snapshot(library, seed):
     return {"library": library_sharing.snapshot(library.config), "metadata": seed.snapshot(),
             "product_usage": product_usage.snapshot(library.config)}
+
+
+def _changes(current, enabled):
+    usage = current['product_usage']
+    research = current['library']
+    stale = research.get('consent_state') == 'needs-consent'
+    if module := native_stream.extension():
+        return module.sharing_changes(enabled, (usage['enabled'], usage['available']),
+                                      (research['enabled'], stale), current['metadata']['enabled'])
+    if enabled and not usage['available']:
+        return None
+    return [key for key in ('product_usage', 'library', 'metadata')
+            if current[key]['enabled'] != enabled or key == 'library' and not enabled and stale]
 
 
 def save(library, seed, body):
@@ -32,19 +45,19 @@ def save(library, seed, body):
             service.validate_choice(draft)
 
         current = snapshot(library, seed)
-        if enabled and not current["product_usage"]["available"]:
+        changes = _changes(current, enabled)
+        if changes is None:
             return {**current, "failed": ["product_usage"]}
-        if current["product_usage"]["enabled"] != enabled:
+        # 即使关闭时本来就没有写入，先前的两份预览也不能再授权。
+        library._preview = seed._preview = None
+        if "product_usage" in changes:
             try:
                 product_usage.save(library.config, enabled)
             except (OSError, Timeout):
                 _LOG.exception("Could not save the product usage choice")
                 failed.append("product_usage")
         for key, service in services:
-            if enabled and current[key]["enabled"]:
-                continue
-            if not enabled and not current[key]["enabled"] and (key != "library"
-                    or current[key].get("consent_state") != "needs-consent"):
+            if key not in changes:
                 continue
             try:
                 service._save_valid_choice(enabled)

@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from . import __version__, interface_text, remote_reporting
+from . import __version__, interface_text, native_stream, remote_reporting
 from .fsutil import atomic_write_text
 from .user_messages import UserValueError
 
@@ -192,6 +192,17 @@ def valid_payload(payload):
     return valid_projection(payload, controlled_tags=True) and valid_capacity(payload['capacity'])
 
 
+def accepts_preview(body, issued, schema):
+    """两个独立的同意范围共用判据。版本只能是整数，预览凭据留在宿主。"""
+    supplied = body.get('schema')
+    version = supplied if type(supplied) is int and 0 <= supplied <= 0xffffffff else None
+    preview = (issued[0] == body.get('preview_token'), issued[1]) if issued else None
+    consent, now = body.get('consent') is True, time.monotonic()
+    if module := native_stream.extension():
+        return module.sharing_validate(consent, schema, version, preview, now)
+    return consent and version == schema and preview is not None and preview[0] and now <= preview[1]
+
+
 class Service:
     def __init__(self, config, contract):
         self.config, self.contract = config, contract
@@ -214,9 +225,7 @@ class Service:
     def validate_choice(self, body):
         if type(body.get("enabled")) is not bool:
             raise UserValueError("errors.librarySharing.choiceNotBoolean")
-        if body["enabled"] and (not self._preview or body.get("preview_token") != self._preview[0]
-                or time.monotonic() > self._preview[1]
-                or body.get("consent") is not True or body.get("schema") != SCHEMA):
+        if body["enabled"] and not accepts_preview(body, self._preview, SCHEMA):
             raise UserValueError("errors.librarySharing.previewFirst")
 
     def save(self, body):

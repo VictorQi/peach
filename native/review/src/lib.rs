@@ -4,6 +4,7 @@
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
 
+pub mod sharing;
 pub mod sql;
 
 #[derive(Debug, PartialEq, Eq)]
