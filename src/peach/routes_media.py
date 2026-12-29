@@ -346,15 +346,13 @@ def _local_playback(request: Request, id: int, player: str):
 def _playback_tracker(state, asset_id: int):
     """外部播放器回报的进度按网页播放器同一口径写：首次前进计一次播放，其余进活动记录。"""
     from .playback_tracking import Session
-    from .web_activity import w_activity, w_play
+    from .web_activity import w_activity
     trackers, contract = state.playback_trackers, state.web_contract
     if not trackers.has_room():
         return None
 
     def report(body: dict, first: bool) -> None:
-        if first:
-            w_play(contract, {'id': asset_id})
-        w_activity(contract, body)
+        w_activity(contract, body, started=first)
 
     return lambda connect, alive: trackers.start(Session(asset_id, connect, alive, report))
 

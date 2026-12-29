@@ -43,6 +43,9 @@ try {
     assert.equal(response.request().postDataJSON().action, 'resume');
   } else if (action === 'portraits') {
     await portraits();
+  } else if (action === 'external') {
+    await page.goto(new URL('/assets/1', page.url()).href);
+    await openExternal();
   } else if (action === 'continue') {
     await continueWatching();
   } else if (action === 'pictures') {
@@ -105,7 +108,7 @@ try {
   }
   assert.deepEqual(problems, []);
 } catch (error) {
-  await page.screenshot({ path: join(artifacts, 'failure.png') });
+  await page.screenshot({ path: join(artifacts, 'failure.png'), mask: [page.locator('[data-local-playback] input')] });
   throw error;
 } finally {
   await opened.close();
@@ -492,4 +495,40 @@ async function continueWatching() {
   await started;
   await page.screenshot({ path: join(artifacts, 'continued.png') });
   await closePlayback();
+}
+
+async function openExternal() {
+  const video = page.locator('#stage video.vjs-tech');
+  await video.waitFor({ state: 'attached' });
+  const selector = page.locator('[data-local-playback] button[aria-haspopup="listbox"]');
+  await selector.click();
+  await page.getByRole('option', { name: '网络播放地址 / VR', exact: true }).click();
+  await page.screenshot({ path: join(artifacts, 'player-choice.png') });
+  const grants = page.waitForResponse(r => new URL(r.url()).pathname === '/api/external-playback');
+  await page.getByRole('button', { name: '使用外部播放器打开', exact: true }).click();
+  const granted = await grants;
+  assert.equal(granted.status(), 200);
+  assert.equal(granted.headers()['cache-control'], 'no-store');
+  const result = await granted.json();
+  assert.equal(result.expires_in, 21600);
+  const field = page.getByRole('textbox', { name: '网络播放地址' });
+  await field.waitFor();
+  const url = new URL(await field.inputValue());
+  assert.equal(url.pathname, '/external-stream/1');
+  assert.ok(url.origin === new URL(page.url()).origin);
+  assert.ok(url.href === new URL(result.url, page.url()).href);
+  await page.screenshot({ path: join(artifacts, 'player-link.png'), mask: [field] });
+  const headers = { Range: 'bytes=4-11' };
+  const head = await page.request.head(url.href, { headers });
+  const read = await page.request.get(url.href, { headers });
+  assert.equal(head.status(), 206);
+  assert.equal(read.status(), 206);
+  assert.equal(head.headers()['content-range'], read.headers()['content-range']);
+  assert.equal((await read.body()).byteLength, 8);
+  const playlist = await page.request.get(new URL(result.playlist, page.url()).href);
+  assert.equal(playlist.status(), 200);
+  assert.equal(playlist.headers()['referrer-policy'], 'no-referrer');
+  assert.ok((await playlist.text()).trimEnd().endsWith(url.href));
+  await page.locator('#closeStage').click();
+  await page.locator('#stage[open]').waitFor({ state: 'detached' });
 }

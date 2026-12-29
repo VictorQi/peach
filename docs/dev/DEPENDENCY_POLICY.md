@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/DEPENDENCY_POLICY.md sha256:554ad05515a4 -->
+<!-- translated-from: docs/zh-CN/dev/DEPENDENCY_POLICY.md sha256:ec679038a9dc -->
 
 # Dependency and reuse policy
 
@@ -43,6 +43,8 @@ Direct playback uses [cap-std](https://crates.io/crates/cap-std) to confine read
 Subtitle decoding uses [encoding_rs 0.8.44](https://crates.io/crates/encoding_rs/0.8.44), also pinned by the reference application. Its strict decoders avoid replacement characters. The compatibility ranges preserve the original GBK, Big5 and Shift_JIS acceptance order and punctuation. The existing regex-automata 0.4.19 dependency parses timestamps and formatting. These portable Rust crates require no operating-system codec or additional service. The native notice includes both the implementation license and the WHATWG data license.
 
 Static DASH tiles use [roxmltree 0.21.3](https://crates.io/crates/roxmltree/0.21.3), pinned by the reference project (MIT or Apache-2.0). The namespace-aware parser limits input size and node count with DTD and external resolution disabled. Jellyfin metadata reuses Serde.
+
+External playback retains HMAC-SHA-256 with RustCrypto hmac 0.13.0 and sha2 0.11.3, matching the reference SHA-2 dependency (MIT or Apache-2.0). Disable default sha2 features. Use the existing instance key and message format with the library verifier.
 
 Entity artwork uses the same directory and image dependencies. Enable existing ICO support in image to measure brand icons. The picture crate reuses peach-read to open images and type sidecars under a directory handle. No new third-party packages are required.
 

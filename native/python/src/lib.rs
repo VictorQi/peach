@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod player;
 mod resume;
 mod timeline;
 use peach_read::reader::{Layout, Reader, Stamp};
@@ -299,6 +300,22 @@ impl CaptionRules {
 mod _peach_native {
     #[pymodule_export]
     use super::CaptionRules;
+    #[pymodule_export]
+    use super::player::PlayerProgress;
+    #[pymodule_export]
+    use super::player::external_issue;
+    #[pymodule_export]
+    use super::player::external_valid;
+    #[pymodule_export]
+    use super::player::mpv_reply;
+    #[pymodule_export]
+    use super::player::player_command;
+    #[pymodule_export]
+    use super::player::player_file;
+    #[pymodule_export]
+    use super::player::reveal_target;
+    #[pymodule_export]
+    use super::player::vlc_snapshot;
     #[pymodule_export]
     use super::resume::MemoryPatch;
     #[pymodule_export]

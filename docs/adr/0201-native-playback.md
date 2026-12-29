@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0201-native-playback.md sha256:e3bde2cbe6e5 -->
+<!-- translated-from: docs/zh-CN/adr/0201-native-playback.md sha256:88ef94e299b4 -->
 
 # ADR-0201 Keep conversion choices and cancellation in the player session
 
@@ -34,6 +34,12 @@ Check the current media root before cache lookup. Limit each index to 4 MiB and 
 Keep the separate keys for library items and individual follow media. Compare millisecond timestamps under the original file lock. Ignore equal or stale positions while merging other settings. A newer zero resets progress. Starts count once and heartbeats update only the progress columns of migration 0054. Recent playback retains the limits of 16 library videos and 12 followed posts.
 
 Idle analysis owns one slot. Playback interrupts background measurements. Recheck identity and cancellation before publishing. Compensate only a single mono or stereo track. Rollback restores the previous handlers with the same ledger, subtitle and position formats.
+
+## External players
+
+Loopback clients can use installed players. The desktop host takes its selection from the fixed list or system picker and passes the file as a separate argument. Network playback retains a six-hour grant tied to the instance, asset and origin. Restarting invalidates earlier links.
+
+mpv and VLC accumulate continuous steps up to four seconds. A different movie cannot replace the previous position. Acknowledgment follows commit. The first progress report and start count share a transaction, so retry after rollback counts once. Rollback restores the previous handlers without schema changes.
 
 ## Verification and rollback
 

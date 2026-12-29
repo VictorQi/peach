@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:821d02a3371f -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:1bb6456e0edc -->
 
 # Peach Native migration matrix
 
@@ -20,7 +20,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 2 | `captions` | Switch audio and subtitle tracks | 7 / 3 | hls | Original UI verified |
 | 2 | `timeline` | Preview the timeline and hover cards | 1 / 4 | picture, hls | Original UI verified |
 | 2 | `resume` | Restore playback, volume and watch history | 7 / 0 | captions, timeline | Original UI verified |
-| 2 | `players` | Launch an external player and locate the file | 4 / 3 | read, resume | Pending analysis |
+| 2 | `players` | Launch an external player and locate the file | 4 / 3 | read, resume | Original UI verified |
 | 3 | `catalog` | Browse and search within a library | 9 / 1 | players | Pending analysis |
 | 3 | `detail` | Inspect editions, parts and related titles | 7 / 0 | catalog | Pending analysis |
 | 3 | `index` | Browse people, tags and organization membership | 2 / 2 | detail | Pending analysis |
@@ -101,3 +101,7 @@ Leaving the original card hides the muted preview even when a frame arrives late
 ## Resume and viewing history
 
 The original player enables loudness compensation and records one start. After seeking to six seconds and closing, the notification center offers the same position. Rust merges per-video settings, records starts and heartbeats in the active transaction, selects recent videos within the original limits and measures loudness and true peak for single tracks. Python retains authorization, transactions, file locks, manifest publication, card assembly and idle scheduling.
+
+## External playback and file location
+
+The original detail page offers a network playback address. Its playlist, HEAD and partial read identify the same movie. Rust handles the expiring grant, launch arguments, mpv and VLC responses, progress and data-root resolution. Python retains authorization, discovery, desktop activation, process launch, IPC transport, ledger transactions and the source fallback. Loopback and simulated desktop boundaries leave installed players and file managers for device verification.

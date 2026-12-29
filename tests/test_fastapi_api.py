@@ -3307,19 +3307,21 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
     async def test_external_playback_and_pointer_plan_use_the_same_scoped_reader(self):
         from peach import external_playback, native_stream
         native = await asyncio.to_thread(playback_module)
-        module = SimpleNamespace(Reader=Mock(wraps=native.Reader), ranges=Mock(wraps=native.ranges),
-                                 pointer=Mock(wraps=native.pointer))
+        module = Mock(wraps=native)
         self.enterContext(patch.object(native_stream, 'extension', return_value=module))
         origin = 'http://127.0.0.1:18889'
         url = '/external-stream/1'
         params = {'origin': origin, 'ticket': 'expired'}
         self.assertEqual((await self.client.get(url, params=params)).status_code, 401)
         module.Reader.assert_not_called()
+        module.external_valid.assert_called_once()
         params['ticket'] = external_playback.issue(self.app.state.external_playback_key, 1, origin=origin)
         result = await self.client.get(url, params=params, headers={'Range': 'bytes=3-4'})
         self.assertEqual((result.status_code, result.content), (206, b'34'))
         self.assertEqual(result.headers['referrer-policy'], 'no-referrer')
         module.Reader.assert_called_once()
+        module.external_issue.assert_called_once()
+        self.assertEqual(module.external_valid.call_count, 2)
         pointer = self.media_root / 'clip.strm'
         pointer.write_text('#EXTM3U\nhttps://media.invalid/demo.m3u8?a=private', encoding='utf-8')
         with closing(sqlite3.connect(self.db)) as conn:

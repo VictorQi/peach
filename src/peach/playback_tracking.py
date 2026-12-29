@@ -21,6 +21,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
+from . import native_stream
+
 LOGGER = logging.getLogger(__name__)
 
 POLL_SECONDS = 1.0
@@ -146,21 +148,27 @@ class PipeChannel:
 
     def __init__(self, handle):
         self.handle = handle
-        self._arrived: queue.SimpleQueue = queue.SimpleQueue()
+        self._arrived: queue.Queue[bytes] = queue.Queue(maxsize=2)
+        self._closing = threading.Event()
         self._reader: threading.Thread | None = None
 
     def send(self, data: bytes) -> None:
         self.handle.write(data)
 
     def _pump(self) -> None:
-        try:
-            while True:
+        while not self._closing.is_set():
+            try:
                 chunk = self.handle.read(65536) or b""
-                self._arrived.put(chunk)
-                if not chunk:
-                    return
-        except (OSError, ValueError):
-            self._arrived.put(b"")
+            except (OSError, ValueError):
+                chunk = b""
+            while not self._closing.is_set():
+                try:
+                    self._arrived.put(chunk, timeout=0.1)
+                    break
+                except queue.Full:
+                    continue
+            if not chunk:
+                return
 
     def recv(self, timeout: float = REQUEST_SECONDS) -> bytes:
         if self._reader is None:
@@ -172,6 +180,9 @@ class PipeChannel:
             raise TimeoutError("mpv IPC did not answer in time") from None
 
     def close(self) -> None:
+        if self._closing.is_set():
+            return
+        self._closing.set()
         if self._reader is not None and self._reader.is_alive():
             # 读取线程还卡在同步 `read` 上时，关句柄可能跟着等；交给后台关，跟踪线程不陪着等。
             threading.Thread(target=self._close_quietly, name="PeachMpvPipeClose", daemon=True).start()
@@ -212,7 +223,7 @@ class MpvProbe:
         self.request = 0
         self.eof = False
 
-    def _line(self, deadline: float) -> dict:
+    def _line(self, deadline: float) -> bytes:
         while b"\n" not in self.buffer:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -224,7 +235,7 @@ class MpvProbe:
             if len(self.buffer) > 1 << 20:
                 raise ValueError("mpv IPC line too long")
         line, self.buffer = self.buffer.split(b"\n", 1)
-        return json.loads(line) if line.strip() else {}
+        return line if line.strip() else b"{}"
 
     def get(self, name: str):
         """问一个属性，整次问答以 `REQUEST_SECONDS` 为限：中途一直有事件推来也不会无限等。"""
@@ -233,7 +244,14 @@ class MpvProbe:
         deadline = time.monotonic() + REQUEST_SECONDS
         self.channel.send(json.dumps({"command": ["get_property", name], "request_id": request}).encode() + b"\n")
         while True:
-            message = self._line(deadline)
+            line = self._line(deadline)
+            if (module := native_stream.extension()) is not None:
+                ended, matched, result = module.mpv_reply(line, request)
+                self.eof |= ended
+                if matched:
+                    return result
+                continue
+            message = json.loads(line)
             if message.get("event") == "end-file" and message.get("reason") == "eof":
                 self.eof = True
             if message.get("request_id") == request:
@@ -276,7 +294,13 @@ class VlcProbe:
     def snapshot(self) -> Snapshot:
         request = urllib.request.Request(self.url, headers=self.headers)
         with self.opener.open(request, timeout=REQUEST_SECONDS) as response:
-            data = json.loads(response.read(1 << 20))
+            raw = response.read((1 << 20) + 1)
+        if (module := native_stream.extension()) is not None:
+            position, length, paused, finished = module.vlc_snapshot(raw, self.filename)
+            return Snapshot(position, length, paused, finished=finished)
+        if len(raw) > 1 << 20:
+            raise ValueError("invalid player status")
+        data = json.loads(raw)
         state = data.get("state")
         meta = (((data.get("information") or {}).get("category") or {}).get("meta") or {})
         current = meta.get("filename")
@@ -373,7 +397,8 @@ class PlaybackTrackers:
         if probe is None:
             LOGGER.info("External player progress interface not reachable; not recording this view: asset=%s", session.asset_id)
             return
-        progress = Progress(session.asset_id)
+        module = native_stream.extension()
+        progress = (module.PlayerProgress if module else Progress)(session.asset_id)
         started = last_flush = self.clock()
         try:
             while not self.stopping.is_set():
@@ -385,11 +410,14 @@ class PlaybackTrackers:
                     # 意料之外的回答也只结束跟踪，已经看过的部分照常落库。
                     LOGGER.debug("Error reading external player progress: asset=%s", session.asset_id, exc_info=True)
                     break
-                if snap.finished and progress.last is not None:
+                if module is not None:
+                    if not progress.observe(snap.position, snap.duration, snap.paused, snap.eof, snap.finished):
+                        break
+                elif snap.finished and progress.last is not None:
                     # 停下或换片后的位置不属于这个文件；VLC 刚起来、还没开始放时也报 stopped。
                     progress.ended = progress.ended or snap.eof
                     break
-                if not snap.finished:
+                elif not snap.finished:
                     progress.observe(snap)
                 now = self.clock()
                 if now - started >= self.max_session:
@@ -401,12 +429,18 @@ class PlaybackTrackers:
                     break
         finally:
             probe.close()
-        if probe.eof or progress.near_end():
+        if module is not None:
+            progress.finish(probe.eof)
+        elif probe.eof or progress.near_end():
             progress.ended = True
         self._flush(progress, session)
 
-    def _flush(self, progress: Progress, session: Session) -> None:
+    def _flush(self, progress, session: Session) -> None:
         try:
-            progress.flush(session.report)
+            if isinstance(progress, Progress):
+                progress.flush(session.report)
+            elif (body := progress.body()) is not None:
+                session.report(body, progress.first)
+                progress.acknowledge()
         except Exception:
             LOGGER.warning("Failed to write external player watch record: asset=%s", session.asset_id, exc_info=True)

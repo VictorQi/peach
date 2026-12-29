@@ -471,13 +471,18 @@ def _own_data_path(raw: str) -> Path | None:
     一串，而是拿同一份设置重算一遍边界再比对——`resolve()` 之后 `..` 与符号链接都
     已经落到真实位置上，能过这一关的只可能是服务端本来就展示过的东西。
     """
-    from . import settings_file
+    from . import media_io, native_stream, settings_file
 
     if not raw.strip():
         return None
     config = settings_file.active()
     try:
-        target = Path(raw).expanduser().resolve()
+        target = Path(raw).expanduser()
+        if (module := native_stream.extension()) is not None:
+            roots = [config.data_root, *(config.directory(key) for key in settings_file.DIRECTORY_KEYS)]
+            found = media_io.bounded(media_io.mount_key(target), module.reveal_target, target.absolute(), roots)
+            return Path(found) if found is not None else None
+        target = target.resolve()
     except OSError:
         return None
     for root in [config.data_root, *(config.directory(key) for key in settings_file.DIRECTORY_KEYS)]:
@@ -520,7 +525,7 @@ def reveal(request: Request, body: dict[str, Any] = Body(default_factory=dict), 
                 from .nas_directories import file_position
                 return {"ok": True, **file_position(target)}
         except OSError as error:
-            LOGGER.warning("reveal failed for %s: %s", target, error)
+            LOGGER.warning("Data location unavailable (%s)", type(error).__name__)
             return JSONResponse({"error": "reveal failed",
                                  **message_fields("api.routes.revealFailed")}, status_code=500)
         return {"ok": True, "path": str(target)}
@@ -559,7 +564,7 @@ def reveal(request: Request, body: dict[str, Any] = Body(default_factory=dict), 
             return {"ok": True, **file_position(target, asset.path), "id": asset_id,
                     "location": asset.location}
     except OSError as error:
-        LOGGER.warning("reveal failed for asset %s: %s", asset_id, error)
+        LOGGER.warning("Media location unavailable for asset %s (%s)", asset_id, type(error).__name__)
         return JSONResponse({"error": "reveal failed"}, status_code=500)
     return {"ok": True, "id": asset_id, "location": asset.location}
 

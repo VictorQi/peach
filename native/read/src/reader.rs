@@ -84,6 +84,57 @@ pub fn parent_beneath(root: &Path, relative: &Path) -> io::Result<cap_std::fs::D
     }
 }
 
+/// Resolve existing ancestors before testing the desktop data roots. A missing leaf inside
+/// a configured root is still a valid location, so the API can return its original 410.
+pub fn reveal_target(path: &Path, roots: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    use std::path::{Component, PathBuf};
+
+    fn resolve(path: &Path) -> Option<PathBuf> {
+        let mut missing = Vec::new();
+        let mut node = path;
+        loop {
+            match node.canonicalize() {
+                Ok(mut found) => {
+                    for part in missing.into_iter().rev() {
+                        found.push(part);
+                    }
+                    return Some(found);
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    if !matches!(node.components().next_back(), Some(Component::Normal(_)))
+                        || node.symlink_metadata().is_ok()
+                    {
+                        return None;
+                    }
+                    missing.push(node.file_name()?);
+                    node = node.parent()?;
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+    let target = resolve(path)?;
+    if !roots
+        .iter()
+        .filter_map(|root| resolve(root))
+        .any(|root| target.starts_with(root))
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    if let Some(name) = target.to_str() {
+        if let Some(share) = name.strip_prefix(r"\\?\UNC\") {
+            return Some(PathBuf::from(format!(r"\\{share}")));
+        }
+        if let Some(local) = name.strip_prefix(r"\\?\")
+            && local.as_bytes().get(1) == Some(&b':')
+        {
+            return Some(PathBuf::from(local));
+        }
+    }
+    Some(target)
+}
+
 pub fn open_verified(root: &Path, relative: &Path, expected: Stamp) -> io::Result<File> {
     let file = open_beneath(root, relative)?;
     if Stamp::from_handle(&file)? != expected {

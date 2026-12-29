@@ -18,6 +18,8 @@ Peach 按 GNU Affero 通用公共许可证 3.0 或更新版本发布（[LICENSE]
 
 本地 DASH 时间轴使用 [roxmltree](https://crates.io/crates/roxmltree)（MIT 或 Apache-2.0）。
 
+外部播放沿用 [hmac](https://crates.io/crates/hmac) 与 [sha2](https://crates.io/crates/sha2)（MIT 或 Apache-2.0）。
+
 ## Python 运行依赖
 
 `pyproject.toml` 中 `[project.dependencies]` 的直接依赖。
