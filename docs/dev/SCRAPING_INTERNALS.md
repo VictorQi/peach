@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/SCRAPING_INTERNALS.md sha256:8e71f1478409 -->
+<!-- translated-from: docs/zh-CN/dev/SCRAPING_INTERNALS.md sha256:7b4397008c24 -->
 
 # How the source chain works
 
@@ -42,7 +42,7 @@ The file `865TEST-03201-javgg.net.mp4` has the ledger key `865TEST-3201`. An AVB
 | r18.dev | Start with `dvd_id`. Check the returned `content_id` and any DVD number before requesting the Japanese view. Both responses must carry the same content ID. |
 | FC2 | Use the numeric article ID. A split file suffix cannot identify the whole product. |
 
-The AVBase work ID `TEST-032-01` can locate a volume, but it needs product `865TEST-03201`. Neither `865TEST-3201` nor the adjacent volume `865TEST-03202` qualifies. Only one work may match. Short product IDs require known equivalent spellings or the AVBase-specific `200GANA` and `300MIUM` rules. Searching for `NTR-123` can locate `348NTR-123`, but a bare product ID or a matching title alone is insufficient.
+The AVBase work ID `TEST-032-01` can locate a volume, but it needs product `865TEST-03201`. Neither `865TEST-3201` nor the adjacent volume `865TEST-03202` qualifies. A query with a three-digit issuer prefix must match exactly one work. When a bare number matches several labels, use only products that independently identify the release and only when they belong to one work. Short product IDs require known equivalent spellings or the AVBase-specific `200GANA` and `300MIUM` rules. Searching for `NTR-123` can locate `348NTR-123`, but a bare product ID or a matching title alone is insufficient.
 
 Task caches, persisted evidence and misses distinguish the full product ID for the source. Batch collection shares the site parser’s query limit. See `tests/test_native_release_codes.py` for the original page and loopback checks.
 

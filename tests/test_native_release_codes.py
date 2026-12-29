@@ -164,6 +164,24 @@ class ReleaseCodes(unittest.TestCase):
         self.replay(steps)
         self.assertTrue(self.spy.release_avbase.called)
 
+    def test_bare_work_collision_requires_one_unambiguous_release_product_in_either_order(self):
+        def steps(_root):
+            direct = work('PCHX-702', 'pchx00702')
+            other = work('PCHX-702', '48pchx00702', 'Different label')
+            for rival in (other, work('PCHX-702', 'foreign-123', 'Other catalogue')):
+                for rows in ((direct, rival), (rival, direct)):
+                    http = Catalog({'PCHX-702': document(*rows)})
+                    found = AVBaseSource().query('PCHX-702', session=Session(http))
+                    self.assertEqual(found.title, 'Harbour')
+                    self.assertEqual(http.asked, ['PCHX-702'])
+            for rows in [(direct, work('PCHX-702', 'pchx702', 'Unresolved')),
+                         (other, work('PCHX-702', '72pchx00702', 'Also unresolved'))]:
+                http = Catalog({'PCHX-702': document(*rows)})
+                with self.assertRaises(SourceFailure):
+                    AVBaseSource().query('PCHX-702', session=Session(http))
+                self.assertEqual(http.asked, ['PCHX-702'])
+        self.replay(steps)
+
     def test_title_collisions_wrong_volumes_and_unrelated_products_cannot_be_adopted(self):
         def steps(_root):
             for code, entries in [

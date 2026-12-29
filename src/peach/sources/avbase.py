@@ -117,9 +117,18 @@ def _pick_work(code, works):
         matched = [work for work in works if same_release_code(code, str(work.get('work_id') or ''))]
         if not matched:
             raise SourceFailure(FailureReason.NOT_FOUND, "errors.avbase.notFound")
-        if len(matched) != 1:
+        if len(matched) == 1:
+            return matched[0], own_products(code, matched[0])
+        # 不同厂牌可能共用裸作品号。只有一个作品有独立匹配的商品时，才取该作品的这些商品。
+        proven = []
+        for work in matched:
+            verified = [p for p in work.get('products') or []
+                        if isinstance(p, dict) and same_release_code(code, str(p.get('product_id') or ''))]
+            if verified:
+                proven.append((work, _rank_products(verified)))
+        if len(proven) != 1:
             raise SourceFailure(FailureReason.PARSE_ERROR, 'errors.base.codeMismatch', detail='ambiguous_release')
-        return matched[0], own_products(code, matched[0])
+        return proven[0]
     candidates = []
     for work in works:
         products = work.get('products')
