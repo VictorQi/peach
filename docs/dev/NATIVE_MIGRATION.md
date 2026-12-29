@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:107df56513b0 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:6153d193ab12 -->
 
 # Peach Native migration matrix
 
@@ -37,7 +37,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `sidecar` | Read local NFO files and sidecar artwork | — | repair | Original UI verified |
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Original UI verified |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
-| 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Pending analysis |
+| 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Contract verified (review page, 5 / 18) |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Pending analysis |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Pending analysis |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
@@ -181,3 +181,9 @@ The transitional Python host owns login, command types, local profile selection,
 ## Portrait selection and alias review
 
 `peach-avatarpick` handles candidate grouping and order, name deduplication, face selection, crop geometry, model status, manual choice priority and alias decisions. It checks video ownership and inserts an alias batch on the existing connection. Withdrawn, reassigned and stale artwork is rejected. The original UI and ledger are unchanged. Python still handles providers, glyph normalization, model inference, cache management, file locking and transaction boundaries. An exception during publication restores files changed by that attempt. Power loss remains untested.
+
+## Evidence and decision history
+
+On the original review page, defer a creator suggestion, restart, restore it and approve it. The ledger retains one previous decision and both tag projections. `peach-review` deduplicates candidates in source order, checks evidence freshness and classifies each queue once for both counts and cards. Rust checks the video scope, records decisions, genre mappings and field revisions, archives prior decisions and reverts verified writes in the existing transaction. Reverts recheck the decision, field value and owner. Empty scopes, stale revisions and concurrent restores leave no partial writes.
+
+`test_native_review` compares access, responses and independent ledgers for five `/api/review` endpoints, including interrupted writes, repeated approvals, manual edits and restart. Python retains HTTP, authorization, CSV reading, provider and entity rules, image installation, backups, transaction boundaries and the path for builds without the extension. Restoring the previous build requires no schema migration. Sharing settings, upgrade repairs and resource reconciliation have separate checks.

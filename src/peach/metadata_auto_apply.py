@@ -21,6 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .catalog_vocabulary import PERFORMER_TAG_PREFIX
+from . import native_stream
 from .catalog_rules import (
     code_release_date,
     current_tags,
@@ -578,12 +579,17 @@ def metadata_decision_is_stale(decision: dict, candidates: list[dict], *, code: 
     只在能读出旧决定指向哪个候选时才判过期。note 不是 JSON（早期的自由文本留痕）就
     保守放过——宁可漏一条，也不要把用户已经判过的东西重新翻出来。
     """
+    status = str(decision.get("status") or "").strip()
+    if module := native_stream.extension():
+        entries = [(str(item.get("candidate_key") or ""), bool(item.get("requires_review")))
+                   for item in candidates or []]
+        stale = module.review_evidence(status, str(decision.get("note") or ""), entries)
+        return _preferred_tags_changed(decision, candidates, code=code) if stale is None else stale
     note = _decision_note(decision)
     keys = {str(candidate.get("candidate_key") or "").strip()
             for candidate in candidates or []} - {""}
     if not keys:
         return False
-    status = str(decision.get("status") or "").strip()
     if status == "approved":
         reviewed = set(note.get("reviewed_candidate_keys") or [])
         reviewed.update(str(note.get(key) or "") for key in ("candidate_key", "refreshed_candidate_key"))
@@ -2246,7 +2252,8 @@ def planned_verified_revert(connection, source: str, batch: str = "",
             continue
         if item_keys is not None and row["item_key"] not in item_keys:
             continue
-        entry = {"item_key": row["item_key"], "rule": source, "batch": note.get("batch", ""),
+        entry = {"item_key": row["item_key"], "rule": source, "decision": row["note"],
+                 "batch": note.get("batch", ""),
                  "value": note.get("value", ""), "source": note.get("source", "")}
         if source == VERIFIED_UNION_RULE:
             entry["tags"] = [{"asset_id": int(tag["asset_id"]), "entity_id": int(tag["entity_id"]),
@@ -2276,30 +2283,51 @@ def planned_verified_revert(connection, source: str, batch: str = "",
     return plan
 
 
+def _revert_one(connection, sql, args):
+    if connection.execute(sql, args).rowcount != 1:
+        raise UserValueError("api.autoLandings.writesChanged")
+
+
 def revert_verified(connection, plan: list[dict]) -> dict:
     """按 `planned_verified_revert` 的计划还原，返回改了几条。"""
     restored = removed_tags = 0
+    module = native_stream.extension()
     for entry in plan:
+        if module is not None:
+            tags = [(tag["asset_id"], tag["entity_id"], tag["tag"], tag["batch"])
+                    for tag in entry.get("tags") or []]
+            prior = [(int(row["asset_id"]), row["value"], row["owner"]) for row in entry.get("restores") or []]
+            written = (entry["value"], entry["source"]) if prior else ("", "")
+            counts = module.review_revert(connection, entry["item_key"], entry["decision"], tags, prior,
+                                          entry.get("column"), written)
+            restored += counts[0]
+            removed_tags += counts[1]
+            continue
         for tag in entry.get("tags") or []:
-            connection.execute(
-                "DELETE FROM asset_entity WHERE asset_id=? AND entity_id=? AND role='tag' AND source=?",
-                (tag["asset_id"], tag["entity_id"], tag["batch"]))
+            _revert_one(connection,
+                "DELETE FROM asset_entity WHERE asset_id=? AND entity_id=? AND role='tag' AND source=? "
+                "AND json_extract(metadata_json,'$.review_item')=?",
+                (tag["asset_id"], tag["entity_id"], tag["batch"], entry["item_key"]))
             removed_tags += connection.execute(
                 "DELETE FROM asset_tag WHERE asset_id=? AND tag=? AND source=?",
                 (tag["asset_id"], tag["tag"], tag["batch"])).rowcount or 0
         column = entry.get("column")
         for before in entry.get("restores") or []:
+            if column not in METADATA_FIELD_COLUMNS.values():
+                raise UserValueError("api.autoLandings.writesChanged")
             path = f'$."{column}"'
-            connection.execute(
+            _revert_one(connection,
                 f"UPDATE asset SET {column}=?,field_owners=CASE WHEN ?='' "
                 f"THEN json_remove(COALESCE(field_owners,'{{}}'),?) "
                 f"ELSE json_set(COALESCE(field_owners,'{{}}'),?,?) END,"
-                f"mutation_revision=mutation_revision+1 WHERE id=?",
-                (before["value"], before["owner"], path, path, before["owner"], before["asset_id"]))
+                f"mutation_revision=mutation_revision+1 WHERE id=? AND {column} IS ? "
+                f"AND json_extract(field_owners,?)=?",
+                (before["value"], before["owner"], path, path, before["owner"], before["asset_id"],
+                 entry["value"], path, f"auto:{entry['source']}"))
             restored += 1
-        connection.execute(
-            "DELETE FROM review_decision WHERE category='metadata_fields' AND item_key=?",
-            (entry["item_key"],))
+        _revert_one(connection,
+            "DELETE FROM review_decision WHERE category='metadata_fields' AND status='approved' AND item_key=? AND note=?",
+            (entry["item_key"], entry["decision"]))
     return {"restored": restored, "removed_tags": removed_tags, "decisions": len(plan)}
 
 

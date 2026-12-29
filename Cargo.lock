@@ -582,6 +582,7 @@ dependencies = [
  "peach-playback",
  "peach-read",
  "peach-repair",
+ "peach-review",
  "peach-scan",
  "peach-scrape",
  "peach-sidecar",
@@ -600,6 +601,13 @@ dependencies = [
 [[package]]
 name = "peach-repair"
 version = "0.1.0"
+
+[[package]]
+name = "peach-review"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "peach-scan"

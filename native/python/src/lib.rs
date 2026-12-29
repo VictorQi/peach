@@ -14,6 +14,7 @@ mod player;
 mod relations;
 mod repair;
 mod resume;
+mod review;
 mod roots;
 mod scan;
 mod scrape;
@@ -576,6 +577,32 @@ mod _peach_native {
     use super::resume::playback_event;
     #[pymodule_export]
     use super::resume::recent_playback;
+    #[pymodule_export]
+    use super::review::review_action;
+    #[pymodule_export]
+    use super::review::review_candidates;
+    #[pymodule_export]
+    use super::review::review_creator_tags;
+    #[pymodule_export]
+    use super::review::review_evidence;
+    #[pymodule_export]
+    use super::review::review_genre;
+    #[pymodule_export]
+    use super::review::review_landings;
+    #[pymodule_export]
+    use super::review::review_queues;
+    #[pymodule_export]
+    use super::review::review_receipt;
+    #[pymodule_export]
+    use super::review::review_record;
+    #[pymodule_export]
+    use super::review::review_requested;
+    #[pymodule_export]
+    use super::review::review_restore;
+    #[pymodule_export]
+    use super::review::review_revert;
+    #[pymodule_export]
+    use super::review::review_versions;
     #[pymodule_export]
     use super::roots::configure_roots;
     #[pymodule_export]
