@@ -109,8 +109,8 @@ class SmbMediaTests(unittest.TestCase):
             with patch.object(smb_media, 'resolve', side_effect=resolve), \
                     patch.object(smb_media.SmbResource, '_transport', return_value=Transport()), \
                     sqlite3.connect(':memory:') as connection:
-                connection.execute('CREATE TABLE asset(id INTEGER PRIMARY KEY,path TEXT,name TEXT)')
-                connection.execute('INSERT INTO asset VALUES(1,?,?)', ('R:/Media/film.mp4', 'film.mp4'))
+                connection.execute('CREATE TABLE asset(id INTEGER PRIMARY KEY,path TEXT,name TEXT,disposal TEXT)')
+                connection.execute('INSERT INTO asset(id,path,name) VALUES(1,?,?)', ('R:/Media/film.mp4', 'film.mp4'))
                 connection.commit()
                 result = organize._move_one(connection, 1, 'R:/Media/film.mp4', 'R:/Media/folder/renamed.mp4')
                 self.assertEqual(result, 'ok')

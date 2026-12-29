@@ -400,11 +400,11 @@ class WesternLocalArtworkTests(unittest.TestCase):
             buffer = io.BytesIO(); image.save(buffer, 'JPEG')
             (root / 'ASSET-ID-1.jpg').write_bytes(buffer.getvalue())
             con = sqlite3.connect(':memory:')
-            con.executescript("CREATE TABLE asset(id,code,catalog_title,name,snapshot_path,medium,size);"
+            con.executescript("CREATE TABLE asset(id,code,catalog_title,name,snapshot_path,medium,size,disposal);"
                              "CREATE TABLE asset_entity(asset_id,entity_id,role);"
                              "CREATE TABLE entity(id,kind);"
                              "INSERT INTO entity VALUES(5,'performer');"
-                             "INSERT INTO asset VALUES(1,NULL,NULL,'Tushy',NULL,'video',1);"
+                             "INSERT INTO asset VALUES(1,NULL,NULL,'Tushy',NULL,'video',1,NULL);"
                              "INSERT INTO asset_entity VALUES(1,5,'performer');")
             choices = avatar_picker.asset_artwork(con, root, 5)
             self.assertEqual(choices[0].ref, 'asset:1:cover')
@@ -425,7 +425,6 @@ class WesternLocalArtworkTests(unittest.TestCase):
             choice = avatar_picker.asset_artwork(con, root, 5)[0]
             self.assertEqual(choice.cast, 2)
             self.assertIsNone(choice.focus)
-            con.execute('ALTER TABLE asset ADD COLUMN disposal')
             probe = Mock()
             self.assertEqual(avatar_cover_face.faces(con, root, 5, probe), [])
             probe.on_bytes.assert_not_called()

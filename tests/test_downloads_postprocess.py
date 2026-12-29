@@ -3,7 +3,7 @@ import os
 import tempfile
 import time
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -23,7 +23,7 @@ class DownloadPostprocessTests(unittest.TestCase):
     def test_isolated_ads_record_the_junk_reason(self):
         with self.database.write_transaction() as connection:
             connection.execute("UPDATE asset SET medium='other',name='推广.url',path=? WHERE id=?",
-                               (str(self.root / '推广.url'), self.asset_id))
+                               (str(self.ledger_root / '推广.url'), self.asset_id))
         self.assertEqual(post._isolate_ads(self.contract, -1, [self.asset_id]), 1)
         with self.database.read_connection() as connection:
             self.assertEqual(tuple(connection.execute("SELECT disposal,disposal_reason FROM asset WHERE id=?",
@@ -38,15 +38,23 @@ class DownloadPostprocessTests(unittest.TestCase):
         self.target = self.root / 'organized' / self.source.name
         self.source.parent.mkdir()
         self.source.write_bytes(b'main video')
+        self.ledger_root = PureWindowsPath(self.root) if os.name == 'nt' else PureWindowsPath(r'R:\downloads')
+        self.ledger_source = self.ledger_root / 'incoming' / self.source.name
+        self.ledger_target = self.ledger_root / 'organized' / self.source.name
+        from dataclasses import replace
+        from peach import settings_file
+        config = replace(settings_file.active(), locations={'115': (str(self.ledger_root),)},
+                         mounts={'115': (str(self.root),)})
+        self.enterContext(patch.object(settings_file, 'active', return_value=config))
         with self.database.write_transaction() as connection:
             self.asset_id = connection.execute(
                 'INSERT INTO asset(location,path,name,medium,size,code) VALUES(?,?,?,?,?,?)',
-                ('115', str(self.source), self.source.name, 'video', 10, 'ABC-123')).lastrowid
+                ('115', str(self.ledger_source), self.source.name, 'video', 10, 'ABC-123')).lastrowid
         self.store = DownloadStore(self.database)
         self.task = self.store.save(DownloadTask(
             id=0, info_hash='a' * 40, provider='115', source_uri='', display_name='ABC-123',
             target='/115/incoming', state=INGESTED, code='ABC-123',
-            ledger_path=str(self.source.parent), asset_id=self.asset_id,
+            ledger_path=str(self.ledger_source.parent), asset_id=self.asset_id,
             postprocess_state=POSTPROCESS_PENDING))
         self.contract = SimpleNamespace(
             database=self.database, db_path=self.database.db_path,
@@ -55,7 +63,7 @@ class DownloadPostprocessTests(unittest.TestCase):
             download_organize_templates=lambda: {'115': {'file': '{code}'}}, cache_bust=lambda: None)
         self.handle = SimpleNamespace(progress=lambda **_: None)
         plan = {'rows': [{'asset_id': self.asset_id, 'action': 'move',
-                         'current_path': str(self.source), 'target_path': str(self.target)}], 'reasons': {}}
+                         'current_path': str(self.ledger_source), 'target_path': str(self.ledger_target)}], 'reasons': {}}
         self.plan = patch.object(post.organize, 'build_plan', return_value=plan)
         self.plan.start()
         self.addCleanup(self.plan.stop)
@@ -208,10 +216,10 @@ class DownloadPostprocessTests(unittest.TestCase):
         # 挂载上的存在判断与改名一起在 `_relocate` 里交给读取子进程，卡在这一步等同网盘改名卡住。
         original = post.organize._relocate
 
-        def stuck(source, target, worker):
+        def stuck(source, target, worker, expected):
             entered.set()
             release.wait(10)
-            return original(source, target, worker)
+            return original(source, target, worker, expected)
 
         outcome = {}
 
@@ -237,19 +245,19 @@ class DownloadPostprocessTests(unittest.TestCase):
         self.assertTrue(self.target.exists())
         with self.database.read_connection() as connection:
             self.assertEqual(connection.execute('SELECT path FROM asset WHERE id=?', (self.asset_id,)).fetchone()[0],
-                             str(self.target))
+                             str(self.ledger_target))
 
     def test_retry_uses_the_bound_asset_after_a_move(self):
         post._organize(self.contract, self.task, self.asset_id)
         main, path, _ = post._bind_main(self.contract, self.store.get(self.task.id))
-        self.assertEqual((main, path), (self.asset_id, str(self.target)))
+        self.assertEqual((main, path), (self.asset_id, str(self.ledger_target)))
 
     def test_cloud_library_channel_binds_assets_by_media_source(self):
         self.task.provider = 'clouddrive:guangya:test-library'
         with self.database.write_transaction() as connection:
             connection.execute("UPDATE asset SET location='guangya' WHERE id=?", (self.asset_id,))
         main, path, ids = post._bind_main(self.contract, self.task)
-        self.assertEqual((main, path, ids), (self.asset_id, str(self.source), [self.asset_id]))
+        self.assertEqual((main, path, ids), (self.asset_id, str(self.ledger_source), [self.asset_id]))
         self.assertEqual(self.task.payload()['provider_label'], '光鸭云盘')
 
     def test_occupied_target_is_a_retryable_failure(self):

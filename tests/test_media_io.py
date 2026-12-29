@@ -475,6 +475,7 @@ class MediaIoTests(unittest.TestCase):
     def test_cover_output_failure_interrupts_instead_of_marking_bad_media(self):
         row = dict(id=1, name='video.mp4')
         issue = Mock()
+        (self.root / 'source.jpg').write_bytes(b'image')
         with patch('peach.local_poster.read_jpeg', return_value=(b'image', (20, 30))), \
                 patch('peach.cover_artwork.install_cover', side_effect=OSError('No space left on device')), \
                 self.assertRaisesRegex(OSError, 'No space left on device'):
