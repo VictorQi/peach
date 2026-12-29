@@ -119,7 +119,7 @@ from .web_organize import (
 from .web_orphan_records import q_orphan_records, w_orphan_attach
 from .web_playlists import q_playlist, q_playlists, w_playlist
 from .web_custom_metadata import q_custom_metadata, w_custom_metadata
-from .web_resource_sync import w_purge_missing, w_resource_sync_apply, w_resource_sync_scan
+from .web_resource_sync import q_resource_sync_apply, w_purge_missing, w_resource_sync_apply, w_resource_sync_scan
 from .web_review import REVIEW_TABLES, q_review, q_review_counts, w_review_decision, w_review_genre
 from .web_auto_landings import q_auto_landings, w_auto_landing_revert
 from .web_settings import q_settings, w_settings
@@ -437,7 +437,7 @@ GET_HANDLERS = {
     "/api/follow/resolve": lambda contract, args: contract.follow_resolve_job.snapshot() or {"status": "idle"},
     "/api/taste/refresh": lambda contract, args: contract.taste_refresh_job.snapshot() or {"status": "idle"},
     "/api/links/prune": lambda contract, args: contract.link_prune_job.snapshot() or {"status": "idle"},
-    "/api/resource-sync/apply": lambda contract, args: contract.resource_apply_job.snapshot() or {"status": "idle"},
+    "/api/resource-sync/apply": q_resource_sync_apply,
     "/api/media-repair": q_media_repair,
     "/api/orphan-records": q_orphan_records,
     "/api/organize": q_organize,

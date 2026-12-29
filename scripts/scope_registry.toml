@@ -82,6 +82,7 @@ metadata = [
     "test_label_maker.py", "test_seed_pack.py", "test_seed_followup.py", "test_seed_corrections.py", "test_seed_contributions.py",
 ]
 tooling = [
+    "test_native_resource_sync.py",
     "test_native_cleanup.py", "test_native_maintenance.py", "test_native_organize.py",
     "test_scripts.py", "test_trash_junk.py", "test_auth.py", "test_access.py", "test_cli.py",
     "test_server.py", "test_diagnostics.py", "test_error_reporting.py", "test_remote_reporting.py", "test_feedback.py",
@@ -175,7 +176,8 @@ follow = [
 "src/peach/native_stream.py" = ["media", "web"]
 "src/peach/picture.py" = ["media", "metadata", "web"]
 "src/peach/images.py" = ["media", "metadata", "web"]
-"tests/support/native_stream.py" = ["media", "web"]
+"tests/support/native_stream.py" = ["media", "web", "tooling"]
+"tests/fixtures/native-orphan.sql" = ["media", "web", "tooling"]
 "tests/support/native_release.py" = ["metadata", "web"]
 # 升级补修与派生产物的规则版本：没有同名测试，消费者互相导入，按名字和导入者都推不出域。
 # 取直接读它们的测试与补修模块所在的域。
@@ -376,6 +378,10 @@ scopes = ["media"]
 [[auto_scope_prefixes]]
 prefix = "src/peach/listening.py"
 scopes = ["sync", "tooling"]
+
+[[auto_scope_prefixes]]
+prefix = "native/cleanup/"
+scopes = ["catalog", "media", "tooling", "web"]
 
 [[auto_scope_prefixes]]
 prefix = "native/review/"

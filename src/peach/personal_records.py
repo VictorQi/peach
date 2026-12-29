@@ -111,7 +111,11 @@ def record_holders(connection, asset_ids: Iterable[int]) -> set[int]:
     """这些行里带个人记录的那几个 id：六张表里有记录，或行上四列记过。"""
     wanted = sorted({int(asset_id) for asset_id in asset_ids})
     holders: set[int] = set()
+    module = native_stream.extension()
     for batch in _chunks(wanted):
+        if module is not None:
+            holders.update(module.resource_holders(connection, json.dumps(batch)))
+            continue
         marks = ",".join("?" * len(batch))
         holders.update(int(row[0]) for row in connection.execute(
             f"SELECT id FROM asset WHERE id IN ({marks}) AND {ASSET_RECORD_PREDICATE}", batch))

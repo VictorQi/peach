@@ -1,6 +1,7 @@
 """临时馆藏清理，任何未复核的换片、迟到的撤销都不能删错内容。"""
 import hashlib
 import json
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
@@ -8,7 +9,7 @@ from peach import native_stream, personal_records, web_batch as batch
 from peach.file_identity import FileIdentityIndex
 from peach.user_messages import UserValueError
 from peach.web_orphan_records import q_orphan_records, w_orphan_attach
-from support.conditions import windows_ledger_roots
+from support.conditions import desktop_playback
 from support.native_stream import playback_module
 import test_ad_judgement as junk
 import test_performer_delete as performer
@@ -189,18 +190,19 @@ class Cleanup(unittest.TestCase):
 
 
 class CleanupPage(unittest.TestCase):
-    @windows_ledger_roots
+    @desktop_playback
     def test_the_original_cleanup_page_moves_personal_records_to_the_selected_movie_once(self):
         from contextlib import closing
         import sqlite3
         from peach.field_owners import write_owned_fields
         from support.native_stream import playback_sample
-        server, movie = playback_sample(self)
+        server, movie = playback_sample(self, orphan=sys.platform == 'darwin')
         with closing(sqlite3.connect(server.db)) as db, db:
             write_owned_fields(db, [1], {"code": "SYN-702"}, "user:manual")
-            db.execute("INSERT INTO asset(id,location,path,name,medium,duration,code,disposal,rating,play_count) "
-                       "VALUES(2,'local',?,'SYN-702.mkv','video',12,'SYN-702','vanished',4,3)",
-                       (str(movie.with_name("SYN-702.mkv")),))
+            if sys.platform == 'win32':
+                db.execute("INSERT INTO asset(id,location,path,name,medium,duration,code,disposal,rating,play_count) "
+                           "VALUES(2,'local',?,'SYN-702.mkv','video',12,'SYN-702','vanished',4,3)",
+                           (str(movie.with_name("SYN-702.mkv")),))
             write_owned_fields(db, [2], {"code": "SYN-702"}, "user:manual")
             db.execute("INSERT INTO asset_preference(profile_id,asset_id,liked,reason,updated_at) "
                        "VALUES('local-default',2,1,'demo','2026-01-01')")
