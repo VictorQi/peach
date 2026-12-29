@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
@@ -302,44 +301,14 @@ async fn run(
     cancel: oneshot::Receiver<()>,
     budget: Duration,
 ) -> io::Result<Outcome> {
-    let mut child = command.kill_on_drop(true).spawn()?;
-    let stderr = child.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?;
-    let mut data = Vec::new();
-    let output = child.stdout.take();
-    let report = async {
-        const LIMIT: u64 = 2 * 1024 * 1024;
-        if let Some(out) = output {
-            out.take(LIMIT + 1).read_to_end(&mut data).await?;
-            if data.len() as u64 > LIMIT {
-                return Err(io::Error::from(io::ErrorKind::InvalidData));
-            }
-        }
-        Ok(())
-    };
-    let mut log = Vec::new();
-    let read = async {
-        const LIMIT: u64 = 512 * 1024;
-        stderr.take(LIMIT + 1).read_to_end(&mut log).await?;
-        if log.len() as u64 > LIMIT {
-            return Err(io::Error::from(io::ErrorKind::InvalidData));
-        }
-        Ok(())
-    };
-    let result = tokio::select! {
-        biased;
-        _ = cancel => Ok((-1, Vec::new(), Vec::new())),
-        _ = tokio::time::sleep(budget) => Err(io::ErrorKind::TimedOut.into()),
-        finished = async { tokio::try_join!(child.wait(), read, report) } => {
-            match finished {
-                Ok((status, (), ())) => return Ok((status.code().unwrap_or(-1), data, log)),
-                Err(error) => Err(error),
-            }
-        }
-    };
-    if child.try_wait()?.is_none() {
-        child.kill().await?;
+    match peach_process::run(command, budget, 2 * 1024 * 1024, cancel).await? {
+        Some(result) => Ok((
+            result.status.code().unwrap_or(-1),
+            result.stdout,
+            result.stderr,
+        )),
+        None => Ok((-1, Vec::new(), Vec::new())),
     }
-    result
 }
 
 #[cfg(test)]
@@ -397,14 +366,25 @@ mod tests {
             };
             if mode == "cancel" {
                 sender.send(()).unwrap();
-                assert_eq!(
-                    runtime.block_on(run(&mut command, cancel, budget)).unwrap(),
-                    (-1, Vec::new(), Vec::new())
-                );
+            }
+            // The command deadline does not cover reaping. Detect a lost exit notification too.
+            let started = std::time::Instant::now();
+            let outcome = runtime.block_on(async {
+                tokio::time::timeout(
+                    budget + Duration::from_secs(3),
+                    run(&mut command, cancel, budget),
+                )
+                .await
+                .expect("child was not reaped after stopping")
+            });
+            assert!(
+                started.elapsed() < budget + Duration::from_secs(2),
+                "{mode} reaping stalled"
+            );
+            if mode == "cancel" {
+                assert_eq!(outcome.unwrap(), (-1, Vec::new(), Vec::new()));
             } else {
-                let error = runtime
-                    .block_on(run(&mut command, cancel, budget))
-                    .unwrap_err();
+                let error = outcome.unwrap_err();
                 assert_eq!(
                     error.kind(),
                     if mode == "wait" {

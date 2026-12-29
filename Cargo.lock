@@ -518,6 +518,7 @@ name = "peach-media"
 version = "0.1.0"
 dependencies = [
  "image",
+ "peach-process",
  "peach-read",
  "regex-automata",
  "serde",
@@ -551,10 +552,18 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "hmac",
+ "peach-process",
  "peach-read",
  "regex-automata",
  "serde_json",
  "sha2",
+ "tokio",
+]
+
+[[package]]
+name = "peach-process"
+version = "0.1.0"
+dependencies = [
  "tokio",
 ]
 

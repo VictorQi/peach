@@ -6,6 +6,7 @@ license = "AGPL-3.0-or-later"
 publish = false
 
 [dependencies]
+peach-process = { path = "../process" }
 peach-read = { path = "../read" }
 image = { version = "=0.25.9", default-features = false, features = ["jpeg"] }
 regex-automata = { version = "=0.4.19", default-features = false, features = ["std", "meta", "syntax"] }

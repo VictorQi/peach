@@ -372,6 +372,10 @@ prefix = "src/peach/listening.py"
 scopes = ["sync", "tooling"]
 
 [[auto_scope_prefixes]]
+prefix = "native/process/"
+scopes = ["media", "metadata", "web", "packaging"]
+
+[[auto_scope_prefixes]]
 prefix = "native/media/"
 scopes = ["media", "metadata", "web"]
 
