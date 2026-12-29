@@ -40,17 +40,19 @@ class Collection(unittest.TestCase):
     def test_every_field_and_source_keep_their_chain_and_stable_display_order(self):
         rng = random.Random(1103450)
         sources = list(policy.SOURCE_SPECS) + ["local_nfo", "unknown", "javdb", "fc2ppvdb", "javbus"]
+
+        def plan(field, code, rows):
+            return ([(policy.chain_rank(field, name, code=code), policy.field_rank(field, name, code=code))
+                     for name in sources], policy.sort_candidates(field, rows, code=code))
+
         for field in policy.PEACH_FIELDS:
             for code in ("SYN-702", "FC2-PPV-5167391", "348NTR-076", None):
                 rng.shuffle(sources)
                 rows = [dict(source=name, confidence=rng.randrange(4) / 4, index=i)
                         for i, name in enumerate(sources + sources[:6])]
-                def plan():
-                    return ([(policy.chain_rank(field, name, code=code), policy.field_rank(field, name, code=code))
-                             for name in sources], policy.sort_candidates(field, rows, code=code))
                 with patch.object(native_stream, "extension", return_value=None):
-                    expected = plan()
-                self.assertEqual(plan(), expected, (field, code))
+                    expected = plan(field, code, rows)
+                self.assertEqual(plan(field, code, rows), expected, (field, code))
         self.assertTrue(self.spy.source_ranks.called)
         self.assertTrue(self.spy.source_order.called)
 
@@ -207,17 +209,19 @@ class Collection(unittest.TestCase):
         groups = [("PCHX-702", ""), ("MIDE-117", ""), ("SIRO-517", ""),
                   ("FC2-PPV-1516191", ""), ("010123_001", "1pondo"), ("010123_001", ""),
                   ("SYN-103", ""), ("ABW-358", "Prestige"), ("", "")]
+
+        def plan(code, hint, chain):
+            planned = routes.route_for_code(code, hint)
+            stages = routes.stages_for_chain(chain)
+            return planned, stages, [routes.stage_members(k, chain) for k in stages]
+
         for _ in range(192):
             code, hint = rng.choice(groups)
             chain = list(routes.ROUTES[routes.classify(code, hint)])
             rng.shuffle(chain)
-            def plan():
-                planned = routes.route_for_code(code, hint)
-                stages = routes.stages_for_chain(chain)
-                return planned, stages, [routes.stage_members(k, chain) for k in stages]
             with patch.object(native_stream, "extension", return_value=None):
-                expected = plan()
-            self.assertEqual(plan(), expected)
+                expected = plan(code, hint, chain)
+            self.assertEqual(plan(code, hint, chain), expected)
         self.assertTrue(self.spy.source_plan.called)
 
     def test_scraping_dashboard_matches_public_rows_and_never_calls_a_provider_for_unknown_codes(self):
@@ -295,7 +299,8 @@ class CollectionPage(unittest.TestCase):
                                           source="auto:sample-images@72"), 2)
         cache = samples.SampleCache(root / "sample-cache")
         for n, width in ((1, 880), (2, 1020)):
-            self.assertIsNotNone(cache.fetch(code, n, sample(n), lambda _: jpeg((width, 560)), thumb=False))
+            self.assertIsNotNone(cache.fetch(code, n, sample(n), lambda _, width=width: jpeg((width, 560)),
+                                              thumb=False))
 
         art = jpeg((1600, 1000))
         def fixture(_provider, requested, *, checkpoint, **_):

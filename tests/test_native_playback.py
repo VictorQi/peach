@@ -380,14 +380,11 @@ class GeneratedSegments(unittest.IsolatedAsyncioTestCase):
                 for label, module in [('original', None), ('rust', self.native)]:
                     service = transcodes.TranscodeService(self.resolver, self.root / label / name,
                                                           prefer_hardware=False)
-                    def reject_python(command, *args, **kwargs):
-                        if module is not None:
-                            self.fail('native playback launched a Python media subprocess')
-                        return real(command, *args, **kwargs)
                     import subprocess
-                    real = subprocess.Popen
+                    launch = subprocess.Popen if module is None else AssertionError(
+                        'native playback launched a Python media subprocess')
                     with patch.object(native_stream, 'extension', return_value=module), \
-                         patch.object(subprocess, 'Popen', side_effect=reject_python):
+                         patch.object(subprocess, 'Popen', side_effect=launch):
                         output, converted = service.browser_path(2, source, session='view', registry=self.registry)
                         self.assertTrue(converted)
                         self.assertEqual(output.name.endswith('-copy.mp4'), video == 'copy')
@@ -436,7 +433,7 @@ class GeneratedSegments(unittest.IsolatedAsyncioTestCase):
                                                       prefer_hardware=False)
                 execute = service._execute
 
-                def complete(command, **kwargs):
+                def complete(command, *, execute=execute, change=change, movie=movie, **kwargs):
                     result = execute(command, **kwargs)
                     if kwargs.get('writes', True):
                         if change == 'replace':

@@ -8,7 +8,7 @@ from peach.user_messages import UserValueError
 from peach.web_activity import w_quality_goal
 from peach.web_batch import w_batch
 from peach.web_entity import q_entity_merge, w_entity_alias, w_entity_merge
-from peach.web_entity_batch import q_entity_batch_plan, w_entity_batch
+from peach.web_entity_batch import q_entity_batch_plan
 from support.conditions import windows_ledger_roots
 from support.native_stream import playback_module
 import test_entity_batch as original

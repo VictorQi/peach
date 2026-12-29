@@ -163,9 +163,11 @@ class TaskContract(unittest.TestCase):
         samples = [[{"id": str(i), "at": rng.randint(0, 12) + 2**60,
                      "action": rng.choice(("resume", "pause", "cancel"))} for i in range(3)] for _ in range(1024)]
 
+        def choose(sample):
+            return task_control._intent(0, (1, 2, 2, None), lambda name: sample[int(name.split(".")[0])])
+
         def replay(_):
-            return [task_control._intent(0, (1, 2, 2, None), lambda name: sample[int(name.split(".")[0])])
-                    for sample in samples]
+            return [choose(sample) for sample in samples]
 
         result, native = self.compare(replay)
         self.assertEqual(native.task_intent.call_count, len(samples))

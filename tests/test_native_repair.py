@@ -66,6 +66,13 @@ class Repair(unittest.TestCase):
 
     def test_composition_timing_and_chunk_addresses_match_the_original(self):
         rng = random.Random(750014)
+        def render(path, data, order):
+            path.write_bytes(data)
+            with patch.object(repair, "_display_order", return_value=order):
+                result = repair.repaired_header(path, Path("ffprobe"))
+            self.assertEqual(path.read_bytes(), data)
+            return result
+
         for i in range(96):
             count = len(header.DECODE_TO_DISPLAY)
             order = list(range(count))
@@ -73,16 +80,10 @@ class Repair(unittest.TestCase):
             source = self.root / f"case-{i}.mp4"
             options = dict(timescale=1000, sample_delta=400, samples=count, keyframe_every=6)
             data = header.tail_mp4() if i % 2 else header.minimal_mp4(**options)
-            def render(path):
-                path.write_bytes(data)
-                with patch.object(repair, "_display_order", return_value=order):
-                    result = repair.repaired_header(path, Path("ffprobe"))
-                self.assertEqual(path.read_bytes(), data)
-                return result
 
             with patch.object(native_stream, "extension", return_value=None):
-                reference = render(source.with_suffix(".ref"))
-            self.assertEqual(render(source), reference)
+                reference = render(source.with_suffix(".ref"), data, order)
+            self.assertEqual(render(source, data, order), reference)
         self.assertEqual(self.spy.repair_rebuild.call_count, 96)
 
     def test_an_extended_header_cannot_be_shorter_than_its_own_length_field(self):
@@ -162,7 +163,7 @@ class Repair(unittest.TestCase):
         from subprocess import CompletedProcess
         source = self.root / "broken.mp4"
         for failure in ("probe", "decoder"):
-            def run(args, timeout):
+            def run(args, timeout, failure=failure):
                 if args[0] == "untrunc":
                     Path(args[args.index("-dst") + 1]).write_bytes(maintenance.CUT_SHORT)
                 stdout = b"video,10\naudio,10\n" if args[0] == "probe" else b""

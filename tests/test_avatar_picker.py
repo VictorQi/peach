@@ -1692,7 +1692,7 @@ class CoverCropRouteTests(unittest.TestCase):
                 newest = jav_poster_crop.manual_record(800, 540, dict(x0=11, y0=8, x1=457, y1=505))
                 jav_poster_crop.write_sidecar(self.cover, previous)
 
-                def switch(data):
+                def switch(data, change=change, newest=newest):
                     if change == 'cover':
                         replacement = self.cover.with_suffix('.next.jpg')
                         replacement.write_bytes(picture(800, 540, 'red'))

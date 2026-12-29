@@ -73,21 +73,23 @@ class Sidecar(unittest.TestCase):
                 "ABC-123-4K.nfo", "ABC-123-CD1.NFO", "movie.nfo", "poster.jpg", "folder.jpeg",
                 "ABC-123-CD1-poster.jpg", "ABC-123-CD1.png", "ABC-123-CD2.jpg", "ABC-123-CD3.jpg",
                 "cover.png", "ABC-123-CD1-poster.tbn", "独立.mkv", "独立.jpg", "独立.nfo"]
+
+        def selected(folder, names):
+            files = {name.casefold(): folder / name for name in names}
+            index = nfo.SidecarIndex(files)
+            result = []
+            for path in files.values():
+                if path.suffix not in {".mp4", ".mkv"}:
+                    continue
+                doc, posters = index.for_video(path)
+                result.append((doc.name if doc else None, [p.name for p in posters]))
+            return result
+
         for _ in range(128):
             names = rng.sample(pool, rng.randrange(2, len(pool))) + [pool[0]]
-            def selected(folder):
-                files = {name.casefold(): folder / name for name in names}
-                index = nfo.SidecarIndex(files)
-                result = []
-                for path in files.values():
-                    if path.suffix not in {".mp4", ".mkv"}:
-                        continue
-                    doc, posters = index.for_video(path)
-                    result.append((doc.name if doc else None, [p.name for p in posters]))
-                return result
             with patch.object(native_stream, "extension", return_value=None):
-                expected = selected(self.root / "old")
-            self.assertEqual(selected(self.root / "new"), expected)
+                expected = selected(self.root / "old", names)
+            self.assertEqual(selected(self.root / "new", names), expected)
         self.assertTrue(self.spy.sidecar_select.called)
 
     def test_local_art_rejects_remote_paths_and_retargeted_parents_before_publication(self):

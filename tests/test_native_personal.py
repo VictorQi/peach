@@ -166,14 +166,16 @@ class PersonalWrites(unittest.TestCase):
     def test_invalid_identifiers_cannot_silently_select_a_different_movie_or_queue(self):
         c = self.after
         before = state(c)
+        attempts = (
+            ("id", lambda value: edit(c, "delete", id=value)),
+            ("member", lambda value: edit(c, "create", name="Invalid", asset_ids=[value])),
+            ("later", lambda value: web_activity.w_watch_later(c, {"id": value})),
+            ("like", lambda value: web_activity.w_preference(c, {"id": value, "liked": True})),
+        )
         for value in (True, 1.75, "1.0", 2 ** 65, None, [1]):
-            for name, call in (
-                    ("id", lambda: edit(c, "delete", id=value)),
-                    ("member", lambda: edit(c, "create", name="Invalid", asset_ids=[value])),
-                    ("later", lambda: web_activity.w_watch_later(c, {"id": value})),
-                    ("like", lambda: web_activity.w_preference(c, {"id": value, "liked": True}))):
+            for name, call in attempts:
                 with self.subTest(value=value, field=name), self.assertRaises((TypeError, ValueError)):
-                    call()
+                    call(value)
                 self.assertEqual(before, state(c))
         with self.assertRaises(UserValueError):
             edit(c, "reorder", id=1, asset_ids=[1, 2, 2])

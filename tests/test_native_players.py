@@ -101,7 +101,7 @@ class ExternalContract(unittest.TestCase):
                     if expected:
                         self.assertEqual(player.first, not reports)
                         self.assertEqual(player.body(), expected)
-                        legacy.flush(lambda body, first: reports.append((body, first)))
+                        legacy.flush(lambda body, first, reports=reports: reports.append((body, first)))
                         player.acknowledge()
                         self.assertIsNone(player.body())
             legacy.ended = legacy.near_end()

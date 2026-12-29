@@ -176,11 +176,10 @@ class Organize(unittest.TestCase):
             old._seed(db, rows)
         for file in ("", "{number}", "{code}[ {title}]", "{{{title}}}[[{definition}]]", "{title}[ CD{cd}]"):
             for directory in ("", "{studio}/{code}", "{title}", "[{year}]{code}"):
-                def render(db):
-                    return old._plan(db, file_template=file, dir_template=directory)
+                templates = dict(file_template=file, dir_template=directory)
                 with patch.object(native_stream, "extension", return_value=None):
-                    expected = render(databases[0])
-                self.assertEqual(render(databases[1]), expected)
+                    expected = old._plan(databases[0], **templates)
+                self.assertEqual(old._plan(databases[1], **templates), expected)
         self.assertGreaterEqual(self.spy.organize_plan.call_count, 20)
         self.assertTrue(self.spy.organize_template.called)
 
@@ -189,17 +188,19 @@ class Organize(unittest.TestCase):
         fields = {"code": "A-001", "title": "C:/Title", "studio": "CON", "cd": "3"}
         atoms = ["", "X", "{code}", "{number}", "{title}", "{cd}", "{actors}", "{oops}", "{{", "}}", "[", "]",
                  "[{series}]", "[A {studio}]", "{", "/", "..", " ", "❤", "：", "\\", "／", "〆"]
+
+        def render(value, directory):
+            try:
+                return names.render(value, fields, directory=directory)
+            except names.TemplateError as error:
+                return str(error)
+
         for _ in range(1024):
             value = "".join(rng.choices(atoms, k=rng.randrange(1, 14)))
             directory = rng.choice([True, False])
-            def render():
-                try:
-                    return names.render(value, fields, directory=directory)
-                except names.TemplateError as error:
-                    return str(error)
             with patch.object(native_stream, "extension", return_value=None):
-                expected = render()
-            self.assertEqual(render(), expected, value)
+                expected = render(value, directory)
+            self.assertEqual(render(value, directory), expected, value)
         self.assertTrue(self.spy.organize_template.called)
 
 

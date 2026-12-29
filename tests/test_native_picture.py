@@ -349,7 +349,7 @@ class NativePictures(unittest.TestCase):
             download = Mock(return_value=data)
             module = Mock(wraps=native)
 
-            def view(index):
+            def view(index, start=start, n=n, download=download):
                 start.wait()
                 return cache.fetch('abc-123', n, 'fixture', download, thumb=index % 3 != 0)
 

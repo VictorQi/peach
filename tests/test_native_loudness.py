@@ -39,23 +39,23 @@ class NativeLoudness(unittest.TestCase):
         return worker
 
     def test_independent_cache_matches_original_for_mono_stereo_and_silence(self):
+        def finish(service, engine, path):
+            with patch.object(native_stream, "extension", return_value=engine):
+                gain, phase, pending = service._result(1, path, path.stat(), prepare=True, background=False)
+                self.assertEqual((gain, phase), (None, "measuring"))
+                self.assertTrue(pending.result(timeout=20))
+                receipt = service.result(1, path, path.stat())
+            value = json.loads((service.cache_root / "1.json").read_text(encoding="utf-8"))
+            return receipt, value
+
         for i, sound in enumerate(["sine=frequency=631:sample_rate=44100",
                                    "aevalsrc=0.3*sin(347*t)|0.8*sin(129*t):s=48000",
                                    "anullsrc=cl=stereo:r=44100"]):
             path = self.sample(str(i), sound)
             before, after = self.service(f"old{i}"), self.service(f"new{i}")
-
-            def finish(service, engine):
-                with patch.object(native_stream, "extension", return_value=engine):
-                    gain, phase, pending = service._result(1, path, path.stat(), prepare=True, background=False)
-                    self.assertEqual((gain, phase), (None, "measuring"))
-                    self.assertTrue(pending.result(timeout=20))
-                    receipt = service.result(1, path, path.stat())
-                value = json.loads((service.cache_root / "1.json").read_text(encoding="utf-8"))
-                return receipt, value
-            expected = finish(before, None)
+            expected = finish(before, None, path)
             with patch.object(after, "_run", side_effect=AssertionError("legacy loudness")):
-                self.assertEqual(finish(after, self.native), expected)
+                self.assertEqual(finish(after, self.native, path), expected)
             self.assertEqual(expected[0][1], "unavailable" if i == 2 else "ready")
             self.assertEqual(len(list(after.cache_root.glob("*.json"))), 1)
 
