@@ -6,10 +6,11 @@ import json
 import re
 import time
 from pathlib import Path
+from stat import S_ISREG
 
 from filelock import FileLock
 
-from .fsutil import atomic_write_bytes, atomic_write_text
+from .fsutil import atomic_write_bytes, atomic_write_text, cache_paths_safe
 from .user_messages import UserValueError
 
 MAX_BYTES = 8 * 1024 * 1024
@@ -93,7 +94,19 @@ class SubtitleMemory:
         self.root = root / video.replace(":", "-")
         self.manifest = self.root / "subtitles.json"
 
+    def _check_directory(self):
+        if not cache_paths_safe(self.root.absolute()):
+            raise UserValueError("errors.subtitleMemory.invalidVideoKey")
+        # Windows 上文件锁持有者可能禁止再次打开文件。只看目录项，不解析正被替换的文件。
+        for path in (self.manifest, self.manifest.with_suffix(".json.lock")):
+            try:
+                if not S_ISREG(path.lstat().st_mode):
+                    raise UserValueError("errors.subtitleMemory.invalidVideoKey")
+            except FileNotFoundError:
+                continue
+
     def read(self) -> dict:
+        self._check_directory()
         if not self.manifest.exists():
             return {"selected": None, "tracks": [], "selection_explicit": False}
         value = json.loads(self.manifest.read_text(encoding="utf-8"))
@@ -108,7 +121,9 @@ class SubtitleMemory:
         _validate_patch(patch)
         selected, track = patch.get("selected"), patch.get("track")
         details = _track_details(track) if track is not None else None
+        self._check_directory()
         self.root.mkdir(parents=True, exist_ok=True)
+        self._check_directory()
         with FileLock(str(self.manifest) + ".lock"):
             value = self.read()
             if ("position" in patch and
@@ -143,7 +158,9 @@ class SubtitleMemory:
     def track_path(self, filename: str) -> Path | None:
         if not re.fullmatch(r"[a-f0-9]{64}\.vtt", filename):
             return None
+        path = self.root / filename
+        if not cache_paths_safe(self.root.absolute(), path.absolute()):
+            return None
         if not any(row["file"] == filename for row in self.read()["tracks"]):
             return None
-        path = self.root / filename
         return path if path.is_file() else None

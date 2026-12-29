@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0201-native-playback.md sha256:d418a6d08306 -->
+<!-- translated-from: docs/zh-CN/adr/0201-native-playback.md sha256:0df1b36e0f14 -->
 
 # ADR-0201 Keep conversion choices and cancellation in the player session
 
@@ -18,6 +18,12 @@ The existing React player requests `/api/stream-plan` and uses the supplied orig
 The HTTP service owns authorization, sessions and publication. A session, asset and processing variant share one pending plan. Cancellation revokes that plan. Size, nanosecond modification time, device and file ID bind slices to the original. Eviction only considers published numeric slices. Directory links cannot redirect access or cleanup into another library. Publication compares the source again after the child exits and replaces the destination atomically.
 
 Each Rust job distinguishes pending, running, cancelled before start, stopping and finished states. A stopping job rejects a second consumer. Tools receive a verified open handle and only the fd input protocol. Rust generates fixed encoder and decoder options for devices the existing probes found. It retains the software fallback, short-side quality cap and Matroska keyframe alignment. Probe, slice and whole-file deadlines are 20, 120 and 3600 seconds. Probe reports are limited to 2 MiB and diagnostics to 512 KiB. When the last viewer leaves, the owner reaps the process before releasing slots and temporary files.
+
+## Subtitle compatibility
+
+The same Rust matcher serves scans and the player. It prioritizes an exact stem and then at most three known suffixes. Unresolved matches use the existing catalog-code rule. Language tokens and stable identities still come from the catalog. The local directory and each file are opened relative to the approved root. The file limit of 4 MiB also applies to growth after opening. A stalled mount must leave ledger entries visible and must not cache a timeout.
+
+Decode a byte-order mark first, then strict UTF-8, GBK, Big5 and Shift_JIS. Keep SubRip timing, ASS field order, embedded commas and basic WebVTT markup. A bitmap or unknown encoding retains its original reason. The player uses existing browser text tracks and the first optional audio stream during conversion. It has no separate audio selector. Imported text and offsets use the existing per-video manifest and its single writer.
 
 ## Verification and rollback
 

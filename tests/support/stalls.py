@@ -9,7 +9,7 @@ import threading
 import time
 from unittest.mock import patch
 
-from peach import media_io
+from peach import media_io, native_stream
 
 
 @contextlib.contextmanager
@@ -58,7 +58,17 @@ def stalled_mount(*roots, timeout: float = 0.2):
         blocked(target)
         return real_exists(target)
 
+    def stalled_native(call):
+        def access(root, relative, *args):
+            blocked(root / relative)
+            return call(root, relative, *args)
+        return access
+
     with contextlib.ExitStack() as stack:
+        # 扩展直接调系统文件接口，Python 的 os.stat / scandir 拦不到这一层。
+        if (module := native_stream.extension()) is not None:
+            for name in ('caption_list', 'caption_read'):
+                stack.enter_context(patch.object(module, name, stalled_native(getattr(module, name))))
         stack.enter_context(patch.object(media_io, "REQUEST_TIMEOUT_SECONDS", timeout, create=True))
         stack.enter_context(patch("os.stat", stat))
         stack.enter_context(patch("os.scandir", scandir))

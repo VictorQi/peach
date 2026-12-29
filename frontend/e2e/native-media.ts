@@ -46,7 +46,7 @@ try {
   } else if (action === 'pictures') {
     await pictures();
   } else {
-    assert.ok(action === 'play' || action === 'seek' || action === 'hls');
+    assert.ok(action === 'play' || action === 'seek' || action === 'hls' || action === 'captions');
     const slices = new Set<string>();
     if (action === 'hls') {
       page.on('response', response => {
@@ -85,6 +85,8 @@ try {
       assert.equal(first.segments, 2);
       await seekAndResume(card, video, first.src);
       assert.equal(slices.size, 2);
+    } else if (action === 'captions') {
+      await importCaptions(card, video);
     } else if (action === 'seek') {
       await seekAndResume(card, video);
     }
@@ -216,7 +218,7 @@ async function width(locator: Locator) {
   });
 }
 
-async function seekAndResume(card: Locator, video: Locator, playlist?: string) {
+async function pauseAndSeek(video: Locator) {
   await page.locator('#stage media-play-button').click();
   await page.waitForFunction(() => document.querySelector<HTMLVideoElement>('#stage video.vjs-tech')?.paused);
   const info = await video.evaluate((node: HTMLVideoElement & { webkitAudioDecodedByteCount: number }) => ({
@@ -239,7 +241,69 @@ async function seekAndResume(card: Locator, video: Locator, playlist?: string) {
   assert.ok(memory.ok());
   const seconds = memory.request().postDataJSON().position.seconds;
   await atPosition(seconds);
+  return seconds;
+}
 
+async function importCaptions(card: Locator, video: Locator) {
+  page.setDefaultTimeout(12_000);
+  const seconds = await pauseAndSeek(video);
+  const menu = page.locator('#stage [data-player-quality]>button');
+  await menu.click();
+  await page.locator('#stage [data-player-subtitles]').click();
+  await page.locator('[data-subtitle-track]').filter({ hasText: '简体中文' }).click();
+  await page.locator('.vjs-peach-captions').filter({ hasText: '本地示例' }).waitFor();
+  const converted = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/subtitles/convert');
+  const saved = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/player/memory' && response.request().method() === 'PUT'
+    && response.request().postDataJSON().track?.name === 'Demo.ass');
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('[data-subtitle-file]').click();
+  const text = '\ufeff[Events]\r\nFormat: Start,End,Text\r\nDialogue: 0:00:00.00,0:00:11.99,新字幕,第二句';
+  await (await chooser).setFiles({ name: 'Demo.ass', mimeType: 'text/plain', buffer: Buffer.from(text, 'utf16le') });
+  const vtt = 'WEBVTT\n\n00:00:00.000 --> 00:00:11.990\n新字幕,第二句\n';
+  const [conversion, selection] = await Promise.all([converted, saved]);
+  assert.equal(conversion.status(), 200);
+  assert.match(conversion.headers()['content-type'] ?? '', /^text\/vtt/);
+  assert.equal(selection.status(), 200);
+  assert.equal(selection.request().postDataJSON().track.text, vtt);
+  const memory = await (await page.request.get(selection.url())).json();
+  assert.equal(memory.tracks.length, 1);
+  const key = memory.tracks[0].key;
+  assert.equal(memory.selected, key);
+  const overlay = page.locator('.vjs-peach-captions').filter({ hasText: '新字幕,第二句' });
+  await overlay.waitFor();
+  await page.screenshot({ path: join(artifacts, 'captions.png') });
+  await page.locator('[data-subtitle-timing]').click();
+  const changed = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/player/memory' && response.request().method() === 'PUT'
+    && response.request().postDataJSON().subtitle_offsets?.[key] === 500);
+  await page.locator('[data-offset-action="later"]').click();
+  const offset = await changed;
+  assert.equal(offset.status(), 200);
+  assert.equal((await (await page.request.get(offset.url())).json()).subtitle_offsets[key], 500);
+  const shifted = () => page.waitForFunction(expected => {
+    const node = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return node && [...node.textTracks].some(t =>
+      t.mode === 'showing' && t.id === expected && t.cues?.[0]?.startTime === 0.5);
+  }, key);
+  await shifted();
+  await page.screenshot({ path: join(artifacts, 'timing.png') });
+  await menu.click();
+  await closePlayback();
+  const restored = page.waitForResponse(response =>
+    new URL(response.url()).pathname.startsWith('/api/subtitles/memory/track/'));
+  await card.locator('[data-media-title]').click();
+  await atPosition(seconds);
+  assert.equal(await (await restored).text(), vtt);
+  await shifted();
+  await overlay.waitFor();
+  await page.screenshot({ path: join(artifacts, 'restored.png') });
+  await closePlayback();
+}
+
+async function seekAndResume(card: Locator, video: Locator, playlist?: string) {
+  const seconds = await pauseAndSeek(video);
   const fullscreen = page.locator('#stage media-fullscreen-button');
   await fullscreen.click();
   await page.waitForFunction(() => !!document.fullscreenElement);

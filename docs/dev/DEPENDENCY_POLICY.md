@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/DEPENDENCY_POLICY.md sha256:a7227bcc20c0 -->
+<!-- translated-from: docs/zh-CN/dev/DEPENDENCY_POLICY.md sha256:d5973ded3acc -->
 
 # Dependency and reuse policy
 
@@ -39,6 +39,8 @@ Direct playback uses [cap-std](https://crates.io/crates/cap-std) to confine read
 [Image processing](../adr/0200-native-picture-cache.md) reuses the locked image 0.25.9 with JPEG, PNG, GIF, BMP and WebP enabled. The existing lossy WebP settings need quality and method controls that the lossless writer in image does not expose. webpx 0.5.1 enables only the standard library and encoding. libwebp-sys 0.14.5 supplies the C source. Packaging checks upstream license, patent and wrapper texts. On upgrade, verify the locked source, target build and license texts and run native memory checks.
 
 [Native playback](../adr/0201-native-playback.md) reuses peach-read and Tokio 1.54.2 with sync for one-shot cancellation. Existing FFmpeg and FFprobe binaries remain in use. No new external encoder, distribution package or resident service is needed.
+
+Subtitle decoding uses [encoding_rs 0.8.44](https://crates.io/crates/encoding_rs/0.8.44), also pinned by the reference application. Its strict decoders avoid replacement characters. The compatibility ranges preserve the original GBK, Big5 and Shift_JIS acceptance order and punctuation. The existing regex-automata 0.4.19 dependency parses timestamps and formatting. These portable Rust crates require no operating-system codec or additional service. The native notice includes both the implementation license and the WHATWG data license.
 
 Entity artwork uses the same directory and image dependencies. Enable existing ICO support in image to measure brand icons. The picture crate reuses peach-read to open images and type sidecars under a directory handle. No new third-party packages are required.
 

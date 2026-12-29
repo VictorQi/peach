@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 //! Browser compatibility, finite VOD plans and cancellable local slices.
+pub mod captions;
 pub mod encoder;
+pub mod encoding;
 pub mod hls;
 pub mod job;
 pub mod segment;
+pub mod tracks;
 
 #[derive(Clone, Copy)]
 pub struct Tracks<'a> {

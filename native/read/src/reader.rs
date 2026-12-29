@@ -59,16 +59,29 @@ pub struct Reader<B> {
     offset: u64,
 }
 
-/// Bind a relative name to an authorized directory before giving the handle to a reader or decoder.
-pub fn open_beneath(root: &Path, relative: &Path) -> io::Result<File> {
+fn authorized_directory(root: &Path, relative: &Path) -> io::Result<cap_std::fs::Dir> {
     use std::path::Component;
     if !root.is_absolute() || relative.as_os_str().is_empty() || !relative.components().all(|entry| {
         matches!(entry, Component::Normal(part) if !cfg!(windows) || !part.as_encoded_bytes().contains(&b':'))
     }) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let directory = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
-    Ok(directory.open(relative)?.into_std())
+    cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())
+}
+
+/// Bind a relative name to an authorized directory before giving the handle to a reader or decoder.
+pub fn open_beneath(root: &Path, relative: &Path) -> io::Result<File> {
+    Ok(authorized_directory(root, relative)?
+        .open(relative)?
+        .into_std())
+}
+
+pub fn parent_beneath(root: &Path, relative: &Path) -> io::Result<cap_std::fs::Dir> {
+    let directory = authorized_directory(root, relative)?;
+    match relative.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => directory.open_dir(parent),
+        _ => Ok(directory),
+    }
 }
 
 pub fn open_verified(root: &Path, relative: &Path, expected: Stamp) -> io::Result<File> {

@@ -52,3 +52,58 @@ fn corrupt_metadata_does_not_allocate_an_unbounded_list() {
     assert!(hls::plan(Some(&[]), 30., 6.).is_empty());
     assert!(hls::playlist(&[(1., "a.ts\nsecond.ts".into())]).is_none());
 }
+
+#[test]
+fn generated_caption_bytes_are_bounded_and_valid_webvtt() {
+    use super::captions::{MAX_INPUT, convert};
+    let mut seed = 0x51bc_u32;
+    for i in 0..4096 {
+        let mut bytes = vec![0; i % 193];
+        for byte in &mut bytes {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *byte = (seed >> 24) as u8;
+        }
+        for format in ["ssa", "ass", "srt", "vtt"] {
+            if let Some(text) = convert(&bytes, format) {
+                assert!(text.trim_start().starts_with("WEBVTT"));
+                assert!(!text.contains('\r'));
+                assert!(text.len() <= bytes.len() * 4 + 9);
+            }
+        }
+    }
+    assert!(convert(&vec![0; MAX_INPUT + 1], "vtt").is_none());
+    let padding = ",".repeat(250_000);
+    let source = format!(
+        "[Events]\nFormat: Start,{padding}End,Start,Text\nDialogue: skip,{padding}0:01:01.0,0:00:00.00,hello,world"
+    );
+    assert_eq!(
+        convert(source.as_bytes(), "ass").unwrap(),
+        "WEBVTT\n\n00:00:00.000 --> 00:01:01.000\nhello,world\n"
+    );
+}
+
+#[test]
+fn exact_name_wins_and_ambiguous_stems_keep_the_first_sorted_video() {
+    use super::tracks::Rules;
+    let rules = Rules::new(
+        [("zh-cn".into(), "zh-Hans".into())].into(),
+        ["zh-cn".into(), "hd".into()].into(),
+    );
+    let videos = ["film.hd.mp4", "film.mkv", "film.mp4"].map(String::from);
+    let names = [
+        "film.zh-cn.srt",
+        "film.hd.srt",
+        "film.hd.zh-cn.srt",
+        "other.srt",
+    ]
+    .map(String::from);
+    assert_eq!(
+        rules.directory(&names, &videos),
+        [
+            ("zh-Hans".into(), Some(1), "suffix"),
+            ("".into(), Some(0), "exact"),
+            ("zh-Hans".into(), Some(0), "suffix"),
+            ("".into(), None, "orphan"),
+        ]
+    );
+}

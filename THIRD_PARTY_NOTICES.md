@@ -1,4 +1,4 @@
-<!-- translated-from: THIRD_PARTY_NOTICES.zh-CN.md sha256:164408efeb02 -->
+<!-- translated-from: THIRD_PARTY_NOTICES.zh-CN.md sha256:773521087a60 -->
 
 # Third-party notices
 
@@ -15,6 +15,8 @@ Direct dependencies are [Tokio](https://crates.io/crates/tokio) under MIT, and [
 The playback extension uses [PyO3](https://crates.io/crates/pyo3) and [pyo3-build-config](https://crates.io/crates/pyo3-build-config) under MIT or Apache-2.0, [cap-std](https://crates.io/crates/cap-std) under Apache-2.0 with the LLVM exception, Apache-2.0 or MIT, and [winapi-util](https://crates.io/crates/winapi-util) on Windows under the Unlicense or MIT.
 
 The image extension uses [webpx](https://crates.io/crates/webpx) under MIT or Apache-2.0 and [libwebp-sys](https://crates.io/crates/libwebp-sys) under MIT. Bundled notices include the BSD license and patent grant for [libwebp](https://chromium.googlesource.com/webm/libwebp/). Version-specific license copies are in the [picture module](native/picture/notices/).
+
+Subtitles use [encoding_rs](https://crates.io/crates/encoding_rs) under MIT or Apache-2.0 together with the BSD-3-Clause license for WHATWG data, and [regex-automata](https://crates.io/crates/regex-automata) under MIT or Apache-2.0. Their license files are included in `THIRD_PARTY_NATIVE.txt`.
 
 ## Python runtime dependencies
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import interface_text, media_io, subtitles
+from . import interface_text, media_io, native_stream, subtitles
 from .media import bounded_normalized_path, normalized_path
 from .platform import within_root
 from .scan import VIDEO
@@ -35,30 +35,25 @@ def _subtitle_rows(state, asset_id: int):
 
 def _sidecar_rows(state, asset, rows) -> list[dict]:
     video = bounded_normalized_path(asset.path)
-    if not any(within_root(video, root) for root in state.media_engine.filesystem.allowed_roots):
+    root = next((p for p in state.media_engine.filesystem.allowed_roots if within_root(video, p)), None)
+    if root is None:
         return []
     known = media_io.bounded(media_io.mount_key(video), lambda: {
         str(normalized_path(row["path"])).casefold() for row in rows})
     # 列表一次、每条轨各一次都走这里；目录列举按视频路径缓存，网盘目录不每次列一遍。
     listings = getattr(state, "sidecar_listings", None)
-    found = (listings.discover(video, VIDEO) if listings is not None
-             else subtitles.discover_sidecars(video, VIDEO))
+    found = (listings.discover(video, VIDEO, root) if listings is not None
+             else subtitles.discover_sidecars(video, VIDEO, root))
     return [row for row in found if row["path"].casefold() not in known]
 
 
 def _subtitle_path(state, asset, row) -> Path | None:
-    """字幕文件在本机的位置；逃出正片所在目录或授权根一律拒绝。
-
-    路径来自账本或同目录发现，这一层仍核对当前媒体授权根。
-    """
+    """只接受正片同目录的轨道。打开时另行绑定本次请求的授权根。"""
     if not asset.path:
         return None
     directory = bounded_normalized_path(asset.path).parent
     path = bounded_normalized_path(row["path"])
     if str(path.parent).casefold() != str(directory).casefold():
-        return None
-    if not any(within_root(path, root)
-               for root in state.media_engine.filesystem.allowed_roots):
         return None
     return path
 
@@ -71,7 +66,19 @@ def _subtitle_bytes(state, asset, row) -> tuple[bytes | None, str]:
         return None, "notFound"
     if path is None:
         return None, "outsideFolder"
+    root = next((p for p in state.media_engine.filesystem.allowed_roots if within_root(path, p)), None)
+    if root is None:
+        return None, "outsideFolder"
+
     def read() -> bytes | None:
+        if isinstance(path, Path):
+            if (module := native_stream.extension()) is not None:
+                return module.caption_read(root, path.relative_to(root))
+            if path.is_symlink() or not path.resolve(strict=True).is_relative_to(root.resolve(strict=True)):
+                raise FileNotFoundError
+            with path.open('rb') as stream:
+                data = stream.read(SUBTITLE_BYTE_LIMIT + 1)
+            return data if len(data) <= SUBTITLE_BYTE_LIMIT else None
         if path.stat().st_size > SUBTITLE_BYTE_LIMIT:
             return None
         return path.read_bytes()
@@ -127,7 +134,11 @@ def subtitle_tracks(state, asset_id: int) -> list[dict]:
 
 def preferred_chinese(state, asset_id: int) -> str | None:
     """还没选过字幕时默认打开哪一条：可播放的中文轨，按简体、通用中文、繁体的顺序。"""
-    candidates = [track for track in subtitle_tracks(state, asset_id)
+    tracks = subtitle_tracks(state, asset_id)
+    if (module := native_stream.extension()) is not None:
+        index = module.preferred_chinese([track["language"] or "" if track["playable"] else "" for track in tracks])
+        return tracks[index]["id"] if index is not None else None
+    candidates = [track for track in tracks
                   if track["playable"] and (track["language"] or "").lower().split("-")[0] == "zh"]
     order = {"zh-hans": 0, "zh-cn": 0, "zh-sg": 0, "zh": 1}
     chosen = min(candidates, key=lambda track: order.get(track["language"].lower(), 2), default=None)

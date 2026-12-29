@@ -250,8 +250,53 @@ impl MediaJob {
     }
 }
 
+#[pyclass(frozen, module = "_peach_native")]
+struct CaptionRules(peach_playback::tracks::Rules);
+
+#[pymethods]
+impl CaptionRules {
+    #[new]
+    fn new(
+        languages: std::collections::HashMap<String, String>,
+        suffixes: std::collections::HashSet<String>,
+    ) -> Self {
+        Self(peach_playback::tracks::Rules::new(languages, suffixes))
+    }
+
+    fn directory(
+        &self,
+        py: Python<'_>,
+        names: Vec<String>,
+        videos: Vec<String>,
+    ) -> Vec<peach_playback::tracks::Match> {
+        py.detach(move || self.0.directory(&names, &videos))
+    }
+}
+
 #[pymodule]
 mod _peach_native {
+    #[pymodule_export]
+    use super::CaptionRules;
+
+    #[pyfunction]
+    fn preferred_chinese(languages: Vec<String>) -> Option<usize> {
+        peach_playback::tracks::preferred_chinese(&languages)
+    }
+
+    #[pyfunction]
+    fn caption_list(
+        py: Python<'_>,
+        root: PathBuf,
+        movie: PathBuf,
+        suffixes: std::collections::HashSet<String>,
+    ) -> PyResult<Vec<String>> {
+        Ok(py.detach(move || peach_playback::tracks::list(&root, &movie, &suffixes))?)
+    }
+
+    #[pyfunction]
+    fn caption_read(py: Python<'_>, root: PathBuf, relative: PathBuf) -> PyResult<Option<Vec<u8>>> {
+        Ok(py.detach(move || peach_playback::tracks::read(&root, &relative))?)
+    }
     #[pymodule_export]
     use super::EncoderAttempt;
     #[pymodule_export]
@@ -277,6 +322,36 @@ mod _peach_native {
     #[pyfunction]
     fn software_output(height: u32) -> Vec<String> {
         peach_playback::encoder::software_output(height)
+    }
+
+    fn check_caption(bytes: &[u8]) -> PyResult<()> {
+        if bytes.len() > peach_playback::captions::MAX_INPUT {
+            return Err(PyValueError::new_err("subtitle too large"));
+        }
+        Ok(())
+    }
+
+    #[pyfunction]
+    fn caption_decode(py: Python<'_>, data: PyBackedBytes) -> PyResult<Option<String>> {
+        check_caption(&data)?;
+        Ok(
+            py.detach(move || {
+                peach_playback::encoding::decode(&data).map(|text| text.into_owned())
+            }),
+        )
+    }
+
+    #[pyfunction]
+    fn caption_vtt(
+        py: Python<'_>,
+        data: PyBackedBytes,
+        format: String,
+    ) -> PyResult<Option<String>> {
+        check_caption(&data)?;
+        if !matches!(format.as_str(), "srt" | "ass" | "ssa" | "vtt") {
+            return Err(PyValueError::new_err("unsupported subtitle"));
+        }
+        Ok(py.detach(move || peach_playback::captions::convert(&data, &format)))
     }
 
     #[pyfunction]
