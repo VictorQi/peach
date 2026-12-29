@@ -98,18 +98,50 @@ class _Entry:
     redundancy: float = 0.0
 
 
-def _native_ranking(module, source, pool, want, seed, diversity):
+def _entity_key(identity):
+    """已建档的数字 ID 和未建档的名称分开排序，数字形式的名称仍保持独立。"""
+    return isinstance(identity, str), identity
+
+
+def _vocabulary(source, pool):
+    values = set()
+    for row in (source, *pool):
+        groups = row.get('entities') or {}
+        for kind in KINDS:
+            values.update(groups.get(kind) or ())
+    labels = sorted(values, key=_entity_key)
+    return labels, {value: index for index, value in enumerate(labels)}
+
+
+def _native_ranking(module, source, pool, want, seed, diversity, *, relevance_for=None,
+                    order_by=None, descending=True):
+    labels, tokens = _vocabulary(source, pool) if relevance_for is not None else (None, None)
+
     def feature(row):
         groups = row.get("entities") or {}
+        values = [list(groups.get(kind) or ()) for kind in KINDS]
+        if tokens is not None:
+            values = [[tokens[item] for item in members] for members in values]
         return (int(row["id"]), int(row["year"]) if row.get("year") else None,
-                float(row["duration"]) if row.get("duration") else None,
-                [list(groups.get(kind) or ()) for kind in KINDS])
+                float(row["duration"]) if row.get("duration") else None, values)
 
     reasons = dict(REASON_CODES)
-    selected = module.rank_related(feature(source), [feature(row) for row in pool], want, seed, diversity)
+    inputs = (feature(source), [feature(row) for row in pool], want, seed, diversity)
+    if relevance_for is None:
+        selected = module.rank_related(*inputs)
+    else:
+        scores = []
+        for row in pool:
+            value = row.get(order_by) if order_by else None
+            text = value if isinstance(value, str) and value else None
+            number = value if isinstance(value, (int, float)) else None
+            scores.append((relevance_for(row), text, number))
+        selected = module.rank_discoveries(*inputs, (scores, descending if order_by else None))
     result = []
     for index, score, rank, why, shared in selected:
         item = pool[index]
+        if labels is not None:
+            shared = [labels[i] for i in shared]
         codes = [reasons[KINDS[kind]] for kind in why]
         item.update(why=" · ".join(map(reason_text, codes)), why_codes=codes, shared_tags=shared,
                     related_score=round(score, 4), ranking_score=round(rank, 4))
@@ -133,8 +165,10 @@ def rank_related(source: Mapping, candidates: Iterable[Mapping], limit: int,
     source_id = int(source["id"])
     pool = [dict(candidate) for candidate in candidates
             if int(candidate["id"]) != source_id]
-    if not order_by and relevance_for is None and (module := native_stream.extension()):
-        return _native_ranking(module, source, pool, want, seed or str(source_id), diversity)
+    if module := native_stream.extension():
+        if not order_by or (relevance_for is not None and order_by in ('code', 'release_date', 'source_score', 'duration')):
+            return _native_ranking(module, source, pool, want, seed or str(source_id), diversity,
+                                   relevance_for=relevance_for, order_by=order_by, descending=descending)
     weights = _idf([source, *pool])
     source_feature = _feature(source)
     stable_seed = seed or str(source_id)
@@ -152,7 +186,7 @@ def rank_related(source: Mapping, candidates: Iterable[Mapping], limit: int,
         candidate["why_codes"] = reasons[:2]
         # 「标签接近」本身说不出接近在哪：共同标签按 IDF 从稀有到常见交出去，由调用方换成名字。
         candidate["shared_tags"] = sorted(source_feature[0]["tag"] & feature[0]["tag"],
-                                          key=lambda tag: (-weights.get(tag, 1.0), tag))
+                                          key=lambda tag: (-weights.get(tag, 1.0), _entity_key(tag)))
         candidate["related_score"] = round(relevance, 4)
         entries.append(_Entry(candidate, feature, relevance,
                               _stable_key(stable_seed, int(candidate["id"]))))

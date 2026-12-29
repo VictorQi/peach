@@ -5,6 +5,7 @@
 pub mod clusters;
 pub mod detail;
 pub mod directory;
+pub mod discovery;
 pub mod entity;
 pub mod facets;
 pub mod filters;

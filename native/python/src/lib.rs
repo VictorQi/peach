@@ -396,6 +396,16 @@ mod _peach_native {
     #[pymodule_export]
     use super::detail::asset_tags;
     #[pymodule_export]
+    use super::detail::discovery_candidates;
+    #[pymodule_export]
+    use super::detail::discovery_cohort;
+    #[pymodule_export]
+    use super::detail::discovery_entities;
+    #[pymodule_export]
+    use super::detail::discovery_library;
+    #[pymodule_export]
+    use super::detail::discovery_score;
+    #[pymodule_export]
     use super::detail::followed_asset;
     #[pymodule_export]
     use super::detail::group_rows;
@@ -405,6 +415,8 @@ mod _peach_native {
     use super::detail::quality_goals;
     #[pymodule_export]
     use super::detail::queue_seed;
+    #[pymodule_export]
+    use super::detail::rank_discoveries;
     #[pymodule_export]
     use super::detail::rank_related;
     #[pymodule_export]

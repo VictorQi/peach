@@ -1,5 +1,5 @@
 use peach_catalog::{
-    detail as sql,
+    detail as sql, discovery,
     related::{self, Features},
 };
 use pyo3::{
@@ -91,6 +91,106 @@ pub fn related_entities<'py>(db: Db<'_, 'py>, ids: Vec<i64>) -> PyResult<Rows<'p
 
 type FeatureRow = (i64, Option<i64>, Option<f64>, Vec<Vec<i64>>);
 type Score = (usize, f64, f64, Vec<usize>, Vec<i64>);
+
+type PreferenceRow = (f64, Option<String>, Option<f64>);
+
+#[pyfunction]
+pub fn rank_discoveries(
+    py: Python<'_>,
+    source: FeatureRow,
+    candidates: Vec<FeatureRow>,
+    limit: usize,
+    seed: String,
+    diversity: f64,
+    options: (Vec<PreferenceRow>, Option<bool>),
+) -> PyResult<Vec<Score>> {
+    let (scored, descending) = options;
+    if candidates.len() != scored.len() {
+        return Err(PyValueError::new_err("missing discovery ratings"));
+    }
+    py.detach(move || {
+        let source = feature(source)?;
+        let items = candidates
+            .into_iter()
+            .map(feature)
+            .collect::<PyResult<Vec<_>>>()?;
+        let ratings = scored
+            .into_iter()
+            .map(|(score, text, number)| {
+                let field = match (text, number) {
+                    (Some(v), _) => related::Field::Text(v),
+                    (None, Some(v)) => related::Field::Number(v),
+                    _ => related::Field::Missing,
+                };
+                related::Rating { score, field }
+            })
+            .collect::<Vec<_>>();
+        let prefs = related::Preferences {
+            ratings: &ratings,
+            descending,
+        };
+        Ok(
+            related::select(&source, &items, limit, &seed, diversity, Some(prefs))
+                .into_iter()
+                .map(|r| (r.index, r.score, r.rank, r.reasons, r.shared))
+                .collect(),
+        )
+    })
+}
+
+#[pyfunction]
+pub fn discovery_library<'py>(
+    db: Db<'_, 'py>,
+    region: &str,
+    eligible: &str,
+) -> PyResult<Rows<'py>> {
+    all(db, &discovery::library(region, eligible), &[])
+}
+
+#[pyfunction]
+pub fn discovery_entities<'py>(
+    db: Db<'_, 'py>,
+    ids: Vec<i64>,
+    visible: &str,
+) -> PyResult<Rows<'py>> {
+    let result = PyList::empty(db.py());
+    for chunk in ids.chunks(800) {
+        result.call_method1(
+            "extend",
+            (all(db, &discovery::entities(chunk.len(), visible), chunk)?,),
+        )?;
+    }
+    Ok(result)
+}
+
+#[pyfunction]
+pub fn discovery_score(inputs: Vec<(String, f64, Vec<f64>)>) -> f64 {
+    let dimensions = inputs
+        .into_iter()
+        .map(|(kind, weight, scores)| discovery::Dimension {
+            kind,
+            weight,
+            scores,
+        })
+        .collect::<Vec<_>>();
+    discovery::score(&dimensions)
+}
+
+#[pyfunction]
+pub fn discovery_candidates(py: Python<'_>, rows: Vec<(i64, f64)>) -> Vec<usize> {
+    py.detach(move || discovery::candidates(&rows))
+}
+
+#[pyfunction]
+pub fn discovery_cohort(
+    py: Python<'_>,
+    rows: Vec<(i64, String)>,
+    picked: Vec<String>,
+    cursor: usize,
+    limit: usize,
+) -> Vec<String> {
+    py.detach(move || discovery::cohort(rows, picked, cursor, limit))
+}
 
 fn feature((id, year, duration, groups): FeatureRow) -> PyResult<Features> {
     let groups: [Vec<i64>; 5] = groups

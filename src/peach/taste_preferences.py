@@ -6,6 +6,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
+from . import native_stream
 from .taste_evidence import era, length_band, preference_evidence
 from .taste_history import taste_phrase, taste_text
 
@@ -82,31 +83,44 @@ def preference_profile(connection, store, *, cache=True):
     return result
 
 
-def preference_score(row, strengths, names, evidence):
+def _strength(dimensions):
+    if module := native_stream.extension():
+        return module.discovery_score(dimensions)
+    denominator = sum(weight for kind, weight, _ in dimensions if kind not in ('performer', 'creator'))
+    denominator += .4 if any(kind in ('performer', 'creator') for kind, _, _ in dimensions) else 0
+    total = people_score = 0.0
+    for kind, weight, scores in dimensions:
+        if not scores:
+            continue
+        strength = sum(scores) / len(scores) if kind == 'tag' else max(scores)
+        if kind in ('performer', 'creator'):
+            people_score = max(people_score, weight * strength)
+        else:
+            total += weight * strength
+    return (total + people_score) / denominator if denominator else 0.0
+
+
+def preference_score(row, strengths, names, evidence, *, explain=True):
     """按候选特征匹配偏好；未知资料不加分，人物与账号只计一个身份维度。
 
     返回分数与按 zh-CN 渲染好的理由；同时把每条理由的 code 与参数写进 `row` 的 `reason_codes`、
     `reason_params`（与理由一一对应），推荐结果带着它们下发，前端按界面语言重排。
     """
-    denominator = sum(WEIGHTS[kind] for kind, values in strengths.items() if values and kind not in {"performer", "creator"})
-    denominator += .4 if strengths.get("performer") or strengths.get("creator") else 0
-    total = people_score = 0.0
+    dimensions = []
     reasons, reason_params = [], []
     for kind, values in strengths.items():
+        if not values:
+            continue
         features = row.get("entities", {}).get(kind, set())
         if kind == "era":
             features = {era(row.get("release_date"))} - {None}
         elif kind == "length":
             features = {length_band(row.get("duration"))} - {None}
         matches = features & values.keys()
-        if not matches:
+        scores = [values.get(eid, 0) for eid in features] if matches else []
+        dimensions.append((kind, WEIGHTS[kind], scores))
+        if not matches or not explain:
             continue
-        scores = [values.get(eid, 0) for eid in features]
-        strength = sum(scores) / len(scores) if kind == "tag" else max(scores)
-        if kind in {"performer", "creator"}:
-            people_score = max(people_score, .4 * strength)
-        else:
-            total += WEIGHTS[kind] * strength
         # 证据来源是 id，按显示名排序，与改成 code 之前的先后一致。
         sources = sorted((taste_phrase(f"taste.evidence.{source}", fallback=source) for source in
                           {source for eid in matches for source in evidence[kind][eid]}),
@@ -117,6 +131,7 @@ def preference_score(row, strengths, names, evidence):
         params = {"dimension": taste_phrase(f"taste.dimension.{kind}"), "names": labels, "sources": sources}
         reasons.append(taste_text(REASON_CODE, params))
         reason_params.append(params)
-    row["reason_codes"] = [REASON_CODE] * len(reasons)
-    row["reason_params"] = reason_params
-    return round((total + people_score) / denominator, 4) if denominator else 0.0, reasons
+    if explain:
+        row["reason_codes"] = [REASON_CODE] * len(reasons)
+        row["reason_params"] = reason_params
+    return round(_strength(dimensions), 4), reasons

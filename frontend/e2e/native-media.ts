@@ -16,6 +16,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'share-preview' ? '/performers/73'
   : action === 'resource-clean' ? '/data-cleanup/resource-sync'
+  : action === 'discoveries' ? '/jav?tab=discover'
   : action === 'new-releases' ? '/jav?tab=releases'
   : action === 'want-list' ? '/jav?tab=wants'
   : action === 'upgrade-controls' ? '/settings/library?section=' + encodeURIComponent('应用与维护')
@@ -69,6 +70,8 @@ try {
     await sharePreview();
   } else if (action === 'resource-clean') {
     await checkResources();
+  } else if (action === 'discoveries') {
+    await verifyDiscovery();
   } else if (action === 'new-releases') {
     await verifyReleases();
   } else if (action === 'want-list') {
@@ -222,6 +225,56 @@ try {
   secondSegment.resolve();
   await opened.close();
   await browser.close();
+}
+
+async function verifyDiscovery() {
+  const cards = page.getByRole('region', {name:'为你推荐', exact:true}).locator('article');
+  await cards.first().waitFor();
+  const progress = new URL('/api/jav/discoveries/metadata', page.url()).href;
+  const until = Date.now() + 16000;
+  for (;;) {
+    const state = (await (await page.request.get(progress)).json()).metadata_job;
+    if (state?.status === 'complete' && state.completed === 3) break;
+    assert.ok(Date.now() < until, JSON.stringify(state));
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  await page.reload();
+  await cards.nth(2).waitFor();
+  const read = async (scope:string, sort='taste') => {
+    const url = new URL('/api/jav/discoveries', page.url());
+    url.searchParams.set('scope', scope);
+    url.searchParams.set('sort', sort);
+    return (await page.request.get(url.href)).json();
+  };
+  const external = await read('external');
+  assert.equal(external.metadata_coverage,3);
+  assert.equal(external.ranking_method,'mmr');
+  assert.deepEqual(external.items.map((x: {code:string})=>x.code), ['PCHX-701','FC2-PPV-3701252','259LUXU-891']);
+  assert.deepEqual(external.items.map((x: {rank:number})=>x.rank), [1,2,3]);
+  assert.ok(external.items[0].score > external.items[1].score);
+  assert.ok(external.items.every((x: {reason_codes:string[]})=>x.reason_codes.length));
+  const local = await read('library');
+  assert.equal(local.items.length, 1);
+  assert.equal(local.items[0].code, 'PCHX-880');
+  assert.equal(local.items[0].asset_id, 1);
+  await page.screenshot({path:join(artifacts,'discovery-remote.png')});
+  const score = page.getByRole('button',{name:'按来源评分排序',exact:true});
+  const sorted = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/jav/discoveries' && url.searchParams.get('sort') === 'source_score';
+  });
+  await score.click();
+  await page.getByRole('radio', {name:'降序', exact:true}).click();
+  const byScore = await (await sorted).json();
+  assert.equal(byScore.ranking_method, 'field-sort');
+  assert.deepEqual(byScore.items.map((x:{source_score:number})=>x.source_score),[5,4,3]);
+  await cards.first().getByRole('heading',{name:/FC2-PPV-3701252/}).waitFor();
+  await page.getByRole('radio',{name:'馆藏探索',exact:true}).click();
+  await page.getByRole('heading',{name:/PCHX-880/}).waitFor();
+  assert.equal(await cards.count(),1);
+  await page.screenshot({path:join(artifacts,'discovery-local.png')});
+  await page.getByRole('radio',{name:'库外发现',exact:true}).click();
+  await cards.nth(2).waitFor();
 }
 
 async function verifyReleases() {
