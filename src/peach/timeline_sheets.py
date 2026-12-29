@@ -12,17 +12,21 @@
 """
 from __future__ import annotations
 
+import errno
 import json
+import logging
 import shutil
 import sqlite3
 import stat
+import subprocess
 import tempfile
 from threading import Lock
 import time
 from pathlib import Path
 
+from . import native_media
 from .frame_capture import capture_with_retry, tile_frames
-from .fsutil import atomic_path
+from .fsutil import atomic_path, cache_paths_safe
 from .coded_text import Said
 from .jobs import DiskSpaceDenied
 from .media_io import file_stat, resolve_case_insensitive
@@ -41,10 +45,6 @@ FRAME_WIDTH = 320
 
 #: 头尾各让开一点：片头的黑场和片尾的字幕板扫过去什么都看不出来。
 EDGE_MARGIN = 0.01
-
-
-class _TileFailed(RuntimeError):
-    """拼图这一步没出成图。只在本模块内部用来跳出 `atomic_path`。"""
 
 
 def _fill_gaps(directory: Path, count: int) -> int:
@@ -92,6 +92,8 @@ def read_meta(root: Path, asset_id: int) -> dict | None:
     """已经生成过什么。读不出来当作没有：坏掉的 meta 重生成一次就好，
     比让整条链在一个残缺的 JSON 上崩掉划算。"""
     path = meta_path(root, asset_id)
+    if not cache_paths_safe(path.absolute()):
+        return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -113,12 +115,10 @@ def is_current(root: Path, asset_id: int, interval: int) -> bool:
 
 
 def build(ffmpeg: str, source: str, duration: float, root: Path, asset_id: int,
-          interval: int, *, active=lambda: True, keep_current: bool = False) -> dict:
+          interval: int, *, active=lambda: True, keep_current: bool = False, source_root=None) -> dict:
     """给一部片子生成整套时间轴图，返回写进 `meta.json` 的那份。
 
-    `active` 每帧问一次：一部三小时的片子有上千帧，中途按停就该停在这里，而不是
-    等这一部跑完。半路停下不写 meta——没有 meta 就是没做过，下一趟从头来，不会
-    留下一份「说有 700 帧、实际只有 300 帧」的索引。
+    抽帧时检查暂停、磁盘额度和取消。整套生成后才替换已有图集，取消或失败保留上次成果。
     """
     with _build_lock:
         if not active():
@@ -127,71 +127,122 @@ def build(ffmpeg: str, source: str, duration: float, root: Path, asset_id: int,
             meta = read_meta(root, asset_id)
             if meta and meta.get("interval") and is_current(root, asset_id, meta["interval"]):
                 return meta
-        return _build(ffmpeg, source, duration, root, asset_id, interval, active=active)
+        return _build(ffmpeg, source, duration, root, asset_id, interval, active=active, source_root=source_root)
 
 
 _build_lock = Lock()
 
 
-def _build(ffmpeg, source, duration, root, asset_id, interval, *, active):
+def _recover(directory: Path) -> Path:
+    """上次恰好停在移走旧目录之后，下次生成前先把它换回来。"""
+    previous = directory.with_name(f'.{directory.name}.previous')
+    if not cache_paths_safe(directory.absolute(), previous.absolute()):
+        raise OSError("invalid timeline directory")
+    if previous.exists():
+        if directory.exists():
+            shutil.rmtree(previous)
+        else:
+            previous.replace(directory)
+    return previous
+
+
+def _build(ffmpeg, source, duration, root, asset_id, interval, *, active, source_root):
     total = frame_count(duration, interval)
     if total < 2:
         return {}
-    sheets = (total + FRAMES_PER_SHEET - 1) // FRAMES_PER_SHEET
     directory = sheet_dir(root, asset_id)
-    # 整套重做，所以先清干净。换档位时新的一套通常比旧的少几张，只覆盖不清理的话，
-    # 多出来的那几张留在盘上，`is_current` 又不看它们，于是永远没人删。
-    discard(root, asset_id)
-    directory.mkdir(parents=True, exist_ok=True)
-    made = 0
-    produced = 0
-    for index in range(sheets):
-        first = index * FRAMES_PER_SHEET
-        count = min(FRAMES_PER_SHEET, total - first)
-        temporary = Path(tempfile.mkdtemp(prefix="timeline_"))
+    previous = _recover(directory)
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    local = Path(source) if Path(source).is_absolute() else None
+    stamp = _stamp(local)
+    with tempfile.TemporaryDirectory(prefix=".timeline-", dir=directory.parent) as temp:
+        staged = Path(temp)
         try:
-            slots = 0
-            for offset in range(count):
-                if not active():
-                    return {}
-                # 帧号乘间隔就是它在片子里的秒数，前端按同一条式子反算。头尾各让开
-                # 一点，靠 EDGE_MARGIN 把采样点往里推，不改这条对应关系的斜率。
-                timestamp = (first + offset) * interval + duration * EDGE_MARGIN
-                if timestamp >= duration:
-                    break
-                slots = offset + 1
-                capture_with_retry(ffmpeg, source, timestamp,
-                                   temporary / f"s{offset:03d}.jpg",
-                                   width=FRAME_WIDTH, timeout=20)
-            captured = _fill_gaps(temporary, slots)
+            meta = _render(ffmpeg, source, duration, staged, asset_id, interval, total, active, source_root)
+        except _Stopped:
+            return {}
+        if not meta or not active() or stamp != _stamp(local):
+            return {}
+        if not cache_paths_safe(directory.absolute(), previous.absolute()):
+            raise OSError("invalid timeline directory")
+        if directory.exists():
+            directory.replace(previous)
+        try:
+            sheet_dir(staged, asset_id).replace(directory)
+        except OSError:
+            if previous.exists():
+                previous.replace(directory)
+            raise
+        if previous.exists():
+            shutil.rmtree(previous)
+        return meta
+
+
+def _stamp(path):
+    if path is None:
+        return None
+    stat = file_stat(path)
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+class _Stopped(Exception):
+    """只中止这一套暂存图，任务本身的取消和磁盘限额由上层处理。"""
+
+
+def _render(ffmpeg, source, duration, root, asset_id, interval, total, active, source_root):
+    def checkpoint():
+        if not active():
+            raise _Stopped
+
+    worker = native_media.executable() if Path(source).is_absolute() and Path(ffmpeg).is_absolute() else None
+    if worker is not None:
+        from .hardware_transcode import frame_decode_options
+        decode = frame_decode_options(ffmpeg, source)
+        source_root = source_root or Path(source).parent
+    made = produced = 0
+    for index in range((total + FRAMES_PER_SHEET - 1) // FRAMES_PER_SHEET):
+        checkpoint()
+        with tempfile.TemporaryDirectory(prefix="timeline_") as temporary:
+            if worker is not None:
+                captured = native_media.timeline_page(worker, ffmpeg, source, source_root, duration,
+                                                      interval, index, decode, temporary, checkpoint)
+            else:
+                captured = _legacy_page(ffmpeg, source, duration, interval, total, index, Path(temporary), checkpoint)
             if captured < 2:
-                # 末张可能一格都排不进（`EDGE_MARGIN` 把最后一个采样点推过了片尾）。
-                # 前面已经出了图就到此为止，别把整套连同已成的几十张一起作废。
                 if produced:
                     break
                 return {}
-            rows = (captured + COLUMNS - 1) // COLUMNS
-            try:
-                with atomic_path(sheet_path(root, asset_id, index)) as destination:
-                    if not tile_frames(ffmpeg, str(temporary / "s%03d.jpg"),
-                                       COLUMNS, rows, destination):
-                        # 拼不出来就让 `atomic_path` 按异常路径收尾：正常退出它会去
-                        # 替换目标，而这时那个临时文件要么不存在要么是半张。
-                        raise _TileFailed
-            except _TileFailed:
-                return {}
+            checkpoint()
+            with atomic_path(sheet_path(root, asset_id, index)) as destination:
+                shutil.copyfile(Path(temporary) / 'contact.jpg', destination)
             made += captured
             produced += 1
-        finally:
-            shutil.rmtree(temporary, ignore_errors=True)
-    # `frames` 是连续的格子数，末张的行数由它反算（`ceil(余数 / columns)`）：那一张
-    # 通常不满 10 行，按 `rows` 去算格子位置会在图外面取到空白。
     meta = {"interval": int(interval), "frames": made, "sheets": produced,
             "columns": COLUMNS, "rows": ROWS, "frame_width": FRAME_WIDTH,
             "made_at": time.time()}
     with atomic_path(meta_path(root, asset_id)) as destination:
         destination.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     return meta
+
+
+def _legacy_page(ffmpeg, source, duration, interval, total, index, temporary, checkpoint):
+    first = index * FRAMES_PER_SHEET
+    slots = 0
+    for offset in range(min(FRAMES_PER_SHEET, total - first)):
+        checkpoint()
+        timestamp = (first + offset) * interval + duration * EDGE_MARGIN
+        if timestamp >= duration:
+            break
+        slots = offset + 1
+        capture_with_retry(ffmpeg, source, timestamp, temporary / f"s{offset:03d}.jpg",
+                           width=FRAME_WIDTH, timeout=20)
+    captured = _fill_gaps(temporary, slots)
+    if captured < 2:
+        return 0
+    rows = (captured + COLUMNS - 1) // COLUMNS
+    if not tile_frames(ffmpeg, str(temporary / "s%03d.jpg"), COLUMNS, rows, temporary / 'contact.jpg'):
+        raise _Stopped
+    return captured
 
 
 #: 本机磁盘上的片子才预生成。这个清单是判据也是文案依据，改它就是改功能范围。
@@ -225,9 +276,23 @@ def pending(db_path: Path | str, interval: int, *, limit: int = 0) -> list[tuple
         connection.close()
 
 
+def _local_source(path, filesystem):
+    """按当前媒体根核对账本路径。挂载翻译和大小写匹配仍走带期限的读取进程。"""
+    from .timeline_sources import authorized_root
+    try:
+        source = Path(resolve_case_insensitive(path))
+        if stat.S_ISREG(file_stat(source).st_mode):
+            root = authorized_root(source, filesystem)
+            if root is not None:
+                return source, root
+    except OSError:
+        return None
+    return None
+
+
 def generate_library(db_path: Path | str, root: Path, interval: int, *, ffmpeg: str,
                      report=lambda **fields: None, active=lambda: True,
-                     guard=None, limit: int = 0, resume_state=None, checkpoint=lambda **fields: None) -> dict:
+                     guard=None, limit: int = 0, resume_state=None, checkpoint=lambda **fields: None, filesystem=None) -> dict:
     """按队列逐部生成，返回这一趟的计数。
 
     失败不中断：一部片子解不出来（源坏了、时长记错、编码器不认）是它自己的事，
@@ -268,19 +333,13 @@ def generate_library(db_path: Path | str, root: Path, interval: int, *, ffmpeg: 
             save(asset_id)
             report(**state)
             continue
-        # 账本路径是 Windows 形态，而挂载层可能是大小写敏感的：这一步同时管翻译和
-        # 大小写救回，和抽帧脚本走的是同一份判据。两步都在带期限的读取子进程里做，
-        # 挂死的盘只让这一部记失败。
-        try:
-            source = Path(resolve_case_insensitive(path))
-            regular = stat.S_ISREG(file_stat(source).st_mode)
-        except OSError:
-            regular = False
-        if not regular:
+        located = _local_source(path, filesystem)
+        if located is None:
             state["failed"] += 1
             report(**state)
             continue
         from .timeline_sources import discover
+        source, source_root = located
         if discover(source, float(duration or 0)) is not None:
             state['skipped'] += 1
             save(asset_id)
@@ -294,11 +353,23 @@ def generate_library(db_path: Path | str, root: Path, interval: int, *, ffmpeg: 
             return True
         try:
             made = build(ffmpeg, str(source), float(duration or 0), root, int(asset_id),
-                         interval, active=frame_active)
+                         interval, active=frame_active, source_root=source_root)
         except DiskSpaceDenied as exc:
             state['done'] -= 1
             state['stopped'] = Said(exc.code, exc.params)
             report(**state)
+            break
+        except InterruptedError:
+            raise
+        except (native_media.WorkerError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                raise
+            logging.getLogger(__name__).warning("Timeline generation failed for asset %s (%s)",
+                                               asset_id, type(exc).__name__)
+            made = {}
+        if not made and not active():
+            state["done"] -= 1
+            state["stopped"] = STOPPED_BY_USER
             break
         if made:
             state["made"] += 1
@@ -311,4 +382,6 @@ def generate_library(db_path: Path | str, root: Path, interval: int, *, ffmpeg: 
 
 def discard(root: Path, asset_id: int) -> None:
     """删掉一部片子的整套图。关掉采集时按它清退，产物不留在盘上。"""
-    shutil.rmtree(sheet_dir(root, asset_id), ignore_errors=True)
+    directory = sheet_dir(root, asset_id)
+    if cache_paths_safe(directory.absolute()):
+        shutil.rmtree(directory, ignore_errors=True)

@@ -46,7 +46,7 @@ try {
   } else if (action === 'pictures') {
     await pictures();
   } else {
-    assert.ok(action === 'play' || action === 'seek' || action === 'hls' || action === 'captions');
+    assert.ok(action === 'play' || action === 'seek' || action === 'hls' || action === 'captions' || action === 'timeline');
     const slices = new Set<string>();
     if (action === 'hls') {
       page.on('response', response => {
@@ -65,6 +65,7 @@ try {
     const card = page.locator('#grid [data-media-card]').filter({ hasText: /fourthmovie/i });
     await card.waitFor();
     await page.screenshot({ path: join(artifacts, 'search.png') });
+    if (action === 'timeline') await hoverMovie(card);
     const plan = action === 'hls'
       ? page.waitForResponse(response => new URL(response.url()).pathname === '/api/stream-plan')
       : undefined;
@@ -85,6 +86,8 @@ try {
       assert.equal(first.segments, 2);
       await seekAndResume(card, video, first.src);
       assert.equal(slices.size, 2);
+    } else if (action === 'timeline') {
+      await timelinePreview(video);
     } else if (action === 'captions') {
       await importCaptions(card, video);
     } else if (action === 'seek') {
@@ -216,6 +219,79 @@ async function width(locator: Locator) {
     await img.decode();
     return img.naturalWidth;
   });
+}
+
+async function hoverMovie(card: Locator) {
+  page.setDefaultTimeout(15_000);
+  const picture = card.locator('[data-media-pic]');
+  const preview = card.locator('video.hv[data-playing]');
+  await picture.hover();
+  await preview.waitFor();
+  const playing = await preview.evaluate((v: HTMLVideoElement) => ({
+    path: new URL(v.src).pathname, muted: v.muted, width: v.videoWidth,
+  }));
+  assert.equal(playing.path, '/stream');
+  assert.ok(playing.muted && playing.width > 0);
+  await page.screenshot({ path: join(artifacts, 'hover.png') });
+  await page.locator('#q').hover();
+  await card.locator('video.hv').waitFor({ state: 'detached' });
+}
+
+async function timelinePreview(video: Locator) {
+  await page.locator('#stage media-play-button').click();
+  await page.waitForFunction(() => document.querySelector<HTMLVideoElement>('#stage video.vjs-tech')?.paused);
+  const progress = page.locator('#stage .vjs-progress-control');
+  const preview = progress.locator('[data-player-seek-preview]');
+  const image = preview.locator('img');
+  const box = await progress.boundingBox();
+  assert.ok(box);
+  const point = (ratio: number) => page.mouse.move(box.x + box.width * ratio, box.y + box.height / 2);
+  const first = (url: URL) => url.pathname === '/timeline' && url.searchParams.get('s') === '0';
+  const requested = page.waitForRequest(req => first(new URL(req.url())));
+  const returned = page.waitForResponse(res => first(new URL(res.url())));
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve });
+  await page.route(first, async route => {
+    await held;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await point(0.2);
+    await requested;
+    await video.hover();
+  } finally {
+    release();
+  }
+  assert.equal((await returned).status(), 200);
+  await image.evaluate((node: HTMLImageElement) => node.decode());
+  assert.ok(await preview.isHidden(), '指针已离开，迟到的帧不能再弹出');
+  for (const [slot, ratio] of [0.2, 0.8].entries()) {
+    await point(ratio);
+    await preview.waitFor();
+    await page.waitForFunction(wanted => {
+      const img = document.querySelector<HTMLImageElement>('#stage [data-player-seek-preview] img');
+      return img?.complete && img.naturalWidth > 0 && new URL(img.src).searchParams.get('s') === String(wanted);
+    }, slot);
+    const result = await image.evaluate((node: HTMLImageElement) => {
+      const pixel = document.createElement('canvas').getContext('2d')!;
+      pixel.drawImage(node, 0, 0);
+      const [red, , blue] = pixel.getImageData(75, 50, 1, 1).data;
+      return { source: node.src, width: node.naturalWidth, height: node.naturalHeight, red, blue };
+    });
+    assert.equal(new URL(result.source).searchParams.get('source'), 'webvtt');
+    assert.equal(result.width, 320);
+    assert.equal(result.height, 180);
+    assert.ok(slot === 0 ? result.red! > result.blue! + 100 : result.blue! > result.red! + 100);
+    const head = await page.request.head(result.source);
+    assert.equal(head.status(), 200);
+    const tag = head.headers().etag;
+    assert.ok(tag);
+    assert.equal((await page.request.get(result.source, { headers: { 'If-None-Match': tag } })).status(), 304);
+    await page.screenshot({ path: join(artifacts, slot ? 'timeline-end.png' : 'timeline-start.png') });
+  }
+  await video.hover();
+  await preview.waitFor({ state: 'hidden' });
+  await closePlayback();
 }
 
 async function pauseAndSeek(video: Locator) {

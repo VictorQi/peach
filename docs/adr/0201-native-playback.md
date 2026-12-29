@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0201-native-playback.md sha256:0df1b36e0f14 -->
+<!-- translated-from: docs/zh-CN/adr/0201-native-playback.md sha256:7166ea6329ae -->
 
 # ADR-0201 Keep conversion choices and cancellation in the player session
 
@@ -24,6 +24,10 @@ Each Rust job distinguishes pending, running, cancelled before start, stopping a
 The same Rust matcher serves scans and the player. It prioritizes an exact stem and then at most three known suffixes. Unresolved matches use the existing catalog-code rule. Language tokens and stable identities still come from the catalog. The local directory and each file are opened relative to the approved root. The file limit of 4 MiB also applies to growth after opening. A stalled mount must leave ledger entries visible and must not cache a timeout.
 
 Decode a byte-order mark first, then strict UTF-8, GBK, Big5 and Shift_JIS. Keep SubRip timing, ASS field order, embedded commas and basic WebVTT markup. A bitmap or unknown encoding retains its original reason. The player uses existing browser text tracks and the first optional audio stream during conversion. It has no separate audio selector. Imported text and offsets use the existing per-video manifest and its single writer.
+
+## Preview frames
+
+Check the current media root before cache lookup. Limit each index to 4 MiB and 20,000 frames. Resolve images relative to the movie directory and read only the BIF index and requested frame. Concurrent cold requests share work. Clearing the cache prevents late publication. A complete staging directory replaces the previous sheets, which survive cancellation. Rollback restores the earlier parser and builder using the same cache format.
 
 ## Verification and rollback
 

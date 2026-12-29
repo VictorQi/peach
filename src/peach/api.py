@@ -811,6 +811,7 @@ def create_app(
         settings.snapshot_root,
     )
     media_engine = MediaEngine(repository, filesystem)
+    contract.timeline_filesystem = filesystem
     preview_service = PreviewService(
         repository, resolver, settings.snapshot_root, settings.poster_root,
         settings.avatar_root, settings.logo_root,

@@ -67,7 +67,8 @@ def stalled_mount(*roots, timeout: float = 0.2):
     with contextlib.ExitStack() as stack:
         # 扩展直接调系统文件接口，Python 的 os.stat / scandir 拦不到这一层。
         if (module := native_stream.extension()) is not None:
-            for name in ('caption_list', 'caption_read'):
+            for name in ('caption_list', 'caption_read', 'preview_index', 'preview_size', 'preview_jpeg',
+                         'bif_index', 'bif_jpeg'):
                 stack.enter_context(patch.object(module, name, stalled_native(getattr(module, name))))
         stack.enter_context(patch.object(media_io, "REQUEST_TIMEOUT_SECONDS", timeout, create=True))
         stack.enter_context(patch("os.stat", stat))

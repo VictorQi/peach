@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import Future
 from pathlib import Path
 
 from . import media_io, timeline_sheets, timeline_sources
@@ -89,26 +90,42 @@ class _TimedCache:
     def __init__(self, *, maxsize: int, ttl: float):
         self._maxsize, self._ttl = maxsize, ttl
         self._items: OrderedDict = OrderedDict()
+        self._pending: dict[tuple, Future] = {}
         self._lock = threading.Lock()
 
     def get(self, key, compute):
-        now = time.monotonic()
         with self._lock:
             hit = self._items.get(key)
-            if hit is not None and now - hit[0] < self._ttl:
+            if hit is not None and time.monotonic() - hit[0] < self._ttl:
                 self._items.move_to_end(key)
                 return hit[1]
-        value = compute()
-        with self._lock:
-            self._items[key] = (now, value)
-            self._items.move_to_end(key)
-            while len(self._items) > self._maxsize:
-                self._items.popitem(last=False)
-        return value
+            pending = self._pending.get(key)
+            if pending is None:
+                task = self._pending[key] = Future()
+        if pending is not None:
+            return pending.result(timeout=media_io.REQUEST_TIMEOUT_SECONDS)
+        try:
+            value = compute()
+            with self._lock:
+                if self._pending.get(key) is task:
+                    self._items[key] = (time.monotonic(), value)
+                    self._items.move_to_end(key)
+                    while len(self._items) > self._maxsize:
+                        self._items.popitem(last=False)
+            task.set_result(value)
+            return value
+        except BaseException as error:
+            task.set_exception(error)
+            raise
+        finally:
+            with self._lock:
+                if self._pending.get(key) is task:
+                    del self._pending[key]
 
     def clear(self) -> None:
         with self._lock:
             self._items.clear()
+            self._pending.clear()
 
 
 #: 视频旁新放进去的预览最多晚这么久出现；键里有账本路径与时长，换了文件当场重配。
@@ -130,24 +147,20 @@ def external_timeline(contract, asset_id: int) -> timeline_sources.Timeline | No
         return None
     raw, duration = str(row[0]), float(row[1] or 0)
 
-    def pair():
-        from .media import normalized_path
-        source = normalized_path(raw)
-        # SMB 来源没有本机目录可列，旁边的预览文件读不到。
-        return timeline_sources.discover(source, duration) if isinstance(source, Path) else None
+    from .media import bounded_normalized_path
 
-    def read():
-        from .media import absolute_path
-        try:
-            return media_io.bounded(media_io.mount_key(absolute_path(raw)), pair)
-        except TimeoutError:
-            # 网盘答不上不记进缓存：记了这段时间里就一直当作没有预览。
-            raise
-        except (OSError, TypeError, ValueError):
-            return None
     try:
-        result = _SIDECARS.get((asset_id, raw, duration), read)
-    except TimeoutError:
+        source = bounded_normalized_path(raw)
+        if not isinstance(source, Path):
+            return None
+        root = timeline_sources.authorized_root(source, getattr(contract, 'timeline_filesystem', None))
+        if root is None:
+            return None
+        # 先确认本次授权，再查询具体库和目录的缓存。超时不记为「没有」。
+        key = (getattr(contract, 'timeline_root', None), root, asset_id, raw, duration)
+        result = _SIDECARS.get(key, lambda: media_io.bounded(
+            media_io.mount_key(source), timeline_sources.discover, source, duration))
+    except (OSError, TypeError, ValueError):
         return None
     return result if isinstance(result, timeline_sources.Timeline) else None
 
@@ -157,7 +170,8 @@ def external_frame(contract, timeline: timeline_sources.Timeline, number: int) -
     if not 0 <= number < len(timeline.frames):
         return None
     frame = timeline.frames[number]
-    key = (str(frame.path), frame.start, frame.box, frame.bif_number)
+    key = (getattr(contract, 'timeline_root', None), timeline.root, str(frame.path),
+           frame.start, frame.box, frame.bif_number)
     try:
         return _FRAMES.get(key, lambda: media_io.bounded(
             media_io.mount_key(frame.path), timeline_sources.frame_bytes, timeline, number))
@@ -212,6 +226,7 @@ def w_thumbnail_jobs(contract, body):
                             and not metadata_only(contract.follow_state_root)),
             report=lambda **fields: contract.thumbnail_job.update(job_id, **_with_progress(fields)),
             guard=guard, resume_state=contract.thumbnail_job.snapshot(),
+            filesystem=getattr(contract, 'timeline_filesystem', None),
             checkpoint=lambda **fields: contract.thumbnail_job.checkpoint(job_id, **fields))
         # 磁盘触线停下来的那一轮不能记成完成：队列后面还剩几千部，而页面上「完成」
         # 和「跑完了」是同一个意思。按停是用户自己做的，不算故障。

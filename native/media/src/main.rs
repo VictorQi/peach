@@ -32,6 +32,17 @@ enum Request {
         root: PathBuf,
         cell: u8,
     },
+    Timeline {
+        tool: PathBuf,
+        source: PathBuf,
+        root: PathBuf,
+        meter: bool,
+        duration: f64,
+        interval: u32,
+        page: u32,
+        threads: Option<u8>,
+        decode: Vec<String>,
+    },
     Sheet {
         tool: PathBuf,
         source: PathBuf,
@@ -72,6 +83,12 @@ fn run() -> io::Result<()> {
             meter,
             ..
         }
+        | Request::Timeline {
+            tool,
+            source,
+            meter,
+            ..
+        }
         | Request::Sheet {
             tool,
             source,
@@ -86,7 +103,9 @@ fn run() -> io::Result<()> {
         return event(json!({"unavailable":true}));
     }
     let opened = match &request {
-        Request::Avatar { root, .. } | Request::Poster { root, .. } => {
+        Request::Avatar { root, .. }
+        | Request::Poster { root, .. }
+        | Request::Timeline { root, .. } => {
             let relative = source
                 .strip_prefix(root)
                 .map_err(|_| io::ErrorKind::InvalidInput)?;
@@ -109,6 +128,14 @@ fn run() -> io::Result<()> {
         Request::Probe { .. } => probe(&mut worker),
         Request::Avatar { .. } => sheet::avatar(&mut worker),
         Request::Poster { cell, .. } => sheet::poster(&mut worker, *cell),
+        Request::Timeline {
+            duration,
+            interval,
+            page,
+            threads,
+            decode,
+            ..
+        } => sheet::timeline(&mut worker, *duration, *interval, *page, *threads, decode),
         Request::Sheet {
             duration,
             threads,

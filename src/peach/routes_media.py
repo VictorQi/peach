@@ -908,9 +908,9 @@ def timeline(request: Request, id: int, s: int = 0, source: str = '', args: dict
             return Response(status_code=304, headers=headers)
         return response
     path = timeline_sheets.sheet_path(contract.timeline_root, id, s)
-    if id <= 0 or s < 0 or not path.is_file():
+    if not cache_paths_safe(path.absolute()) or not path.is_file():
         return JSONResponse({"error": "unavailable"}, status_code=404)
-    return _image_response(request, path, media_type="image/jpeg")
+    return _image_response(request, path, media_type="image/jpeg", root=contract.timeline_root, asset_id=id)
 
 
 @router.api_route("/cover", methods=["GET", "HEAD"])
@@ -1035,12 +1035,11 @@ def endcard_frame(request: Request, id: int, name: str, args: dict[str, str] = D
     if (id <= 0 or not name.endswith(".png") or "/" in name or "\\" in name
             or name.startswith(".")):
         return JSONResponse({"error": "invalid frame"}, status_code=400)
-    root = (request.app.state.settings.candidate_root
-            / "endcard-evidence" / str(id)).resolve()
-    path = (root / name).resolve()
-    if path.parent != root or not path.is_file():
+    root = request.app.state.settings.candidate_root / "endcard-evidence" / str(id)
+    path = root / name
+    if path.parent != root or not cache_paths_safe(path.absolute()) or not path.is_file():
         return JSONResponse({"error": "no frame"}, status_code=404)
-    response = FileResponse(path, media_type="image/png")
+    response = image_file(request.app.state, path, "image/png", root, asset_id=id)
     response.headers["Cache-Control"] = f"private, max-age={MEDIA_CACHE_SECONDS}"
     return response
 

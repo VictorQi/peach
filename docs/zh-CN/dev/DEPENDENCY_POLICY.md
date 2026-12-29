@@ -40,6 +40,8 @@ FFprobe 和 FFmpeg 沿用 Peach 选择的工具。Tokio 负责子进程、并发
 
 字幕解码沿用参考工程锁定的 [encoding_rs 0.8.44](https://crates.io/crates/encoding_rs/0.8.44)。严格解码拒绝无法映射的字节，补齐原有 GBK、Big5、Shift_JIS 对未分配区间与标点的处理。时间戳与样式复用现有 regex-automata 0.4.19。两者均可在目标平台直接编译，无需安装系统编解码器或启动其他服务。随包声明同时收录实现和 WHATWG 数据许可。
 
+静态 DASH 网格使用参考工程锁定的 [roxmltree 0.21.3](https://crates.io/crates/roxmltree/0.21.3)（MIT 或 Apache-2.0）。直接解析命名空间，限制文档大小和节点数，关闭 DTD 和外部解析。复用已有 Serde 读取本地 Jellyfin 数据。
+
 实体图沿用相同的目录权限与图像依赖。启用 image 已有的 ICO 读取功能以测量厂牌图标。peach-picture 复用 peach-read 按目录句柄打开图片与类型旁车，不增加第三方依赖。
 
 ## 许可证兼容

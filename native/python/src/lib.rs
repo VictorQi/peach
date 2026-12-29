@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod timeline;
 use peach_read::reader::{Layout, Reader, Stamp};
 use peach_read::{Form, RangeError, parse};
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
@@ -277,6 +278,22 @@ impl CaptionRules {
 mod _peach_native {
     #[pymodule_export]
     use super::CaptionRules;
+    #[pymodule_export]
+    use super::timeline::bif_index;
+    #[pymodule_export]
+    use super::timeline::bif_jpeg;
+    #[pymodule_export]
+    use super::timeline::preview_grid;
+    #[pymodule_export]
+    use super::timeline::preview_index;
+    #[pymodule_export]
+    use super::timeline::preview_jpeg;
+    #[pymodule_export]
+    use super::timeline::preview_manifest;
+    #[pymodule_export]
+    use super::timeline::preview_size;
+    #[pymodule_export]
+    use super::timeline::preview_vtt;
 
     #[pyfunction]
     fn preferred_chinese(languages: Vec<String>) -> Option<usize> {

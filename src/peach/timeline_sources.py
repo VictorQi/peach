@@ -14,7 +14,7 @@ from xml.etree import ElementTree as ET
 import m3u8
 from PIL import Image
 
-from . import bif, media_io
+from . import bif, media_io, native_stream
 
 MAX_INDEX_BYTES = 4 * 1024 * 1024
 MAX_FRAMES = 20000
@@ -45,7 +45,11 @@ class Timeline:
                 'cues': [[frame.start, frame.end] for frame in self.frames]}
 
 
-def _text(path: Path) -> str:
+def _text(path: Path, root: Path) -> str:
+    if (module := native_stream.extension()) is not None:
+        return module.preview_index(root, path.relative_to(root), MAX_INDEX_BYTES)
+    if not _inside(path, root):
+        raise ValueError('invalid preview index')
     with path.open('rb') as stream:
         data = stream.read(MAX_INDEX_BYTES + 1)
     if len(data) > MAX_INDEX_BYTES:
@@ -67,7 +71,11 @@ def _local(base: Path, name: str, root: Path) -> Path:
     return path
 
 
-def _size(path: Path) -> tuple[int, int]:
+def _size(path: Path, root: Path) -> tuple[int, int]:
+    if (module := native_stream.extension()) is not None:
+        return module.preview_size(root, path.relative_to(root))
+    if not _inside(path, root):
+        raise ValueError('invalid preview image')
     if path.suffix.lower() not in IMAGE_SUFFIXES or path.stat().st_size > MAX_IMAGE_BYTES:
         raise ValueError("invalid preview image format or size")
     with Image.open(path) as image:
@@ -76,7 +84,7 @@ def _size(path: Path) -> tuple[int, int]:
         return image.size
 
 
-def _timeline(source: str, frames: list[Frame], *, estimated: bool = False) -> Timeline | None:
+def _timeline(source: str, frames: list[Frame], root: Path, *, estimated: bool = False) -> Timeline | None:
     if not frames or len(frames) > MAX_FRAMES:
         return None
     previous = -1.0
@@ -90,12 +98,12 @@ def _timeline(source: str, frames: list[Frame], *, estimated: bool = False) -> T
             continue
         size = sizes.setdefault(frame.path, None)
         if size is None:
-            size = sizes[frame.path] = _size(frame.path)
+            size = sizes[frame.path] = _size(frame.path, root)
         if frame.box:
             x, y, width, height = frame.box
             if min(x, y) < 0 or min(width, height) <= 0 or x + width > size[0] or y + height > size[1]:
                 return None
-    return Timeline(source, tuple(frames), estimated)
+    return Timeline(source, tuple(frames), estimated, root)
 
 
 def _seconds(value: str) -> float:
@@ -108,7 +116,14 @@ def _seconds(value: str) -> float:
 
 
 def read_vtt(path: Path, root: Path) -> Timeline | None:
-    text = _text(path).replace('\r\n', '\n').replace('\r', '\n')
+    text = _text(path, root)
+    if (module := native_stream.extension()) is not None:
+        cues = module.preview_vtt(text)
+        if not cues:
+            return None
+        frames = [Frame(start, end, path.parent / name, box) for start, end, name, box in cues]
+        return _timeline('webvtt', frames, root)
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
     if not re.match(r'^WEBVTT(?:[ \t].*)?\n', text):
         return None
     frames = []
@@ -137,7 +152,7 @@ def read_vtt(path: Path, root: Path) -> Timeline | None:
         frames.append(Frame(start, end, target, box))
         if len(frames) > MAX_FRAMES:
             return None
-    return _timeline('webvtt', frames)
+    return _timeline('webvtt', frames, root)
 
 
 def _grid(frames: list[Frame], path: Path, start: float, end: float,
@@ -191,10 +206,21 @@ def _dash_segments(template, ns: str, duration: float) -> list[tuple[int, int]]:
     return segments
 
 
+def _manifest(module, kind: str, path: Path, root: Path, duration: float = 0) -> Timeline | None:
+    parsed = module.preview_manifest(kind, root, path.relative_to(root), duration)
+    if parsed is None:
+        return None
+    rows, estimated = parsed
+    frames = [Frame(start, end, root / name, area) for start, end, name, area in rows]
+    return _timeline(kind, frames, root, estimated=estimated)
+
+
 def read_hls(path: Path, root: Path, *, depth: int = 0) -> Timeline | None:
+    if (module := native_stream.extension()) is not None:
+        return _manifest(module, 'hls', path, root)
     if depth > 2:
         return None
-    playlist = m3u8.loads(_text(path))
+    playlist = m3u8.loads(_text(path, root))
     for alternative in playlist.image_playlists:
         child = _local(path.parent, alternative.uri, root)
         found = read_hls(child, root, depth=depth + 1)
@@ -222,7 +248,7 @@ def read_hls(path: Path, root: Path, *, depth: int = 0) -> Timeline | None:
         else:
             frames.append(Frame(start, end, target))
         start = end
-    return _timeline('hls', frames)
+    return _timeline('hls', frames, root)
 
 
 def _duration(value: str | None) -> float:
@@ -273,7 +299,7 @@ def _dash_representation(representation, adaptation, parent: Path, root: Path,
         name = _dash_name(template.get('media', ''), representation.get('id', ''),
                           first + index, timestamp, representation.get('bandwidth', ''))
         target = _local(directory, name, root)
-        image_width, image_height = _size(target)
+        image_width, image_height = _size(target, root)
         if image_width % columns or image_height % rows:
             return None
         point = start + (timestamp - offset) / scale
@@ -289,7 +315,9 @@ def _dash_representation(representation, adaptation, parent: Path, root: Path,
 
 
 def read_dash(path: Path, root: Path) -> Timeline | None:
-    text = _text(path)
+    if (module := native_stream.extension()) is not None:
+        return _manifest(module, 'dash', path, root)
+    text = _text(path, root)
     if '<!DOCTYPE' in text.upper() or '<!ENTITY' in text.upper():
         return None
     document = ET.fromstring(text)
@@ -330,11 +358,18 @@ def read_dash(path: Path, root: Path) -> Timeline | None:
                 break
             if found:
                 break
-    return _timeline('dash', frames)
+    return _timeline('dash', frames, root)
 
 
 def read_bif(path: Path, duration: float) -> Timeline | None:
-    index = bif.read_index(path)
+    module = native_stream.extension()
+    if module is None:
+        index = bif.read_index(path)
+    else:
+        entries = module.bif_index(path.parent, Path(path.name))
+        if entries is None:
+            return None
+        index = bif.BifIndex(path, tuple(bif.BifFrame(*row) for row in entries))
     if index is None or len(index.frames) > MAX_FRAMES:
         return None
     frames = []
@@ -342,10 +377,12 @@ def read_bif(path: Path, duration: float) -> Timeline | None:
         end = (index.frames[number + 1].timestamp if number + 1 < len(index.frames)
                else duration if duration > frame.timestamp else frame.timestamp + 10)
         frames.append(Frame(frame.timestamp, end, path, bif_index=index, bif_number=number))
-    return _timeline('bif', frames)
+    return _timeline('bif', frames, path.parent)
 
 
 def read_jellyfin(directory: Path, duration: float) -> Timeline | None:
+    if (module := native_stream.extension()) is not None:
+        return _manifest(module, 'jellyfin', directory, directory.parent.parent, duration)
     match = re.fullmatch(r'(\d+) - (\d+)x(\d+)', directory.name)
     if not match or not duration > 0:
         return None
@@ -361,7 +398,7 @@ def read_jellyfin(directory: Path, duration: float) -> Timeline | None:
     interval, count, estimated = 10.0, math.ceil(duration / 10), True
     metadata = directory / 'trickplay.json'
     if metadata.is_file() and _inside(metadata, directory.parent.parent):
-        data = json.loads(_text(metadata))
+        data = json.loads(_text(metadata, directory.parent.parent))
         interval = float(data['Interval']) / 1000
         count = int(data['ThumbnailCount'])
         if (int(data['Width']), int(data['TileWidth']), int(data['TileHeight'])) != (width, columns, rows):
@@ -371,7 +408,7 @@ def read_jellyfin(directory: Path, duration: float) -> Timeline | None:
         return None
     frames = []
     for page, path in enumerate(paths):
-        image_width, image_height = _size(path)
+        image_width, image_height = _size(path, directory.parent.parent)
         if image_width != width * columns or image_height % rows:
             return None
         start = page * columns * rows * interval
@@ -379,7 +416,7 @@ def read_jellyfin(directory: Path, duration: float) -> Timeline | None:
         if end <= start:
             return None
         _grid(frames, path, start, end, interval, columns, rows, width, image_height // rows)
-    return _timeline('jellyfin', frames, estimated=estimated)
+    return _timeline('jellyfin', frames, directory.parent.parent, estimated=estimated)
 
 
 def _real(path: Path) -> Path:
@@ -391,7 +428,28 @@ def _real(path: Path) -> Path:
 
 
 def _inside(path: Path, root: Path) -> bool:
-    return _real(path).is_relative_to(_real(root))
+    path, root = _real(path), _real(root)
+    if not path.is_relative_to(root):
+        return False
+    if os.name == 'nt':
+        # 映射盘保留盘符。逐级拒绝目录联接和符号链接，避免将另一座库当作当前目录。
+        current = root
+        for part in path.relative_to(root).parts:
+            current /= part
+            if current.is_symlink() or current.is_junction():
+                return False
+    return True
+
+
+def authorized_root(source: Path, filesystem) -> Path | None:
+    """读取缓存索引或调度本机抽帧前，用当前文件系统核对影片所在目录。"""
+    from .platform import within_root
+    if filesystem is None:
+        return source.parent
+    root = next((folder for folder in filesystem.allowed_roots if within_root(source, folder)), None)
+    if root is None or not media_io.bounded(media_io.mount_key(source), _inside, source.parent, root):
+        return None
+    return root
 
 
 def _listed(entries: dict, root: Path, name: str, *, directory: bool = False) -> Path | None:
@@ -466,16 +524,37 @@ def discover(video: Path, duration: float) -> Timeline | None:
 
 
 def frame_bytes(timeline: Timeline, number: int) -> bytes | None:
-    """只读取所需图片并裁切，不启动 FFmpeg 或访问视频内容。"""
+    """和其他图片共用解码名额，不启动 FFmpeg 或访问视频内容。"""
+    from .picture import DECODE_SLOTS
+    if not DECODE_SLOTS.acquire(timeout=media_io.REQUEST_TIMEOUT_SECONDS):
+        raise TimeoutError
+    try:
+        return _frame_bytes(timeline, number)
+    finally:
+        DECODE_SLOTS.release()
+
+
+def _frame_bytes(timeline: Timeline, number: int) -> bytes | None:
     if not 0 <= number < len(timeline.frames):
         return None
     frame = timeline.frames[number]
     try:
-        if timeline.root is not None and not _inside(frame.path, timeline.root):
+        root = timeline.root or frame.path.parent
+        if (module := native_stream.extension()) is not None:
+            name = frame.path.relative_to(root)
+            if frame.bif_index is not None:
+                items = frame.bif_index.frames
+                if not 0 <= frame.bif_number < len(items):
+                    return None
+                item = items[frame.bif_number]
+                return module.bif_jpeg(root, name, len(items), frame.bif_number,
+                                       (item.timestamp, item.offset, item.length))
+            return module.preview_jpeg(root, name, frame.box)
+        if not _inside(frame.path, root):
             return None
         if frame.bif_index is not None:
             return bif.read_frame(frame.bif_index, frame.bif_number)
-        _size(frame.path)
+        _size(frame.path, root)
         with Image.open(frame.path) as image:
             if frame.box:
                 x, y, width, height = frame.box

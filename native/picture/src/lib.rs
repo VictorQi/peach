@@ -2,6 +2,7 @@
 //! Produce images in memory. The host owns access, generation checks and atomic publication.
 
 pub mod artwork;
+pub mod timeline;
 
 use image::{
     DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, Limits,

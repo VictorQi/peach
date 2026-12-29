@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:2f61493107b8 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:d77c0589d45b -->
 
 # Peach Native migration matrix
 
@@ -18,7 +18,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 2 | `portrait` | Load people and organization images | 6 / 12 | picture | Original UI verified |
 | 2 | `hls` | Plan playback, transcode and cancel sessions | 4 / 0 | read | Original UI verified |
 | 2 | `captions` | Switch audio and subtitle tracks | 7 / 3 | hls | Original UI verified |
-| 2 | `timeline` | Preview the timeline and hover cards | 1 / 4 | picture, hls | Pending analysis |
+| 2 | `timeline` | Preview the timeline and hover cards | 1 / 4 | picture, hls | Original UI verified |
 | 2 | `resume` | Restore playback, volume and watch history | 7 / 0 | captions, timeline | Pending analysis |
 | 2 | `players` | Launch an external player and locate the file | 4 / 3 | read, resume | Pending analysis |
 | 3 | `catalog` | Browse and search within a library | 9 / 1 | players | Pending analysis |
@@ -93,3 +93,7 @@ Open an MPEG-4 Part 2 movie from the existing search results. The player request
 The original player selects a Simplified Chinese sidecar and imports UTF-16 ASS with a comma in the text. Shift it by 500 ms, close and reopen. The player restores the imported track, the actual cue start and the position at second 6. The test also checks the private manifest and exact WebVTT bytes. Container and conversion rules continue to choose the audio stream. There is no separate audio selector in the original player.
 
 `test_native_captions` covers [compatibility](../adr/0201-native-playback.md), input limits, unknown encodings, bitmap subtitles, linked directories and exact-name priority. Rust handles scoped local enumeration and reads, matching, decoding, conversion and preferred Chinese tracks. Python retains authorization, listing caches, shared terms, catalog-code fallback, ledger registration, search, SMB, memory files and unbuilt source installations.
+
+## Timeline and hover previews
+
+Leaving the original card hides the muted preview even when a frame arrives late. Scrubbing shows the expected pictures at two different points. Rust reads local WebVTT, BIF, static DASH, HLS image playlists and Jellyfin tiles, and generates preview pages at the original timestamps. Python retains authorization, source selection, scheduling, cache publication and the unbuilt fallback.

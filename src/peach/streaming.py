@@ -281,7 +281,7 @@ def image_file(state, path: Path, media_type: str | None, root: Path | None, *,
     if source is None:
         return FileResponse(path, media_type=media_type, stat_result=known, background=background)
     return BufferedFileResponse(path, media_type=media_type, stat_result=known, native_source=source,
-                                registry=state.stream_sessions, background=background)
+                                registry=getattr(state, 'stream_sessions', None), background=background)
 
 
 class BufferedFileResponse(_FileBody):

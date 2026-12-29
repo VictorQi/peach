@@ -16,6 +16,8 @@ Peach 按 GNU Affero 通用公共许可证 3.0 或更新版本发布（[LICENSE]
 
 字幕使用 [encoding_rs](https://crates.io/crates/encoding_rs)（MIT 或 Apache-2.0，另含 WHATWG 数据的 BSD-3-Clause 许可）与 [regex-automata](https://crates.io/crates/regex-automata)（MIT 或 Apache-2.0）。许可原文随包收录于 `THIRD_PARTY_NATIVE.txt`。
 
+本地 DASH 时间轴使用 [roxmltree](https://crates.io/crates/roxmltree)（MIT 或 Apache-2.0）。
+
 ## Python 运行依赖
 
 `pyproject.toml` 中 `[project.dependencies]` 的直接依赖。
