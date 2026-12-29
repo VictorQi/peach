@@ -12,6 +12,8 @@ const action = process.argv[2];
 const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
+  : action === 'review-later' ? '/review?category=creator_tags'
+  : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
   : action === 'editions' ? '/?thumb=0&sort=new&dir=asc' : '/?thumb=0';
 const opened = await visit(browser, route, VIEWPORTS[0], async page => {
@@ -40,6 +42,8 @@ try {
     assert.equal(response.status(), 200, await response.text());
     assert.equal(response.request().postDataJSON().scan_now, true);
     assert.equal((await response.json()).saved, true);
+  } else if (action === 'review-later' || action === 'review-approve') {
+    await reviewCreator();
   } else if (action === 'browse-scanning') {
     await browseDuringScan();
   } else if (action === 'resume') {
@@ -187,6 +191,41 @@ try {
   secondSegment.resolve();
   await opened.close();
   await browser.close();
+}
+
+async function reviewCreator() {
+  const first = page.locator('[data-review-key="first"]');
+  const submit = async (label: string, status: string) => {
+    const saved = page.waitForResponse(r =>
+      new URL(r.url()).pathname === '/api/review/decision' && r.request().method() === 'POST');
+    await first.getByRole('button', { name: label, exact: true }).click();
+    const response = await saved;
+    assert.equal(response.status(), 200, await response.text());
+    assert.equal(response.request().postDataJSON().status, status);
+    const result = await response.json();
+    assert.equal(result.item_key, 'first');
+    assert.equal(result.category, 'creator_tags');
+    assert.equal(result.applied_assets, status === 'approved' ? 1 : 0);
+    await first.waitFor({ state: 'detached' });
+  };
+  await first.waitFor();
+  assert.equal(await first.count(), 1);
+  assert.match(await first.innerText(), /Sample Artist/);
+  await page.screenshot({ path: join(artifacts, action + '.png') });
+  if (action === 'review-later') {
+    await submit('稍后处理', 'skipped');
+    await page.reload();
+    await page.locator('[data-review-key="second"]').waitFor();
+    assert.equal(await first.count(), 0);
+  } else {
+    await submit('恢复待处理', 'restore');
+    await page.goto(new URL('/review?category=creator_tags', page.url()).href);
+    await submit('通过', 'approved');
+    await page.reload();
+    await page.locator('[data-review-key="second"]').waitFor();
+    assert.equal(await first.count(), 0);
+    await page.screenshot({ path: join(artifacts, 'review-complete.png') });
+  }
 }
 
 async function browseDuringScan() {

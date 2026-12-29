@@ -23,6 +23,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from .config import GENERATED_DIR
+from . import native_stream
 from .fsutil import atomic_path
 from .user_messages import UserFacingError
 
@@ -249,6 +250,12 @@ def read_candidates(category: str, root: Path | None = None) -> tuple[list[dict]
     if not paths:
         return [], None, 0
     key_column = CANDIDATE_KEY[category]
+    if module := native_stream.extension():
+        entries = [row for path in paths for row in _parsed_rows(path)]
+        keys = [str(row.get(key_column) or "").strip() for row in entries]
+        positions, skipped = module.review_candidates(keys)
+        rows = [{**entries[i], "item_key": keys[i]} for i in positions]
+        return rows, _candidate_source_label(paths), skipped
     rows, skipped, seen = [], 0, set()
     for candidate_path in paths:
         for row in _parsed_rows(candidate_path):

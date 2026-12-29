@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 from uuid import uuid4
 
-from . import auto_landing_revert, interface_text
+from . import auto_landing_revert, interface_text, native_stream
 from .catalog_rules import normalise_code_key
 from .library_processing import LABELS
 from .metadata_auto_apply import VERIFIED_REPLACE_RULE, VERIFIED_UNION_RULE
@@ -67,6 +67,9 @@ def batch_time(batch: str) -> float | None:
 
 def _decisions(connection) -> list[tuple[str, str, dict]]:
     """两条规则写下、仍在的决定：（规则，item_key，note）。"""
+    if module := native_stream.extension():
+        return [(note["rule"], key, note) for key, raw in module.review_landings(connection, tuple(RULES))
+                if isinstance(note := json.loads(raw), dict) and note.get("rule") in RULES]
     found = []
     for row in connection.execute(
             "SELECT item_key,note FROM review_decision WHERE category='metadata_fields'"
@@ -231,7 +234,10 @@ def _requested(args) -> list[str]:
         keys = [str(key).strip() for key in raw]
     else:
         keys = str(raw or "").split("\n")
-    return list(dict.fromkeys(key.strip() for key in keys if key.strip()))
+    cleaned = [key.strip() for key in keys if key.strip()]
+    if module := native_stream.extension():
+        return module.review_requested(cleaned)
+    return list(dict.fromkeys(cleaned))
 
 
 def q_auto_landings(contract: WebContract, args=None):

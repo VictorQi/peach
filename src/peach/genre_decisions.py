@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from .genre_taxonomy import normalise_genre
+from . import native_stream
 from .user_messages import UserValueError
 
 
@@ -22,10 +23,14 @@ def record_genre_decision(connection, raw_genre: str, peach_tag: str | None, now
     if not key:
         raise UserValueError("errors.genreDecisions.emptyGenre")
     tag = (peach_tag or "").strip() or None
+    raw = " ".join(str(raw_genre).split())
+    if module := native_stream.extension():
+        module.review_genre(connection, key, raw, tag, now)
+        return key
     connection.execute(
         "INSERT INTO genre_decision(source_genre,raw_genre,peach_tag,decided_at) VALUES(?,?,?,?) "
         "ON CONFLICT(source_genre) DO UPDATE SET raw_genre=excluded.raw_genre,"
         "peach_tag=excluded.peach_tag,decided_at=excluded.decided_at",
-        (key, " ".join(str(raw_genre).split()), tag, now),
+        (key, raw, tag, now),
     )
     return key

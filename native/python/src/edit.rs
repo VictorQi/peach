@@ -23,7 +23,7 @@ fn check_versions(py: Python<'_>, expected: i64, rows: Revisions) -> PyResult<()
     Ok(())
 }
 
-fn revisions(db: Db<'_, '_>, sql: &str, ids: &[i64]) -> PyResult<Revisions> {
+pub(super) fn revisions(db: Db<'_, '_>, sql: &str, ids: &[i64]) -> PyResult<Revisions> {
     let mut data = Revisions::new();
     for row in db
         .call_method1("execute", (sql, ids.to_vec()))?

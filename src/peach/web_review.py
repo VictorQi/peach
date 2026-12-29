@@ -67,7 +67,7 @@ from .metadata_policy import (
 )
 from .previews import logo_key
 from .review_csv import CANDIDATE_PREFIX, candidate_root_version, read_candidates
-from . import interface_text
+from . import interface_text, native_stream
 from .user_messages import UserValueError
 
 
@@ -465,7 +465,7 @@ def _read_review_members(contract: ReviewContract, category: str):
         if category == "metadata_fields":
             rows, genre_decisions = _metadata_queue_rows(connection, rows, decisions)
         _attach_review_decisions(rows, category, decisions, genre_decisions)
-    return rows, source, skipped
+    return _visible_members(rows), source, skipped
 
 
 def _review_members(contract: ReviewContract, category: str):
@@ -475,10 +475,15 @@ def _review_members(contract: ReviewContract, category: str):
 
 
 def _review_rows(contract: ReviewContract, category: str, *, queue: str | None = 'pending') -> tuple[list[dict], str | None, int]:
-    # 计数和卡片共用精确成员；卡片附加字段只能改自己的副本。
+    cards, source, skipped = _review_cards(contract, category, queue)
+    return [row for _, row in cards], source, skipped
+
+
+def _review_cards(contract: ReviewContract, category: str, queue: str | None):
+    # 计数和卡片共用一次分类。只给选中的成员复制和装配卡片字段。
     members, source, skipped = _review_members(contract, category)
-    rows = deepcopy(_select_review_queue(members, queue))
-    has_cover = cache(lambda code: contract.cover_path(code) is not None)
+    cards = [(state, deepcopy(row)) for state, row in members if queue is None or queue == state]
+    rows = [row for _, row in cards]
     with contract.read_connection() as connection:
         if category in {"creator_tags", "western_identity"}:
             names = [str(row.get("creator") or "").strip() for row in rows]
@@ -496,6 +501,19 @@ def _review_rows(contract: ReviewContract, category: str, *, queue: str | None =
             # 为别名。复核页该显示账本认的那个名字，来源写法降为副标题。
             _use_canonical_entity_names(connection, rows)
         _attach_review_asset_context(connection, rows)
+    _review_previews(contract, category, rows)
+    return cards, source, skipped
+
+
+def _asset_preview_url(has_cover, code: str, asset_id, snapshot) -> str:
+    """主卡片和对照片优先使用相同的本地封面，其次才用九宫格。"""
+    if code and has_cover(code):
+        return f"/cover?code={quote(code)}"
+    return f"/poster?id={asset_id}&c=4" if snapshot else ""
+
+
+def _review_previews(contract: ReviewContract, category: str, rows: list[dict]) -> None:
+    has_cover = cache(lambda code: contract.cover_path(code) is not None)
     for row in rows:
         row["preview_url"] = (row.get("resolved_url") or row.get("source_url")
                               or row.get("avatar_url") or row.get("portrait_url") or "")
@@ -512,21 +530,12 @@ def _review_rows(contract: ReviewContract, category: str, *, queue: str | None =
             row["preview_url"] = f"/cover?code={quote(str(row.get('code') or ''))}"
         asset_code = str(row.get("asset_code") or row.get("code") or "")
         if row.get("asset_id"):
-            if asset_code and has_cover(asset_code):
-                row["asset_preview_url"] = f"/cover?code={quote(asset_code)}"
-            elif row.get("asset_has_snapshot"):
-                row["asset_preview_url"] = f"/poster?id={row['asset_id']}&c=4"
-            else:
-                row["asset_preview_url"] = ""
+            row["asset_preview_url"] = _asset_preview_url(
+                has_cover, asset_code, row["asset_id"], row.get("asset_has_snapshot"))
         for comparison in row.get("comparison_assets") or []:
-            comparison_code = str(comparison.get("code") or "")
-            if comparison_code and has_cover(comparison_code):
-                comparison["preview_url"] = f"/cover?code={quote(comparison_code)}"
-            elif comparison.get("snapshot_path"):
-                comparison["preview_url"] = f"/poster?id={comparison['id']}&c=4"
-            else:
-                comparison["preview_url"] = ""
-            comparison.pop("snapshot_path", None)
+            comparison["preview_url"] = _asset_preview_url(
+                has_cover, str(comparison.get("code") or ""), comparison.get("id"),
+                comparison.pop("snapshot_path", None))
         if not row.get("reason"):
             row.update(_evidence_fields(category, row))
     # 卡片左边那张脸和别处的圆头像同一条链，只是这里没有代表作可退：装了实体图才
@@ -540,7 +549,6 @@ def _review_rows(contract: ReviewContract, category: str, *, queue: str | None =
             #: 取景与索引页、资料页同一份 sidecar、同一个换算。这张脸是复核时认人的
             #: 唯一线索，几何居中把脑袋裁掉就等于没有这一格。
             row["avatar_focus"] = contract.avatar_focus(face_kind, row.get("entity_id"))
-    return rows, source, skipped
 
 
 #: 元数据里的多值字段用顿号分隔；比较时按集合而不是按字符串。
@@ -774,9 +782,15 @@ def _review_queue(row: dict) -> str | None:
     return None
 
 
-def _select_review_queue(rows: list[dict], queue: str | None) -> list[dict]:
-    return [row for row in rows if (state := _review_queue(row)) is not None
-            and (queue is None or state == queue)]
+def _visible_members(rows: list[dict]) -> list[tuple[str, dict]]:
+    if not rows:
+        return []
+    if module := native_stream.extension():
+        states = module.review_queues([(row['decision'], row['decision_note'] if row['decision'] == 'rejected' else '')
+                                       for row in rows])
+    else:
+        states = [_review_queue(row) for row in rows]
+    return [(state, row) for state, row in zip(states, rows, strict=True) if state is not None]
 
 
 def _said(code: str, **params) -> dict:
@@ -889,7 +903,7 @@ def q_review_counts(contract: ReviewContract):
     counts, sources, skipped = {}, {}, {}
     for category in REVIEW_CATEGORIES:
         rows, sources[category], skipped[category] = _review_members(contract, category)
-        counts[category] = len(_select_review_queue(rows, 'pending'))
+        counts[category] = sum(state == 'pending' for state, _ in rows)
     return dict(counts=counts, sources=sources, skipped_rows=skipped)
 
 
@@ -902,12 +916,13 @@ def q_review(contract: ReviewContract):
     groups = {key: {} for key in ('pending', 'later', 'ignored')}
     sources, skipped = {}, {}
     for category in REVIEW_CATEGORIES:
-        rows, source, dropped = _review_rows(contract, category, queue=None)
-        for row in rows:
+        cards, source, dropped = _review_cards(contract, category, None)
+        for sections in groups.values():
+            sections[category] = []
+        for state, row in cards:
             # 页面使用折叠后的 candidates；CSV 原文留在磁盘，批准仍从原文件核验。
             row.pop('candidates_json', None)
-        for key, sections in groups.items():
-            sections[category] = _select_review_queue(rows, key)
+            groups[state][category].append(row)
         sources[category] = source
         skipped[category] = dropped
     # 候选文件缺失和主键缺失都要说出来。静默的空列表会被读成「没有待复核项」。
@@ -1077,22 +1092,29 @@ def _approve_metadata_with_receipt(connection, group, candidate, now, note, expe
     candidate = _fold_genre_decisions(str(group.get("field") or ""), candidate,
                                       load_genre_decisions(connection))
     asset_ids, *_ = _landing_scope(connection, group, candidate, expected_revision)
-    marks = ",".join("?" * len(asset_ids))
-    before = {str(row["id"]): int(row["mutation_revision"]) for row in connection.execute(
-        f"SELECT id,mutation_revision FROM asset WHERE id IN ({marks})", asset_ids)}
+    module = native_stream.extension()
+    if module is not None:
+        before = module.review_versions(connection, asset_ids)
+    else:
+        marks = ",".join("?" * len(asset_ids))
+        before = {str(row["id"]): int(row["mutation_revision"]) for row in connection.execute(
+            f"SELECT id,mutation_revision FROM asset WHERE id IN ({marks})", asset_ids)}
     # 只剩待收录 genre 的标签卡：没有可写的标签，「通过」就是结案，不报「标签候选为空」（#486）。
     applied = 0 if _no_tags_left(group, candidate) else _apply_metadata_candidate(
         connection, group, candidate, now, review_owner(str(candidate.get("source") or "")),
         expected_revision=expected_revision)
-    revisions = {
-        str(row["id"]): {"before": before[str(row["id"])], "after": int(row["mutation_revision"])}
-        for row in connection.execute(
-            f"SELECT id,mutation_revision FROM asset WHERE id IN ({marks})", asset_ids)}
     provenance = json.dumps({
         "candidate_key": candidate['candidate_key'], "source": candidate.get("source"),
         "reviewed_candidate_keys": [item.get("candidate_key") for item in _parsed_candidates(group)],
         "user_note": note,
     }, ensure_ascii=False, separators=(",", ":"))
+    if module is not None:
+        rows = module.review_receipt(connection, group['item_key'], provenance, before)
+        return applied, {str(key): {"before": old, "after": new} for key, old, new in rows}
+    revisions = {
+        str(row["id"]): {"before": before[str(row["id"])], "after": int(row["mutation_revision"])}
+        for row in connection.execute(
+            f"SELECT id,mutation_revision FROM asset WHERE id IN ({marks})", asset_ids)}
     connection.execute(
         "UPDATE review_decision SET note=? WHERE category='metadata_fields' AND item_key=?",
         (provenance, group['item_key']))
@@ -1101,46 +1123,126 @@ def _approve_metadata_with_receipt(connection, group, candidate, now, note, expe
 
 def _restore_review_decision(contract: ReviewContract, category: str, item_key: str, now: str) -> dict:
     with contract.write_transaction() as connection:
-        prior = connection.execute(
-            'SELECT status,note FROM review_decision WHERE category=? AND item_key=?',
-            (category, item_key)).fetchone()
-        if prior is None or prior[0] not in {'skipped', 'rejected'} or _is_automatic({'note': prior[1]}):
-            raise UserValueError('api.review.restoreNotAllowed')
-        rows, _source, _dropped = _queue_rows(contract, category, connection)
-        if item_key not in {row['item_key'] for row in rows}:
-            raise UserValueError('api.review.restoreItemGone')
-        connection.execute(
-            'INSERT INTO review_decision_history'
-            '(category,item_key,status,reviewer,note,decided_at,restored_at) '
-            'SELECT category,item_key,status,reviewer,note,updated_at,? '
-            'FROM review_decision WHERE category=? AND item_key=?', (now, category, item_key))
-        connection.execute('DELETE FROM review_decision WHERE category=? AND item_key=?',
-                           (category, item_key))
+        def current():
+            rows, _source, _dropped = _queue_rows(contract, category, connection)
+            return any(row["item_key"] == item_key for row in rows)
+
+        if module := native_stream.extension():
+            module.review_restore(connection, category, item_key, now, current)
+        else:
+            prior = connection.execute(
+                'SELECT status,note,reviewer,updated_at FROM review_decision WHERE category=? AND item_key=?',
+                (category, item_key)).fetchone()
+            if prior is None or prior[0] not in {'skipped', 'rejected'} or _is_automatic({'note': prior[1]}):
+                raise UserValueError('api.review.restoreNotAllowed')
+            if not current():
+                raise UserValueError('api.review.restoreItemGone')
+            condition = ' WHERE category=? AND item_key=? AND status=? AND note=? AND reviewer=? AND updated_at=?'
+            values = (category, item_key, *prior)
+            archived = connection.execute(
+                'INSERT INTO review_decision_history'
+                '(category,item_key,status,reviewer,note,decided_at,restored_at) '
+                'SELECT category,item_key,status,reviewer,note,updated_at,? FROM review_decision' + condition,
+                (now, *values))
+            if archived.rowcount != 1 or connection.execute(
+                    'DELETE FROM review_decision' + condition, values).rowcount != 1:
+                raise UserValueError('api.review.restoreNotAllowed')
     contract.cache_bust()
     return {'ok': True, 'category': category, 'item_key': item_key,
             'status': 'pending', 'applied_assets': 0}
+
+
+def _creator_candidate(contract, item_key, body):
+    # 请求只能确认刚才显示的证据，作品范围在当前写事务内核对。
+    rows, _, _ = read_candidates("creator_tags", contract.candidate_root)
+    candidate = next((row for row in rows if row['item_key'] == item_key), None)
+    if candidate is None:
+        raise UserValueError("api.review.itemNotInBatch")
+    if str(candidate.get("status") or "").strip() != "candidate":
+        raise UserValueError("api.review.itemNotCandidate")
+    creator = str(candidate.get("creator") or "").strip()
+    tags = [tag.strip() for tag in str(candidate.get("tags") or "").split("|") if tag.strip()]
+    claimed_creator = str(body.get("creator", "")).strip()
+    claimed_tags = [tag.strip() for tag in str(body.get("tags", "")).split("|") if tag.strip()]
+    if (claimed_creator and claimed_creator != creator) or (claimed_tags and claimed_tags != tags):
+        raise UserValueError("api.review.submissionMismatch")
+    tags = current_tags(tags)
+    if not creator or not tags:
+        raise ValueError("approved creator review requires creator and tags")
+    return creator, tags
+
+
+def _approve_creator_tags(contract, connection, item_key, body, now):
+    creator, tags = _creator_candidate(contract, item_key, body)
+    entity = resolve_entity(connection, "creator", creator)
+    if not entity:
+        raise ValueError("creator entity not found")
+    selected = {int(value) for value in body.get("selected_ids") or []}
+    if any(value < -(1 << 63) or value >= 1 << 63 for value in selected):
+        raise ValueError("selected assets are outside the reviewed creator")
+    metadata = {"review_item": item_key}
+    payload = json.dumps(metadata, ensure_ascii=False)
+
+    def resolve_tag(tag, first):
+        entity_id = upsert_asset_entity(connection, kind='tag', name=tag, asset_id=first, role='tag',
+            source='vision_creator_review', confidence=0.6, metadata=metadata, now=now, update_entity_metadata=False)
+        if entity_id is None:
+            raise UserValueError("api.review.tagNameInvalid")
+        canonical = connection.execute('SELECT canonical_name FROM entity WHERE id=?', (entity_id,)).fetchone()[0]
+        return entity_id, canonical
+
+    if module := native_stream.extension():
+        return module.review_creator_tags(connection, entity["id"], list(selected), REVIEW_APPLY_LIMIT,
+                                          tags, resolve_tag, (payload, now))
+    available = {row[0] for row in connection.execute(
+        "SELECT DISTINCT ae.asset_id FROM asset_entity ae JOIN asset a ON a.id=ae.asset_id "
+        "WHERE ae.entity_id=? AND ae.role='creator' AND a.medium='video' AND a.disposal IS NULL",
+        (entity["id"],))}
+    if not selected <= available:
+        raise ValueError("selected assets are outside the reviewed creator")
+    if not available:
+        raise UserValueError("errors.metadataAutoApply.noMatchingAsset")
+    if not selected and len(available) > REVIEW_APPLY_LIMIT:
+        raise UserValueError("api.review.creatorOverApproveLimit",
+                             {"count": len(available), "limit": REVIEW_APPLY_LIMIT})
+    ids = sorted(selected or available)
+    for tag in tags:
+        entity_id, canonical = resolve_tag(tag, ids[0])
+        connection.executemany(
+            "INSERT OR IGNORE INTO asset_tag(asset_id,tag,confidence,source) VALUES(?,?,0.6,'vision_creator_review')",
+            [(asset_id, canonical) for asset_id in ids])
+        connection.executemany(
+            "INSERT INTO asset_entity(asset_id,entity_id,role,source,confidence,"
+            "metadata_json,first_seen_at,last_seen_at) "
+            "VALUES(?,?,'tag','vision_creator_review',0.6,?,?,?) "
+            "ON CONFLICT(asset_id,entity_id,role,source) DO UPDATE SET "
+            "confidence=excluded.confidence,metadata_json=excluded.metadata_json,"
+            "last_seen_at=excluded.last_seen_at",
+            [(asset_id, entity_id, payload, now, now) for asset_id in ids])
+    return len(ids)
+
+
+def _decision_action(category, item_key, status):
+    if module := native_stream.extension():
+        return module.review_action(category, item_key, status)
+    if category not in REVIEW_CATEGORIES:
+        raise ValueError("invalid review category")
+    if not item_key or status not in {"approved", "rejected", "skipped", "restore"}:
+        raise ValueError("invalid review decision")
+    if status == 'restore':
+        return 'restore'
+    return category if status == 'approved' else 'record'
 
 
 def w_review_decision(contract: ReviewContract, body):
     category = str(body.get("category", "")).strip()
     item_key = str(body.get("item_key", "")).strip()
     status = str(body.get("status", "")).strip()
-    # 复核页展示的每个 tab 都必须能记录决定；漏掉一个，那一页的通过/跳过/拒绝就全部 400，
-    # 前端静默时看起来就是「点了没反应」。`cover_sources` 曾这样漏掉。
-    if category not in {
-        "metadata_fields", "creator_tags", "studio_logos", "performer_avatars",
-        "western_identity", "code_creators", "cover_sources", "fc2_markings",
-        "fc2_similarity", "video_endcards",
-    }:
-        raise ValueError("invalid review category")
-    if not item_key or status not in {"approved", "rejected", "skipped", "restore"}:
-        raise ValueError("invalid review decision")
+    action = _decision_action(category, item_key, status)
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    if status == 'restore':
+    if action == 'restore':
         return _restore_review_decision(contract, category, item_key, now)
     note = str(body.get("note", "")).strip()[:2000]
-    # 乐观并发是可选的：带上就按它验，不带就按「我是唯一写者」处理。前端只在候选钉死
-    # 一条资产（`asset_path`）时带，按番号命中多条的那种组没有单一 revision 可报。
     raw_revision = body.get(EXPECTED_REVISION_FIELD)
     try:
         expected_revision = None if raw_revision in (None, "") else int(raw_revision)
@@ -1148,85 +1250,29 @@ def w_review_decision(contract: ReviewContract, body):
         raise UserValueError("api.review.revisionNotInteger", {"field": EXPECTED_REVISION_FIELD}) from exc
     asset_revisions = {}
     with contract.write_transaction() as connection:
-        connection.execute(
-            "INSERT INTO review_decision(category,item_key,status,note,updated_at) VALUES(?,?,?,?,?) "
-            "ON CONFLICT(category,item_key) DO UPDATE SET status=excluded.status,note=excluded.note,updated_at=excluded.updated_at",
-            (category, item_key, status, note, now),
-        )
+        if module := native_stream.extension():
+            module.review_record(connection, category, item_key, status, note, now)
+        else:
+            connection.execute(
+                "INSERT INTO review_decision(category,item_key,status,note,updated_at) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(category,item_key) DO UPDATE SET status=excluded.status,note=excluded.note,updated_at=excluded.updated_at",
+                (category, item_key, status, note, now),
+            )
         applied = 0
-        if status == "approved":
-            if category == "metadata_fields":
-                candidate_key = str(body.get("candidate_key") or "").strip()
-                if not candidate_key:
-                    raise UserValueError("api.review.sourceRequired")
-                group, candidate = _selected_metadata_candidate(contract, item_key, candidate_key)
-                applied, asset_revisions = _approve_metadata_with_receipt(
-                    connection, group, candidate, now, note, expected_revision)
-            elif category == "creator_tags":
-                # 权威值只能来自候选文件本身。直接采信请求体的话，「批准候选 X」
-                # 可以写入与 X 无关的创作者和标签，而 review_decision 里留痕仍写着 X 通过。
-                candidates = {row["item_key"]: row
-                              for row in read_candidates(category, contract.candidate_root)[0]}
-                candidate = candidates.get(item_key)
-                if candidate is None:
-                    raise UserValueError("api.review.itemNotInBatch")
-                if str(candidate.get("status") or "").strip() != "candidate":
-                    raise UserValueError("api.review.itemNotCandidate")
-                creator = str(candidate.get("creator") or "").strip()
-                tags = [tag.strip() for tag in str(candidate.get("tags") or "").split("|") if tag.strip()]
-                claimed_creator = str(body.get("creator", "")).strip()
-                claimed_tags = [tag.strip() for tag in str(body.get("tags", "")).split("|") if tag.strip()]
-                if (claimed_creator and claimed_creator != creator) or (claimed_tags and claimed_tags != tags):
-                    raise UserValueError("api.review.submissionMismatch")
-                tags = current_tags(tags)
-                if not creator or not tags:
-                    raise ValueError("approved creator review requires creator and tags")
-                entity = resolve_entity(connection, "creator", creator)
-                if not entity:
-                    raise ValueError("creator entity not found")
-                assets = connection.execute(
-                    "SELECT DISTINCT ae.asset_id FROM asset_entity ae JOIN asset a ON a.id=ae.asset_id "
-                    "WHERE ae.entity_id=? AND ae.role='creator' AND a.medium='video' AND a.disposal IS NULL",
-                    (entity["id"],),
-                ).fetchall()
-                selected_ids = {int(value) for value in body.get("selected_ids") or []}
-                available_ids = {asset["asset_id"] for asset in assets}
-                if selected_ids:
-                    if not selected_ids <= available_ids:
-                        raise ValueError("selected assets are outside the reviewed creator")
-                    asset_ids = sorted(selected_ids)
-                else:
-                    # 没有勾选就是「整条候选通过」。这里什么都不写却照样把决定记成
-                    # approved 的话，留痕说通过、实际没写是最糟的组合。
-                    asset_ids = sorted(available_ids)
-                    if len(asset_ids) > REVIEW_APPLY_LIMIT:
-                        raise UserValueError("api.review.creatorOverApproveLimit",
-                                             {"count": len(asset_ids), "limit": REVIEW_APPLY_LIMIT})
-                payload = json.dumps({"review_item": item_key}, ensure_ascii=False)
-                for tag in tags:
-                    # 每种标签只解析一次，批量关系沿用同一身份与统一名称。
-                    entity_id = upsert_asset_entity(connection, kind='tag', name=tag, asset_id=asset_ids[0], role='tag',
-                        source='vision_creator_review', confidence=0.6, metadata={'review_item': item_key},
-                        now=now, update_entity_metadata=False)
-                    canonical = connection.execute('SELECT canonical_name FROM entity WHERE id=?', (entity_id,)).fetchone()[0]
-                    connection.executemany(
-                        "INSERT OR IGNORE INTO asset_tag(asset_id,tag,confidence,source) VALUES(?,?,0.6,'vision_creator_review')",
-                        [(asset_id, canonical) for asset_id in asset_ids])
-                    connection.executemany(
-                        "INSERT INTO asset_entity(asset_id,entity_id,role,source,confidence,"
-                        "metadata_json,first_seen_at,last_seen_at) "
-                        "VALUES(?,?,'tag','vision_creator_review',0.6,?,?,?) "
-                        "ON CONFLICT(asset_id,entity_id,role,source) DO UPDATE SET "
-                        "confidence=excluded.confidence,metadata_json=excluded.metadata_json,"
-                        "last_seen_at=excluded.last_seen_at",
-                        [(asset_id, entity_id, payload, now, now) for asset_id in asset_ids],
-                    )
-                applied = len(asset_ids)
-            elif category == "studio_logos":
-                applied = _install_studio_logo(contract, item_key)
-            elif category == "performer_avatars":
-                applied = _install_performer_avatar(contract, item_key)
-    contract.cache_bust()   # 标签写完，聚合缓存必须失效，否则 facets 最多 90 秒还是旧数
+        if action == "metadata_fields":
+            candidate_key = str(body.get("candidate_key") or "").strip()
+            if not candidate_key:
+                raise UserValueError("api.review.sourceRequired")
+            group, candidate = _selected_metadata_candidate(contract, item_key, candidate_key)
+            applied, asset_revisions = _approve_metadata_with_receipt(
+                connection, group, candidate, now, note, expected_revision)
+        elif action == "creator_tags":
+            applied = _approve_creator_tags(contract, connection, item_key, body, now)
+        elif action == "studio_logos":
+            applied = _install_studio_logo(contract, item_key)
+        elif action == "performer_avatars":
+            applied = _install_performer_avatar(contract, item_key)
+    contract.cache_bust()
     return {"ok": True, "category": category, "item_key": item_key, "status": status,
             "applied_assets": applied, "asset_revisions": asset_revisions}
 
