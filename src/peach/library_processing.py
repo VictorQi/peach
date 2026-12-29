@@ -3964,6 +3964,24 @@ def _prepare_library_scope(config, db_path, stage, asset_ids, retry_ids, databas
     return config, library_id, selected_ids
 
 
+def _initial_processing_progress(job_id, run_id, *, retrying):
+    """扫描与采集的统一初态，旧式或未登记的调用没有任务中心编号。"""
+    state = dict(job_id=job_id, status='running',
+                 **stage_fields('library.checkCompanions' if retrying else 'library.scanFiles'),
+                 checked=0, total=0, scanned=0, scanned_bytes=0, probed=0, identified=0, candidates=0, covers=0, previews=0,
+                 issue_count=0, paused_count=0, issue_preview=[], issues_truncated=False,
+                 notes={}, retryable_asset_ids=[],
+                 last_progress_at=time.time(), progress_seq=0,
+                 current_asset_id=None, current_asset_name='', current_action='',
+                 current_started_at=None, current_deadline_at=None,
+                 followups=[], offline_skipped=0,
+                 junk_isolated=0, junk_review=0,
+                 started_at=time.time(), **_error_fields(None))
+    if run_id is not None:
+        state['run_id'] = run_id
+    return state
+
+
 def process_library(config, db_path, candidate_root, cover_root, *, location='configured',
                     report=lambda state: None, provider_factory=None, job_id=None,
                     retry_ids=None, active=lambda: True, stage=ALL_STAGES,
@@ -4027,22 +4045,10 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
           _processing_lock(config, background=state_file is not None, active=active) as active,
           bind_control(control, identity, publish=control_report, active=active, db_path=Path(db_path),
                        mode=speed_mode)):
-        state = dict(job_id=identity, status='running',
-                     **stage_fields('library.checkCompanions' if retrying else 'library.scanFiles'),
-                     checked=0, total=0, scanned=0, scanned_bytes=0, probed=0, identified=0, candidates=0, covers=0, previews=0,
-                     requested_stage=stage, asset_ids=scope_ids, incremental=incremental, allow_metered=allow_metered,
-                     directory=directory,
-                     library_id=library_id, library_name=config.library_catalog.get(library_id, {}).get('name', ''),
-                     issue_count=0, paused_count=0, issue_preview=[], issues_truncated=False,
-                     notes={}, retryable_asset_ids=[],
-                     last_progress_at=time.time(), progress_seq=0,
-                     current_asset_id=None, current_asset_name='', current_action='',
-                     current_started_at=None, current_deadline_at=None,
-                     followups=[], offline_skipped=0,
-                     junk_isolated=0, junk_review=0,
-                     started_at=time.time(), **_error_fields(None))
-        if run_id is not None:
-            state['run_id'] = run_id
+        state = _initial_processing_progress(identity, run_id, retrying=retrying)
+        state.update(requested_stage=stage, asset_ids=scope_ids, incremental=incremental,
+                     allow_metered=allow_metered, directory=directory, library_id=library_id,
+                     library_name=config.library_catalog.get(library_id, {}).get('name', ''))
         state.update(initial_estimate(config, db_path, stage, initial_ids, speed_mode))
         if incremental:
             state['incremental_ids'] = initial_ids

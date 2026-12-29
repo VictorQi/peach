@@ -18,11 +18,13 @@ Entries are written for users to scan: one sentence each, saying where something
 
 ### Changed / 变更
 
+- **Library**: After you save and scan a new folder, the task center shows the scan stage and lets you pause or resume it. / **馆藏**：保存并扫描新目录后，可在任务中心查看扫描阶段、暂停或继续。
 - **Library**: Home opens directly on your collection. New releases remain on performer pages (VictorQi/peach#9). / **馆藏**：首页直接显示馆藏，人物页仍可查看新作（VictorQi/peach#9）。
 - **Library**: Long lists skip rendering distant cells while you scroll, and details hide the covered library until you close them (VictorQi/peach#9). / **馆藏**：滚动长列表时跳过远处单元格的绘制，打开详情时隐藏下方的馆藏（VictorQi/peach#9）。
 
 ### Fixed / 修复
 
+- **Library**: A scan in progress keeps newer details when you move or remeasure a video. / **馆藏**：扫描期间移动影片或重新探测时，保留最新资料。
 - **Library**: Long lists scroll more smoothly when items lack previews (VictorQi/peach#10). / **馆藏**：长列表中有作品缺少预览图时，滚动更流畅（VictorQi/peach#10）。
 - **Updates**: Keep the running version and update check status accurate when an older installation receipt is still on disk (VictorQi/peach#7). / **更新**：保留真实的当前版本和检查状态，避免旧安装回执覆盖它们（VictorQi/peach#7）。
 - **Settings**: Count files under long Windows paths when measuring storage (VictorQi/peach#7). / **配置**：存储统计可计入 Windows 长路径下的文件（VictorQi/peach#7）。

@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/RUST_BACKEND_ASSESSMENT.md sha256:6cc9fb12e48c -->
+<!-- translated-from: docs/zh-CN/dev/RUST_BACKEND_ASSESSMENT.md sha256:02d49795d9fb -->
 
 # Keeping the Peach React UI while replacing Python with Rust
 
