@@ -11,6 +11,7 @@ checks = [
 follow = ["test_follow*.py", "test_http.py", "test_migrations.py", "test_wants_web.py"]
 catalog = [
     "test_native_review.py", "test_native_wants.py", "test_native_releases.py",
+    "test_native_discovery.py",
     "test_native_catalog.py", "test_native_directory.py", "test_native_edit.py", "test_native_entities.py",
     "test_native_indexes.py", "test_native_lists.py", "test_native_personal.py", "test_native_relations.py",
     "test_native_stats.py", "test_native_tags.py", "test_native_taste.py", "test_native_versions.py",

@@ -15,7 +15,7 @@ from .profiles import read_settings
 from .user_messages import UserValueError, message_fields
 from .table_filters import column_filters, in_range
 from .web_state import path_version
-from .web_jav_detail import _source_fields, discovery_cover_url, visible_actors, source_performer_refs
+from .web_jav_detail import _source_fields, discovery_cover_url, visible_actors
 
 def _identity(connection, kind, name):
     found = entities.resolve_entity(connection, kind, name)
@@ -79,9 +79,8 @@ def _external(connection, contract, *, new_releases=False, taste=True):
             row["studio"] = detail["maker_name"]
         source_actors = visible_actors(connection, detail, excluded)
         actors = [actor['name'] for actor in source_actors]
-        if 'actors' in detail or not new_releases:
-            row['_source_actors'] = source_actors
         if 'actors' in detail:
+            row['_source_actors'] = source_actors
             row["performers"] = "、".join(actors)
         minutes = source_number(detail.get("duration"))
         row["duration"] = minutes * 60 if minutes else None
@@ -107,16 +106,35 @@ def _external(connection, contract, *, new_releases=False, taste=True):
     return rows
 
 
-def _library(connection):
-    # 完播作品和反复观看作品不属于「少看」；未知时长只按已有观看次数判断。
-    rows = [dict(row) for row in connection.execute(
+def _library_candidates(connection):
+    """完播作品和反复观看作品不属于「少看」。未知时长只按已有观看次数判断。"""
+    if module := native_stream.extension():
+        return module.discovery_library(connection, web_catalog.EFFECTIVE_REGION_SQL,
+                                        web_catalog.JAV_ASSET_PREDICATE)
+    return connection.execute(
         "SELECT a.id,a.location,a.name,COALESCE(NULLIF(a.catalog_title,''),NULLIF(a.original_title,''),a.name) AS title,a.creator,a.studio,a.code,"
         "a.release_date,a.duration,a.snapshot_path,a.play_count,a.max_reached,a.region,"
         + web_catalog.EFFECTIVE_REGION_SQL + " AS effective_region FROM asset a WHERE "
         + web_catalog.JAV_ASSET_PREDICATE
         + " AND a.medium='video' AND a.disposal IS NULL AND COALESCE(a.feedback,'') NOT IN ('dislike','seen')"
         " AND COALESCE(a.play_count,0)<=1 AND (COALESCE(a.duration,0)<=0"
-        " OR COALESCE(a.max_reached,0)<a.duration*0.5) ORDER BY a.id")]
+        " OR COALESCE(a.max_reached,0)<a.duration*0.5) ORDER BY a.id")
+
+
+def _library_entities(connection, ids):
+    visible = web_catalog.tag_not_hidden("ae.asset_id", "e.normalized_name")
+    if module := native_stream.extension():
+        return module.discovery_entities(connection, ids, visible)
+    marks = ",".join("?" * len(ids))
+    return connection.execute(
+        "SELECT ae.asset_id,e.id,e.kind,e.canonical_name FROM asset_entity ae"
+        " JOIN entity e ON e.id=ae.entity_id WHERE ae.asset_id IN (" + marks + ")"
+        " AND e.kind IN ('performer','creator','tag','studio','series') AND (e.kind<>'tag' OR "
+        + visible + ") ORDER BY e.canonical_name", ids)
+
+
+def _library(connection):
+    rows = [dict(row) for row in _library_candidates(connection)]
     by_id = {row["id"]: row for row in rows}
     excluded = entities.male_performer_ids(connection)
     for row in rows:
@@ -124,12 +142,7 @@ def _library(connection):
                     "source_score": None, "metadata_state": "ready", "metadata_fields": {}})
     for offset in range(0, len(rows), 800):
         ids = [row["id"] for row in rows[offset:offset + 800]]
-        marks = ",".join("?" * len(ids))
-        for aid, identity, kind, name in connection.execute(
-            "SELECT ae.asset_id,e.id,e.kind,e.canonical_name FROM asset_entity ae"
-            " JOIN entity e ON e.id=ae.entity_id WHERE ae.asset_id IN (" + marks + ")"
-            " AND e.kind IN ('performer','creator','tag','studio','series') AND (e.kind<>'tag' OR "
-            + web_catalog.tag_not_hidden("ae.asset_id", "e.normalized_name") + ") ORDER BY e.canonical_name", ids):
+        for aid, identity, kind, name in _library_entities(connection, ids):
             if identity in excluded:
                 continue
             row = by_id[aid]
@@ -186,9 +199,13 @@ def w_jav_discovery_metadata(contract, body):
         ranked = _ranked(contract, "external", sort, descending, limit)
         candidates, picked = ranked["bounded"], ranked["picked"]
         cursor = _metadata_cursor(body, candidates)
-        cohort = picked if picked and not cursor else sorted(candidates, key=lambda row: row["id"])[cursor:cursor + limit]
-        job = metadata.ensure([row["code"] for row in cohort], refresh=action == "refresh",
-                              job_id=body.get("job_id") or None)
+        if module := native_stream.extension():
+            pool = [] if picked and not cursor else [(row['id'], row['code']) for row in candidates]
+            codes = module.discovery_cohort(pool, [row['code'] for row in picked], cursor, limit)
+        else:
+            cohort = picked if picked and not cursor else sorted(candidates, key=lambda row: row["id"])[cursor:cursor + limit]
+            codes = [row["code"] for row in cohort]
+        job = metadata.ensure(codes, refresh=action == "refresh", job_id=body.get("job_id") or None)
     return _job_response(job) if job else {"metadata_job": None}
 
 
@@ -236,8 +253,13 @@ def _ranking_args(args):
 def _ranking_inputs(contract, scope):
     """打分读的账本之外的输入：口味浏览库、资料边车与封面目录（封面决定「官方还没出图」的
     收起）。`peek()` 的「已过期」随时钟变，另带一个小时档。"""
+    from .taste_browsing import browsing_version, store_path
+    from .taste_history import store_version
     external = scope == "external"
-    return (path_version(contract.taste_history_store),
+    history = contract.taste_history_store
+    visits = contract.cached_lru(('discovery-visits', store_version(store_path(history))),
+                                  lambda: browsing_version(history))
+    return (store_version(history), visits,
             discovery_metadata(contract).revision if external else 0,
             path_version(contract.cover_root) if external else None,
             int(time.time() // 3600))
@@ -257,9 +279,15 @@ def _scored(contract, scope):
         candidates = list(unique.values())
         # 已知候选按匹配维度排序后再限定计算量，不以发行时间裁掉旧作。
         for row in candidates:
-            row["preference_score"], row["reasons"] = preference_score(row, strengths, names, evidence)
-        candidates.sort(key=lambda row: (-row["preference_score"], row["id"]))
-        return {"total": len(candidates), "bounded": candidates[:4000], "profile": profile}
+            row["preference_score"], _ = preference_score(row, strengths, names, evidence, explain=False)
+        if module := native_stream.extension():
+            indices = module.discovery_candidates([(r['id'], r['preference_score']) for r in candidates])
+            bounded = [candidates[i] for i in indices]
+        else:
+            candidates.sort(key=lambda row: (-row["preference_score"], row["id"]))
+            bounded = candidates[:4000]
+        return {"total": len(candidates), "bounded": bounded, "profile": profile,
+                "preferences": (strengths, names, evidence)}
 
     return contract.cached_until_changed(
         repr(("jav-discoveries", scope)), compute, *_ranking_inputs(contract, scope),
@@ -278,6 +306,8 @@ def _ranked(contract, scope, sort, descending, limit):
                               order_by=None if sort == "taste" else sort, descending=descending,
                               relevance_for=lambda row: row["preference_score"])
         for row in picked:
+            # 只给实际入选的副本生成本地化理由，避免修改跨页共用的候选。
+            _, row['reasons'] = preference_score(row, *scored['preferences'])
             row["score"] = row.pop("related_score")
             row["taste_score"] = row["score"]
             row.pop("preference_score", None)
@@ -303,11 +333,9 @@ def q_jav_discoveries(contract, args):
     picked = [dict(row) for row in ranked["picked"]]
     with contract.read_connection() as connection, entities.memoized_resolution():
         wanted = wants.wanted_keys(connection, (web_catalog.normalise_code_key(row["code"]) for row in picked))
-        refs = web_feeds._discovery_performers(connection, contract, picked) if scope == "external" else {}
+        refs = web_feeds._discovery_performers(connection, contract, picked, projected=True) if scope == "external" else {}
         for row in picked:
-            actors = row.pop('_source_actors', [])
-            if actors:
-                refs[row['id']] = source_performer_refs(contract, connection, actors)
+            row.pop('_source_actors', None)
             row["wanted"] = web_catalog.normalise_code_key(row["code"]) in wanted
     if scope == "library":
         web_catalog.attach_card_performers(contract, picked)

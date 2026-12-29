@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:44b2e6fe4b49 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:b3b0d82b1ecc -->
 
 # Peach Native migration matrix
 
@@ -38,7 +38,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Original UI verified |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
-| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Want list and new releases verified in the original UI (6/16) |
+| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Want list, releases and discovery verified in the original UI (8/16) |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Pending analysis |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
@@ -227,3 +227,11 @@ Open New releases, filter the list by studio and clear the filter. Reading the l
 `peach-catalog` classifies compilations and excerpts, recognizes full-width durations, selects the latest visible record for a ledger key and computes ordering, filters, facets and retrieval state. Tag blocks retain their original scope. Upcoming titles keep the existing official placeholder policy. The list reuses each title's projection. Cancellation stops further requests. In-flight results cannot overwrite newer records and stopping a finished job leaves its final state intact. Cache reads skip conflicting codes. A failed write preserves the last file and in-memory records.
 
 `tests/test_native_releases.py` compares two isolated data sets and covers 2,048 duration and cast cases, shared fallback budgets, cancellation and restart. The authenticated page uses a loopback fixture to check three search terms, three detail responses, reload and studio filtering. Python retains identity rules, range parsing, tag policy, source transport, cache files and job threads. Restore the prior application to roll back. Ledger and cache formats are unchanged.
+
+## External discovery and library exploration
+
+Open discovery, order by preference, switch to source score and explore the library. A metadata refresh follows the displayed selection. Explicit cursors advance by stable record ID. Local history and preferences remain private. Changes committed to the SQLite write-ahead log invalidate cached results. Repeated visits to the same titles on the same day do not increase their weight.
+
+`peach-catalog` reuses the related queue's rare-tag weights and diversity ranking. Discovery retains the original preference weights and limits its candidate pool to 4,000 items. Field sorting keeps missing values last. Catalog IDs and names without an ID remain distinct, with stable ordering for tied weights. Only the final cards need localized explanations.
+
+`tests/test_native_discovery.py` compares rankings, shared tags, explanations, ties, batch selection, repeated visits and cache refresh. The original page uses a prebuilt synthetic ledger and a loopback source. Python retains evidence loading, name normalization, localization, cache management and job scheduling. Restoring the prior application requires no record or configuration conversion.
