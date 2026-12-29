@@ -1,5 +1,18 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn requested_case_does_not_change_the_stored_logo_name() {
+    let root = std::env::temp_dir().join(format!("peach-logo-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let original = root.join("Sample_B.img");
+    fs::write(&original, b"\x89PNG\r\n\x1a\n").unwrap();
+    let selected = logo(&root, &root.join("builtins"), "sample_b", "", 128);
+    fs::remove_file(&original).unwrap();
+    fs::remove_dir(&root).unwrap();
+    assert_eq!(selected.unwrap(), Some((original, "image/x-icon")));
+}
+
 #[test]
 fn bare_keys_never_become_paths() {
     for bad in [

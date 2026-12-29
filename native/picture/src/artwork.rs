@@ -210,7 +210,17 @@ pub fn logo(
         },
         _ => find("", false)?,
     };
-    Ok(picked.map(|v| (v.path, v.mime)))
+    let Some(selected) = picked else {
+        return Ok(None);
+    };
+    let path = selected.path;
+    // APFS may accept the requested case. Keep the authorized parent and use the stored basename.
+    #[cfg(target_os = "macos")]
+    let path = {
+        let stored = path.canonicalize()?;
+        path.with_file_name(stored.file_name().ok_or(io::ErrorKind::InvalidData)?)
+    };
+    Ok(Some((path, selected.mime)))
 }
 
 #[cfg(test)]
