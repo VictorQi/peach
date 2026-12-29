@@ -97,3 +97,40 @@ def link_directory(link, target):
                     'New-Item -ItemType Junction -Path $env:TEST_ALIAS -Target $env:TEST_TARGET '
                     '-ErrorAction Stop | Out-Null'], check=True, timeout=30,
                    env=dict(os.environ, TEST_ALIAS=str(link), TEST_TARGET=str(target)))
+
+
+def playback_sample(case, *, transcode=False):
+    from contextlib import closing
+    import sqlite3
+    import tempfile
+
+    from peach import media_imports, settings_file
+    from peach.ffmpeg import FFmpegResolver
+
+    scratch = tempfile.TemporaryDirectory()
+    case.addCleanup(scratch.cleanup)
+    Server = media_server(case, Path(scratch.name).resolve())
+    ffmpeg = FFmpegResolver(Server.root).ffmpeg()
+    if ffmpeg is None:
+        missing_prerequisite('播放样片需要 FFmpeg')
+    config = settings_file.PeachConfig(Server.data, Server.data / settings_file.SETTINGS_FILENAME,
+        present=True, data_root_found=True, server=settings_file.ServerSettings(port=Server.port))
+    folder = Server.root / 'Fourth'
+    folder.mkdir()
+    config, _ = media_imports.prepare(config, str(folder))
+    settings_file.write(config)
+    movie = folder / 'fourthmovie.mp4'
+    codec = ['-c:v', 'mpeg4', '-q:v', '4'] if transcode else ['-c:v', 'libx264', '-preset', 'ultrafast']
+    subprocess.run([str(ffmpeg.path), '-v', 'error', '-nostdin', '-f', 'lavfi', '-i',
+                    'testsrc2=s=720x576:r=25:d=12', '-f', 'lavfi', '-i',
+                    'sine=frequency=440:sample_rate=48000:duration=12', '-vf', 'setsar=16/15',
+                    *codec, '-threads', '2', '-c:a', 'aac', str(movie)],
+                   cwd=Server.root, timeout=30, check=True)
+    for language, line in [('en', 'Peach sample'), ('chs', '本地示例')]:
+        movie.with_suffix(f'.{language}.srt').write_text(
+            '1\n00:00:00,000 --> 00:00:11,900\n' + line + '\n', encoding='utf-8')
+    with closing(sqlite3.connect(Server.db)) as conn:
+        conn.execute("INSERT INTO asset(location,path,name,medium,duration,width,height,has_audio,size) "
+                     "VALUES('local',?,?,'video',12,768,576,1,?)", (str(movie), movie.name, movie.stat().st_size))
+        conn.commit()
+    return Server, movie

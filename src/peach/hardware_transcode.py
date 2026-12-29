@@ -9,6 +9,7 @@ import threading
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from . import native_stream
 from .task_control import run as run_task_process
 from .user_messages import UserValueError
 
@@ -53,6 +54,9 @@ def rate_limit(max_height: int) -> tuple[str, ...]:
 
 def software_video_output(max_height: int = 0, *, threads: str = "") -> tuple[str, ...]:
     """libx264 的视频参数；整片与分片共用，只差分片多一个线程上限。"""
+    if (module := native_stream.extension()) is not None:
+        video = module.software_output(max_height if max_height in QUALITY_BITRATES else 0)
+        return (*video, *(("-threads", threads) if threads else ()))
     scale = ("-vf", f"scale={scale_size(max_height)}") if max_height in QUALITY_BITRATES else ()
     return (*scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", *rate_limit(max_height),
             "-pix_fmt", "yuv420p", *(("-threads", threads) if threads else ()))
@@ -223,6 +227,10 @@ class HardwareEncoder:
         `max_height` 是画质上限（`QUALITY_BITRATES` 的一档，0 为原画）：帧在显存里的路径
         （CUDA、VAAPI）用各自的显卡缩放滤镜，其余解出的帧在内存里，接软件 `scale`；码率按档压峰值。
         """
+        if (module := native_stream.extension()) is not None:
+            items = module.encoder_attempts(self.backend, self.device, self.gpu_frames, codec,
+                                            max_height if max_height in QUALITY_BITRATES else 0)
+            return tuple(HardwareAttempt(a.name, tuple(a.before_input), tuple(a.output)) for a in items)
         capped = max_height in QUALITY_BITRATES
         scale = f"scale={scale_size(max_height)}" if capped else ""
         software_scale = ("-vf", scale) if capped else ()
@@ -366,6 +374,12 @@ class HardwareTranscoder:
 
     def encoders(self, ffmpeg: Path) -> tuple[HardwareEncoder, ...]:
         return tuple(item for item in self._available(ffmpeg) if item.backend != "d3d11va")
+
+    def native_attempts(self, module, ffmpeg, codec, height):
+        for encoder in self.encoders(ffmpeg):
+            yield from module.encoder_attempts(encoder.backend, encoder.device, encoder.gpu_frames, codec, height)
+        decode = bool(self.decode_options(ffmpeg, codec))
+        yield from module.encoder_attempts('software', '', decode, codec, height)
 
     def decode_options(self, ffmpeg: Path, codec: str) -> tuple[str, ...]:
         """libx264 前的显卡解码参数；只有 Windows 的 D3D11VA 这一种，与显卡厂商无关。

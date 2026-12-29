@@ -69,8 +69,13 @@ class Source:
 
 def source(path, known, asset_id: int, root) -> Source | None:
     """仅接受原馆藏定位器核验过的普通文件。无稳定身份的挂载仍使用原读取器。"""
-    if not isinstance(path, Path) or not path.is_absolute() or str(path).startswith(('\\\\', '//')):
+    if not isinstance(path, Path) or not path.is_absolute():
         return None
+    if str(path).startswith(('\\\\', '//')):
+        # Windows 本地缓存可有扩展长度前缀。网络卷和设备名不在这个入口内。
+        drive = path.drive.removeprefix('\\\\?\\')
+        if os.name != 'nt' or len(drive) != 2 or not drive[0].isalpha() or drive[1] != ':':
+            return None
     if not isinstance(known, os.stat_result) or not S_ISREG(known.st_mode):
         return None
     stamp = (known.st_size, known.st_mtime_ns, known.st_dev, known.st_ino)

@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import closing
 import os
 from pathlib import Path
 import random
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -18,8 +16,8 @@ from unittest.mock import Mock, patch
 
 from peach import native_stream, streaming
 from peach.mp4repair import RepairedHeader
-from support.conditions import missing_prerequisite, windows_ledger_roots
-from support.native_stream import link_directory, media_server, playback_module
+from support.conditions import windows_ledger_roots
+from support.native_stream import link_directory, playback_module
 
 
 def setUpModule():
@@ -173,34 +171,8 @@ class NativeBoundary(unittest.TestCase):
 
     @windows_ledger_roots
     def test_original_player_seeks_changes_subtitles_resumes_and_closes_the_local_reader(self):
-        from peach import media_imports, settings_file
-        from peach.ffmpeg import FFmpegResolver
-
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        Server = media_server(self, Path(scratch.name).resolve())
-        ffmpeg = FFmpegResolver(Server.root).ffmpeg()
-        if ffmpeg is None:
-            missing_prerequisite('播放样片需要 FFmpeg')
-        config = settings_file.PeachConfig(Server.data, Server.data / settings_file.SETTINGS_FILENAME,
-            present=True, data_root_found=True, server=settings_file.ServerSettings(port=Server.port))
-        folder = Server.root / 'Fourth'
-        folder.mkdir()
-        config, _ = media_imports.prepare(config, str(folder))
-        settings_file.write(config)
-        movie = folder / 'fourthmovie.mp4'
-        subprocess.run([str(ffmpeg.path), '-v', 'error', '-nostdin', '-f', 'lavfi', '-i',
-                        'testsrc2=s=720x576:r=25:d=12', '-f', 'lavfi', '-i',
-                        'sine=frequency=440:sample_rate=48000:duration=12', '-vf', 'setsar=16/15',
-                        '-c:v', 'libx264', '-threads', '2', '-preset', 'ultrafast', '-c:a', 'aac', str(movie)],
-                       cwd=Server.root, timeout=30, check=True)
-        for language, line in [('en', 'Peach sample'), ('chs', '本地示例')]:
-            movie.with_suffix(f'.{language}.srt').write_text(
-                '1\n00:00:00,000 --> 00:00:11,900\n' + line + '\n', encoding='utf-8')
-        with closing(sqlite3.connect(Server.db)) as conn:
-            conn.execute("INSERT INTO asset(location,path,name,medium,duration,width,height,has_audio,size) "
-                         "VALUES('local',?,?,'video',12,768,576,1,?)", (str(movie), movie.name, movie.stat().st_size))
-            conn.commit()
+        from support.native_stream import playback_sample
+        Server, movie = playback_sample(self)
         Server.visit('seek', released=movie)
 
     @windows_ledger_roots

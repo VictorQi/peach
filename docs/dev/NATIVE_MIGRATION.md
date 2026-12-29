@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:7ed1cf92c376 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:ca68d953b802 -->
 
 # Peach Native migration matrix
 
@@ -16,7 +16,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 2 | `read` | Seek and close direct playback | 1 / 3 | media | Original UI verified |
 | 2 | `picture` | View artwork, photos and thumbnails | 13 / 7 | read | Original UI verified |
 | 2 | `portrait` | Load people and organization images | 6 / 12 | picture | Original UI verified |
-| 2 | `hls` | Plan playback, transcode and cancel sessions | 4 / 0 | read | Pending analysis |
+| 2 | `hls` | Plan playback, transcode and cancel sessions | 4 / 0 | read | Original UI verified |
 | 2 | `captions` | Switch audio and subtitle tracks | 7 / 3 | hls | Pending analysis |
 | 2 | `timeline` | Preview the timeline and hover cards | 1 / 4 | picture, hls | Pending analysis |
 | 2 | `resume` | Restore playback, volume and watch history | 7 / 0 | captions, timeline | Pending analysis |
@@ -81,3 +81,9 @@ From the existing card, open the details, adjust the crop, save, reopen and rest
 The performer index requests the 640 variant. Performer, creator, series, agency and studio profiles use the original files and existing brand rules. The list and profile share the entity ID and version. Rust chooses local and packaged marks, reads directory versions, inspects candidates and crops representative avatars from preview sheets. See the [image processing decision](../adr/0200-native-picture-cache.md).
 
 `test_native_portrait` and `test_fastapi_api` cover the original UI, five kinds of full and thumbnail images, logo variants, broken type sidecars, library isolation, site marks, old-ID redirects and duplicate generation. Python retains ledger relations, redirects, providers and review, external fetch and refresh, avatar selection and writes, static compression and compatibility for installations without native components.
+
+## Playback plans, conversion and cancellation
+
+Open an MPEG-4 Part 2 movie from the existing search results. The player requests two HLS segments following the [playback decision](../adr/0201-native-playback.md). The page decodes audio, seeks to second 6, enters and leaves fullscreen, switches between English and Simplified Chinese and resumes the saved position. Reusing the closed session returns 410. The source handle and conversion processes are released.
+
+`test_native_playback`, `test_segments` and `test_stream_lifecycle` cover slice and whole-file byte equality, unavailable hardware, cache isolation, slow reads, cancellation and re-entry. Rust owns encoder parameters, processing choices, timestamps, playlists and local media children. Python retains HTTP, device probes, file location and indexing, session and cache publication, remote sources and unbuilt source installations. The temporary ledger and synthetic media do not verify speakers or every GPU.

@@ -131,6 +131,7 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 & .\scripts\test.ps1 -Focus test_native_stream,test_streaming,test_stream_lifecycle
 & .\scripts\test.ps1 -Focus test_native_picture,test_previews,test_sample_images,test_avatar_picker,test_fastapi_api
 & .\scripts\test.ps1 -Focus test_native_portrait,test_studio_icon_variants,test_entity_redirect,test_fastapi_api
+& .\scripts\test.ps1 -Focus test_native_playback,test_segments,test_mkvindex,test_streaming,test_stream_lifecycle,test_transcodes,test_hardware_transcode
 ```
 
 `test_native_stream` 在临时目录构建调试扩展，与原实现逐字节核对普通文件、虚拟 MP4、SMB 区间和 STRM 文本。并发用例占满送流线程，再取消同样数量的排队请求，核验文件打开次数和清理。Windows 原播放器用例加载发布扩展，验证音轨解码、全屏、字幕、拖动、续播、关闭和句柄释放。开发时可在已同步的 Windows 环境执行 `& .\scripts\build_native_media.ps1 -TargetDirectory target` 同时构建两个原生组件。
@@ -138,6 +139,8 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 `test_native_picture` 比较原程序与扩展的像素坐标、方向、格式及九个预览格。12 个请求同时打开同一张样张，分别核对下载成功与失败次数。原件替换期间旧结果必须作废。Windows 原页面使用合成封面与两张照片，检查灯箱切换、关闭、手工取景、重新打开、恢复自动取景及文件释放。原件和临时账本均在测试目录内。
 
 `test_native_portrait` 的 Windows 浏览器用例访问艺人索引和五个实体资料页。合成账本使用正式的实体关联与事务所成员登记。独立的目录对照验证手工安装优先、标识变体、坏旁车、重新生成和过暗错误。站点图标用替身传输，不请求真实网站。
+
+在 Windows 上，`test_native_playback` 从原搜索页播放合成影片，核对两个分片、音频解码、拖动、全屏、切换字幕和续播。仅使用回环端口。测试直接对照 4096 组浏览器与轨道组合、320 组设备参数，检查进程取消、长缓存目录、MKV 边界、整片快速起播和同路径替换。使用已有扩展时，PowerShell 入口在导入前同步构建，避免 Windows 锁住旧 DLL。
 
 源码运行前执行 `cargo build --release --locked -p peach-media --target-dir target`，扫描入口会使用 `target/release` 下的程序。Windows 打包入口调用 `scripts/build_native_media.ps1`，核对程序与目标依赖许可后放入 `tools/native`。定向验证不签发交付记录。流程与剩余 Python 依赖见[迁移矩阵](NATIVE_MIGRATION.md)。
 

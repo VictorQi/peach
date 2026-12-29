@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/DEPENDENCY_POLICY.md sha256:4b21e00cc777 -->
+<!-- translated-from: docs/zh-CN/dev/DEPENDENCY_POLICY.md sha256:a7227bcc20c0 -->
 
 # Dependency and reuse policy
 
@@ -37,6 +37,8 @@ Use the FFprobe and FFmpeg binaries selected by Peach. Tokio manages children, c
 Direct playback uses [cap-std](https://crates.io/crates/cap-std) to confine reads to an authorized directory. On Windows, winapi-util reads the volume and file IDs from the open handle. PyO3 and pyo3-build-config bind and link the transitional extension against the CPython 3.14 stable ABI for the current Windows distribution. Check the packaged binary, target notices and load path. Remove the binding and build dependencies when the final host calls `peach-read` directly. See [ADR-0199](../adr/0199-native-direct-playback.md).
 
 [Image processing](../adr/0200-native-picture-cache.md) reuses the locked image 0.25.9 with JPEG, PNG, GIF, BMP and WebP enabled. The existing lossy WebP settings need quality and method controls that the lossless writer in image does not expose. webpx 0.5.1 enables only the standard library and encoding. libwebp-sys 0.14.5 supplies the C source. Packaging checks upstream license, patent and wrapper texts. On upgrade, verify the locked source, target build and license texts and run native memory checks.
+
+[Native playback](../adr/0201-native-playback.md) reuses peach-read and Tokio 1.54.2 with sync for one-shot cancellation. Existing FFmpeg and FFprobe binaries remain in use. No new external encoder, distribution package or resident service is needed.
 
 Entity artwork uses the same directory and image dependencies. Enable existing ICO support in image to measure brand icons. The picture crate reuses peach-read to open images and type sidecars under a directory handle. No new third-party packages are required.
 

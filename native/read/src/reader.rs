@@ -71,6 +71,17 @@ pub fn open_beneath(root: &Path, relative: &Path) -> io::Result<File> {
     Ok(directory.open(relative)?.into_std())
 }
 
+pub fn open_verified(root: &Path, relative: &Path, expected: Stamp) -> io::Result<File> {
+    let file = open_beneath(root, relative)?;
+    if Stamp::from_handle(&file)? != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "media source changed",
+        ));
+    }
+    Ok(file)
+}
+
 impl<B: AsRef<[u8]>> Reader<B> {
     pub fn open(
         root: &Path,
@@ -78,13 +89,7 @@ impl<B: AsRef<[u8]>> Reader<B> {
         expected: Stamp,
         layout: Layout<B>,
     ) -> io::Result<Self> {
-        let file = open_beneath(root, relative)?;
-        if Stamp::from_handle(&file)? != expected {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "media source changed",
-            ));
-        }
+        let file = open_verified(root, relative, expected)?;
         let length = match &layout {
             Layout::Direct => expected.size,
             Layout::Spliced {

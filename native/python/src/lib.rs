@@ -10,6 +10,19 @@ use std::sync::{Mutex, MutexGuard};
 type Splice = (PyBackedBytes, u64, u64, PyBackedBytes);
 type FileIdentity = (u64, i128, u64, u64);
 
+fn file_stamp(identity: FileIdentity) -> Stamp {
+    let (size, modified_ns, device, inode) = identity;
+    // CPython exposes the extended Windows volume serial. BY_HANDLE_FILE_INFORMATION uses its low DWORD.
+    #[cfg(windows)]
+    let device = device & u32::MAX as u64;
+    Stamp {
+        size,
+        modified_ns,
+        device,
+        inode,
+    }
+}
+
 enum State {
     Open(Reader<PyBackedBytes>),
     Closed,
@@ -45,16 +58,7 @@ impl StreamFile {
         identity: FileIdentity,
         splice: Option<Splice>,
     ) -> PyResult<Self> {
-        let (size, modified_ns, device, inode) = identity;
-        // CPython exposes the extended Windows volume serial. BY_HANDLE_FILE_INFORMATION uses its low DWORD.
-        #[cfg(windows)]
-        let device = device & u32::MAX as u64;
-        let stamp = Stamp {
-            size,
-            modified_ns,
-            device,
-            inode,
-        };
+        let stamp = file_stamp(identity);
         let layout = match splice {
             None => Layout::Direct,
             Some((prefix, start, end, suffix)) => Layout::Spliced {
@@ -92,10 +96,237 @@ impl StreamFile {
     }
 }
 
+#[pyclass(frozen, module = "_peach_native")]
+struct EncoderAttempt(peach_playback::encoder::Attempt);
+
+#[pymethods]
+impl EncoderAttempt {
+    #[getter]
+    fn name(&self) -> &'static str {
+        self.0.name
+    }
+    #[getter]
+    fn before_input(&self) -> Vec<String> {
+        self.0.before_input.clone()
+    }
+    #[getter]
+    fn output(&self) -> Vec<String> {
+        self.0.output.clone()
+    }
+}
+
+#[pyclass(frozen, module = "_peach_native")]
+struct Segment(peach_playback::job::Worker);
+
+#[pymethods]
+impl Segment {
+    #[new]
+    fn new(
+        ffmpeg: PathBuf,
+        source: PathBuf,
+        identity: FileIdentity,
+        output: PathBuf,
+        window: (f64, f64),
+        mode: &str,
+        attempt: Option<PyRef<'_, EncoderAttempt>>,
+    ) -> PyResult<Self> {
+        use peach_playback::segment::{self, Mode};
+        let mode = match (mode, attempt) {
+            ("copy", None) => Mode::Copy,
+            ("audio", None) => Mode::Audio,
+            (name, Some(profile)) if name == profile.0.name && !profile.0.output.is_empty() => {
+                Mode::Encode(profile.0.clone())
+            }
+            _ => return Err(PyValueError::new_err("unsupported HLS mode")),
+        };
+        peach_playback::job::Worker::segment(segment::Slice {
+            ffmpeg,
+            source,
+            expected: file_stamp(identity),
+            output,
+            window,
+            mode,
+        })
+        .map(Self)
+        .ok_or_else(|| PyValueError::new_err("invalid HLS window"))
+    }
+
+    #[staticmethod]
+    fn split(
+        program: PathBuf,
+        path: PathBuf,
+        identity: FileIdentity,
+        boundaries: Vec<f64>,
+    ) -> Self {
+        use peach_playback::job::{Request, Source, Worker};
+        let input = Source {
+            program,
+            path,
+            stamp: file_stamp(identity),
+        };
+        Self(Worker::new(Request::Split { input, boundaries }))
+    }
+
+    fn cancel(&self) {
+        self.0.cancel()
+    }
+
+    fn run(&self, py: Python<'_>) -> PyResult<(i32, Vec<u8>)> {
+        let result = py
+            .detach(|| self.0.run())
+            .ok_or_else(|| PyRuntimeError::new_err("HLS job already consumed"))?;
+        let (code, _, log) = result?;
+        Ok((code, log))
+    }
+}
+
+#[pyclass(frozen, module = "_peach_native")]
+struct MediaJob(peach_playback::job::Worker);
+
+#[pymethods]
+impl MediaJob {
+    #[staticmethod]
+    fn probe(program: PathBuf, path: PathBuf, identity: FileIdentity) -> Self {
+        use peach_playback::job::{Request, Source, Worker};
+        Self(Worker::new(Request::Profile(Source {
+            program,
+            path,
+            stamp: file_stamp(identity),
+        })))
+    }
+
+    #[staticmethod]
+    fn packets(program: PathBuf, path: PathBuf, identity: FileIdentity) -> Self {
+        use peach_playback::job::{Request, Source, Worker};
+        Self(Worker::new(Request::Packets(Source {
+            program,
+            path,
+            stamp: file_stamp(identity),
+        })))
+    }
+
+    #[staticmethod]
+    fn movie(
+        program: PathBuf,
+        path: PathBuf,
+        identity: FileIdentity,
+        output: PathBuf,
+        tracks: (bool, bool),
+        threads: u32,
+        attempt: Option<PyRef<'_, EncoderAttempt>>,
+    ) -> PyResult<Self> {
+        use peach_playback::job::{Request, Source, Video, Worker};
+        let (hevc, copy_audio) = tracks;
+        let video = match attempt {
+            None => Video::Copy { hevc },
+            Some(profile) if !profile.0.output.is_empty() && threads > 0 => Video::Encode {
+                preset: profile.0.clone(),
+                threads,
+            },
+            Some(_) => return Err(PyValueError::new_err("invalid movie encoder")),
+        };
+        let input = Source {
+            program,
+            path,
+            stamp: file_stamp(identity),
+        };
+        Ok(Self(Worker::new(Request::Movie {
+            input,
+            output,
+            video,
+            copy_audio,
+        })))
+    }
+
+    fn cancel(&self) {
+        self.0.cancel()
+    }
+
+    fn run(&self, py: Python<'_>) -> PyResult<peach_playback::job::Outcome> {
+        let result = py
+            .detach(|| self.0.run())
+            .ok_or_else(|| PyRuntimeError::new_err("job already consumed"))?;
+        Ok(result?)
+    }
+}
+
 #[pymodule]
 mod _peach_native {
     #[pymodule_export]
+    use super::EncoderAttempt;
+    #[pymodule_export]
+    use super::MediaJob;
+    #[pymodule_export]
+    use super::Segment;
+
+    #[pyfunction]
+    fn encoder_attempts(
+        backend: &str,
+        device: &str,
+        gpu_frames: bool,
+        codec: &str,
+        height: u32,
+    ) -> PyResult<Vec<EncoderAttempt>> {
+        peach_playback::encoder::attempts(backend, device, gpu_frames, codec, height)
+            .map(|items| items.into_iter().map(EncoderAttempt).collect())
+            .ok_or_else(|| PyValueError::new_err("unsupported encoder"))
+    }
+    #[pymodule_export]
     use super::StreamFile;
+
+    #[pyfunction]
+    fn software_output(height: u32) -> Vec<String> {
+        peach_playback::encoder::software_output(height)
+    }
+
+    #[pyfunction]
+    fn capabilities(raw: &str) -> Vec<&str> {
+        peach_playback::capabilities(raw).collect()
+    }
+
+    #[pyfunction]
+    fn playback_profile(
+        suffix: &str,
+        track: (&str, &str, &str, bool, &str),
+        decode: Vec<String>,
+    ) -> (bool, bool, bool, bool, &'static str) {
+        let (video, pixels, audio, decode_order, tag) = track;
+        let result = peach_playback::assess(
+            suffix,
+            peach_playback::Tracks {
+                video,
+                pixels,
+                audio,
+                decode_order,
+                tag,
+            },
+            &decode,
+        );
+        (
+            result.decodable,
+            result.compatible,
+            result.original,
+            result.remux,
+            result.processing.name(),
+        )
+    }
+
+    #[pyfunction]
+    #[pyo3(signature=(points,duration,target))]
+    fn hls_plan(
+        py: Python<'_>,
+        points: Option<Vec<f64>>,
+        duration: f64,
+        target: f64,
+    ) -> peach_playback::hls::Plan {
+        py.detach(move || peach_playback::hls::plan(points.as_deref(), duration, target))
+    }
+
+    #[pyfunction]
+    fn hls_playlist(py: Python<'_>, entries: Vec<(f64, String)>) -> PyResult<String> {
+        py.detach(move || peach_playback::hls::playlist(&entries))
+            .ok_or_else(|| PyValueError::new_err("invalid HLS playlist"))
+    }
 
     type Versions = std::collections::BTreeMap<String, String>;
 

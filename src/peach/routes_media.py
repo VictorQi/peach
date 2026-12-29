@@ -37,14 +37,14 @@ from starlette.requests import ClientDisconnect
 from . import (
     avatar_face, avatar_online, avatar_picker, avatar_provider, cover_artwork, error_reporting,
     follow_assets, follow_providers, images, interface_text,
-    jav_poster_crop, link_marks, link_status, native_stream, peach_proxy, picture, public_http, scraping_access, site_icons,
+    jav_poster_crop, link_marks, link_status, native_stream, peach_proxy, public_http, scraping_access, site_icons,
     social_links, subtitles,
     taste_history, timeline_sheets, web_follow, web_timeline_thumbnails,
 )
 from .playback_loudness import cached_video, local_video
 from .config import PROJECT_ROOT
 from .entities import resolve_entity_id
-from .fsutil import atomic_path
+from .fsutil import atomic_path, cache_paths_safe
 from .follow import FollowSourceError
 from .follow_avatar import profile_avatar_tiers, profile_identities, resolve_official_avatar
 from .follow_covers import (
@@ -212,9 +212,10 @@ def _hls_plan(state, asset_id: int, session: str = "", conversion: bool | None =
     """
     if located is None:
         asset = state.media_engine.asset(asset_id)
-        source, source_stat = state.media_engine.filesystem.located(asset)
+        source, source_stat, local = _playback_source(state, asset)
     else:
-        asset, source, source_stat = located
+        asset, source, source_stat, local = located
+    planned = local if local is not None else source
     duration = asset.duration if asset.duration and asset.duration > 0 else 0.0
     needs_conversion = (conversion if conversion is not None else state.transcode_service.requires_conversion(
         source, session=session, registry=state.stream_sessions, stat=source_stat))
@@ -226,14 +227,14 @@ def _hls_plan(state, asset_id: int, session: str = "", conversion: bool | None =
         if mode != "transcode" and duration > 0:
             plan = state.hls_service.plan(source, duration, stat=source_stat)
             if plan:
-                return asset, source, plan, mode
+                return asset, planned, plan, mode
         plan = state.hls_service.conversion_plan(duration) if duration > 0 else []
-        return (asset, source, plan, "transcode") if plan else None
+        return (asset, planned, plan, "transcode") if plan else None
     # 播放列表和分片端点显式请求 HLS，不受默认播放方式影响。
     if state.media_engine.plan_for(asset, mode="hls").protocol != "hls" or duration <= 0:
         return None
     plan = state.hls_service.plan(source, duration, stat=source_stat)
-    return None if not plan else (asset, source, plan, "copy")
+    return None if not plan else (asset, planned, plan, "copy")
 
 
 def _session_plan(state, asset_id: int, session: str, force_transcode: bool = False):
@@ -243,12 +244,10 @@ def _session_plan(state, asset_id: int, session: str, force_transcode: bool = Fa
     """
     plans = getattr(state, "hls_session_plans", None)
     variant = "transcode" if force_transcode else ""
-    if plans is not None and (known := plans.get(session, asset_id, variant)) is not None:
-        return known
-    resolved = _hls_plan(state, asset_id, session, force_transcode=force_transcode)
-    if plans is not None and resolved is not None:
-        plans.put(session, asset_id, resolved, variant)
-    return resolved
+    load = partial(_hls_plan, state, asset_id, session, force_transcode=force_transcode)
+    if plans is None:
+        return load()
+    return plans.resolve(session, asset_id, variant, state.stream_sessions, load)
 
 
 @router.post("/api/external-playback")
@@ -399,6 +398,16 @@ def external_playlist(request: Request, id: int, ticket: str, origin: str = ''):
                                       "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
+def _cached_playback_file(path: Path, asset_id: int):
+    try:
+        if not cache_paths_safe(path):
+            raise MediaUnavailable(asset_id)
+        known = path.stat()
+    except OSError as error:
+        raise MediaUnavailable(asset_id) from error
+    return known, native_stream.source(path, known, asset_id, path.parent)
+
+
 @router.api_route("/stream", methods=["GET", "HEAD"])
 def stream(request: Request, id: int, session: str = "", decode: str = "", original: bool = False,
            args: dict[str, str] = Depends(require_auth)):
@@ -440,7 +449,9 @@ def stream(request: Request, id: int, session: str = "", decode: str = "", origi
     except TranscodeUnavailable:
         LOGGER.exception("browser transcode failed for asset %s", id)
         return JSONResponse({"error": "transcode unavailable"}, status_code=503)
-    if transcoded or (local is not None and local.path != path):
+    if transcoded:
+        source_stat, local = _cached_playback_file(path, id)
+    elif local is not None and local.path != path:
         local = None
     if not transcoded and (store := getattr(state, 'header_repairs', None)) is not None:
         header = store.optimized_layout(id, path, stat=source_stat)
@@ -453,7 +464,7 @@ def stream(request: Request, id: int, session: str = "", decode: str = "", origi
     if isinstance(path, SmbResource):
         from .smb_response import SmbResponse
         return SmbResponse(path, session=session, registry=state.stream_sessions, media_type=media_type)
-    known = None if transcoded else source_stat
+    known = source_stat
     response = (
         CancellableFileResponse(
             path, session=session, registry=state.stream_sessions, media_type=media_type,
@@ -512,28 +523,46 @@ def stream_plan(request: Request, id: int, session: str = "", mode: str = "", de
     original_trial = conversion and state.transcode_service.original_playable(
         source_path, session=session, registry=state.stream_sessions, decode=capabilities, stat=source_stat)
     original_mime = "video/x-matroska" if source_path.suffix.lower() == ".mkv" else "video/mp4"
-    resolved = (_hls_plan(state, id, session, conversion, located=(asset, source_path, source_stat))
-                if reason != "remux" and (conversion or plan.protocol == "hls") else None)
-    if resolved and session:
-        state.hls_session_plans.put(session, id, resolved)
-        result = {
-            "id": id,
-            "protocol": "hls",
-            "mime_type": "application/vnd.apple.mpegurl",
-            "duration": round(sum(length for _, length in resolved[2]), 3),
-            "segment_seconds": plan.segment_seconds,
-            "segments": len(resolved[2]),
-            "src": f"/stream/hls/{id}/index.m3u8?session={quote(session, safe='')}",
-            "reason": plan.reason,
-            "processing": resolved[3],
-        }
-        if original_trial:
-            result["original_src"] = f"/stream?id={id}&original=1&session={quote(session, safe='')}"
-            result["original_mime_type"] = original_mime
-        if resolved[3] != "transcode":
-            result["fallback_src"] = f"/stream/hls/{id}/index.m3u8?session={quote(session, safe='')}&transcode=1"
-            result["fallback_mime_type"] = "application/vnd.apple.mpegurl"
-        return _record_stream_plan(state, id, source_path, result, started, located, capabilities)
+    if session and state.stream_sessions.is_cancelled(session):
+        return JSONResponse({"error": "stream cancelled"}, status_code=410)
+    resolved = None
+    if session and reason != "remux" and (conversion or plan.protocol == "hls"):
+        load = partial(_hls_plan, state, id, session, conversion, located=(asset, source_path, source_stat, local))
+        try:
+            resolved = state.hls_session_plans.resolve(session, id, "", state.stream_sessions, load)
+        except SegmentCancelled:
+            return JSONResponse({"error": "stream cancelled"}, status_code=410)
+        except SegmentUnavailable:
+            return JSONResponse({"error": "hls unavailable"}, status_code=503)
+    if resolved:
+        result = _playlist_plan(id, session, plan, resolved, original_mime if original_trial else None)
+    else:
+        result = _range_plan(id, session, plan, asset, reason, capabilities, original_mime if original_trial else None)
+    return _record_stream_plan(state, id, source_path, result, started, located, capabilities)
+
+
+def _playlist_plan(id, session, plan, resolved, original_mime):
+    result = {
+        "id": id,
+        "protocol": "hls",
+        "mime_type": "application/vnd.apple.mpegurl",
+        "duration": round(sum(length for _, length in resolved[2]), 3),
+        "segment_seconds": plan.segment_seconds,
+        "segments": len(resolved[2]),
+        "src": f"/stream/hls/{id}/index.m3u8?session={quote(session, safe='')}",
+        "reason": plan.reason,
+        "processing": resolved[3],
+    }
+    if original_mime:
+        result["original_src"] = f"/stream?id={id}&original=1&session={quote(session, safe='')}"
+        result["original_mime_type"] = original_mime
+    if resolved[3] != "transcode":
+        result["fallback_src"] = f"/stream/hls/{id}/index.m3u8?session={quote(session, safe='')}&transcode=1"
+        result["fallback_mime_type"] = "application/vnd.apple.mpegurl"
+    return result
+
+
+def _range_plan(id, session, plan, asset, reason, capabilities, original_mime):
     source = f"/stream?id={id}"
     if session:
         source += f"&session={quote(session, safe='')}"
@@ -547,11 +576,11 @@ def stream_plan(request: Request, id: int, session: str = "", mode: str = "", de
         "src": source,
         "reason": reason,
     }
-    if original_trial and session:
+    if original_mime and session:
         # 切不了分片（时长或关键帧都拿不到）时先试原文件，浏览器放不了再要整片转换的那条。
         result.update(src=f"/stream?id={id}&original=1&session={quote(session, safe='')}",
                       mime_type=original_mime, fallback_src=source, fallback_mime_type="video/mp4")
-    return _record_stream_plan(state, id, source_path, result, started, located, capabilities)
+    return result
 
 
 def _follow_cache_key(item_id: int, media: int | None = None, quality: int | None = None) -> str:
@@ -626,6 +655,10 @@ def hls_playlist(request: Request, id: int, session: str = "", transcode: bool =
         return PlainTextResponse("stream cancelled", status_code=410)
     try:
         resolved = _session_plan(state, id, session, transcode)
+    except SegmentCancelled:
+        return PlainTextResponse("stream cancelled", status_code=410)
+    except SegmentUnavailable:
+        return PlainTextResponse("hls unavailable", status_code=503)
     except (MediaUnavailable, TranscodeUnavailable):
         return PlainTextResponse("hls unavailable", status_code=404)
     if resolved is None:
@@ -709,7 +742,9 @@ async def _hls_segment(request: Request, id: int, index: int, session: str, tran
         return JSONResponse({"error": "segment unavailable"}, status_code=503)
     # 片段现在留在缓存里而不是随响应删除：回放、重连和多设备都会重复请求同一段，
     # 每次重跑 FFmpeg 等于让 CloudDrive 再预取一次块。
-    response = FileResponse(path, media_type="video/mp2t")
+    known, local = await asyncio.to_thread(_cached_playback_file, path, id)
+    response = CancellableFileResponse(path, session=session, registry=state.stream_sessions,
+                                       media_type="video/mp2t", stat_result=known, native_source=local)
     response.headers["Cache-Control"] = f"private, max-age={MEDIA_CACHE_SECONDS}"
     response.headers["X-Peach-HLS-Segment"] = "1"
     return response
@@ -1603,20 +1638,20 @@ def _site_mark_response(state, url: str, root: Path, *, allow_fetch: bool = True
         raise MediaUnavailable(0)
     root = base / root.name
     cached = link_marks.cached_path(root, page)
-    if cached is None or not picture.cache_paths_safe(cached):
+    if cached is None or not cache_paths_safe(cached):
         return JSONResponse({"error": "unavailable"}, status_code=404)
     for folder in dict.fromkeys((root, base / 'link-marks', base / 'site-marks')):
         local = link_marks.cached_path(folder, page)
-        if local is not None and picture.cache_paths_safe(local) and local.is_file():
+        if local is not None and cache_paths_safe(local) and local.is_file():
             cached = local
             break
     marker = cached.with_suffix(".failed")
     lock = cached.with_suffix('.lock')
-    if not picture.cache_paths_safe(marker, lock):
+    if not cache_paths_safe(marker, lock):
         raise MediaUnavailable(0)
 
     def refresh():
-        if not picture.cache_paths_safe(cached, marker, lock):
+        if not cache_paths_safe(cached, marker, lock):
             return
         cached.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(lock):
@@ -1624,7 +1659,7 @@ def _site_mark_response(state, url: str, root: Path, *, allow_fetch: bool = True
                     or follow_assets.is_fresh(marker, follow_assets.RETRY_SECONDS)):
                 return
             made = make_mark()
-            if not picture.cache_paths_safe(cached, marker, lock):
+            if not cache_paths_safe(cached, marker, lock):
                 return
             if made:
                 with atomic_path(cached) as partial:

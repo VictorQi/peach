@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:77d22d4c7699 -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:22968ac9fcf9 -->
 
 # Testing
 
@@ -133,6 +133,7 @@ The rescan comparison checks all nine crops and their dimensions against OCR rec
 & .\scripts\test.ps1 -Focus test_native_stream,test_streaming,test_stream_lifecycle
 & .\scripts\test.ps1 -Focus test_native_picture,test_previews,test_sample_images,test_avatar_picker,test_fastapi_api
 & .\scripts\test.ps1 -Focus test_native_portrait,test_studio_icon_variants,test_entity_redirect,test_fastapi_api
+& .\scripts\test.ps1 -Focus test_native_playback,test_segments,test_mkvindex,test_streaming,test_stream_lifecycle,test_transcodes,test_hardware_transcode
 ```
 
 `test_native_stream` builds a debug extension in a separate output directory and compares regular files, virtual MP4 responses, SMB ranges and STRM text against the original implementation. Its concurrency case occupies every streaming thread, cancels an equal number of queued requests and checks open counts and cleanup. The Windows UI case loads the release extension and verifies audio decoding, fullscreen, subtitles, seeking, resume and handle release. In a synced Windows environment run `& .\scripts\build_native_media.ps1 -TargetDirectory target` to build both native components.
@@ -140,6 +141,8 @@ The rescan comparison checks all nine crops and their dimensions against OCR rec
 `test_native_picture` compares source coordinates, orientation, format and all nine preview cells across implementations. Twelve simultaneous requests for one sample check both successful and failed download counts. Source replacement must invalidate old output. The Windows UI case uses a synthetic cover and two photos to verify lightbox navigation and close, crop adjustment, reopening, automatic framing and file release. Originals and the temporary ledger stay in the test directory.
 
 The Windows browser case in `test_native_portrait` visits the performer index and five profiles. The synthetic ledger uses the normal entity and agency membership operations. Separate comparisons cover local approvals, variants, malformed sidecars, regeneration and the dark-image error. Site mark tests use a stub transport with no live sites.
+
+On Windows, `test_native_playback` starts from search and checks two segments, decoded audio, seeking, fullscreen, subtitle switches and resume over loopback. It compares 4096 browser and track combinations and 320 device configurations. Cases cover cancellation, deep cache paths, Matroska boundaries, MP4 fast start and replacement at the same path. When a local extension exists, the PowerShell entry point refreshes it before loading to avoid locking a stale DLL.
 
 For a source checkout, run `cargo build --release --locked -p peach-media --target-dir target`. Scans pick up the binary under `target/release`. The Windows packaging entry calls `scripts/build_native_media.ps1`, checks the binary and target dependency licenses and puts them under `tools/native`. Focused tests do not produce delivery evidence. See the [migration matrix](NATIVE_MIGRATION.md) for behavior and remaining Python dependencies.
 

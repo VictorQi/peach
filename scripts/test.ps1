@@ -77,6 +77,11 @@ try {
     }
 
     Write-Host "Peach source: $LoadedPath"
+    # 已构建的源码安装会在第一次播放请求加载 DLL。先同步产物，避免 Windows 锁住旧版后再编译。
+    if (Test-Path -LiteralPath 'target\release\_peach_native.dll' -PathType Leaf) {
+        & .\scripts\build_native_media.ps1 -TargetDirectory target -Python $Python
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
     $PeachTestExtra = @()
     if ($Fresh) { $PeachTestExtra += '--fresh' }
     if ($Resume) { $PeachTestExtra += '--resume' }

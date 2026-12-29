@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/README.md sha256:34e08ddd089c -->
+<!-- translated-from: docs/zh-CN/adr/README.md sha256:0b1c93b6c671 -->
 
 # Architecture decision records (ADR)
 
@@ -367,3 +367,4 @@ Each ADR belongs to exactly one group. The "Relations" column only lists superse
 | [0198](0198-native-media-worker.md) | Run local scan operations in a short-lived Rust worker | Accepted | Probe and capture frames from selected local media under existing job and ledger ownership. | — |
 | [0199](0199-native-direct-playback.md) | Open and read local files inside the existing streaming request | Accepted | Read one file under the authorized directory and preserve per-source ranges, disconnects and cancellation. | — |
 | [0200](0200-native-picture-cache.md) | Generate and publish derived images within the existing media request | Accepted | Protect manual framing and cached images across replacements and share one download per sample. | — |
+| [0201](0201-native-playback.md) | Keep conversion choices and cancellation in the player session | Accepted | Keep seeks and fallbacks, reap processes on exit and reject stale slices. | — |

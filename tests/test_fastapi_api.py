@@ -4449,6 +4449,74 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan["protocol"], "range")
         self.assertEqual(playlist.status_code, 404)
 
+    async def test_an_old_playlist_cannot_serve_a_replaced_local_file_even_if_the_new_slice_is_cached(self):
+        from contextlib import closing
+        from peach import native_stream
+
+        movie = self.media_root / 'planned.avi'
+        movie.write_bytes(b'first')
+        module = await asyncio.to_thread(playback_module)
+        with closing(sqlite3.connect(self.db)) as con:
+            con.execute("UPDATE asset SET location='local', duration=14, size=5, path=? WHERE id=1", (str(movie),))
+            con.commit()
+        service = self.app.state.hls_service
+        with patch.object(native_stream, 'extension', return_value=module):
+            url = '/stream/hls/1/index.m3u8?session=switched&transcode=1&t=secret'
+            playlist = await self.client.get(url)
+            self.assertEqual(playlist.status_code, 200)
+            replacement = movie.with_suffix('.new')
+            replacement.write_bytes(b'other')
+            replacement.replace(movie)
+            target = service.cached_path(movie, 1, 0, transcode=True, max_height=service.hardware.max_height())
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b'belongs to another movie')
+            path = '/stream/hls/1/0.ts?session=switched&transcode=1&t=secret'
+            old = await self.client.get(path)
+            self.assertEqual(old.status_code, 410)
+            self.assertNotIn(b'belongs to another movie', old.content)
+            current = await self.client.get(path.replace('switched', 'new'))
+            self.assertEqual(current.status_code, 200)
+            self.assertEqual(current.content, b'belongs to another movie')
+
+    async def test_transcode_cache_and_ts_segments_use_the_cancellable_native_reader(self):
+        from contextlib import closing
+        from peach import native_stream
+
+        module = await asyncio.to_thread(playback_module)
+        with closing(sqlite3.connect(self.db)) as con:
+            con.execute("UPDATE asset SET location='115', duration=13.5, path=? WHERE id=1",
+                        (str(self.hls_file),))
+            con.commit()
+        segment = self.root / 'piece.ts'
+        cached = self.root / 'whole.mp4'
+        segment.write_bytes(b'one segment')
+        cached.write_bytes(b'whole movie')
+        opened = []
+        original = native_stream.Source.open
+
+        def read(source, header):
+            opened.append(source.path)
+            return original(source, header)
+
+        with patch.object(native_stream, 'extension', return_value=module), \
+             patch.object(native_stream.Source, 'open', read), \
+             patch.object(self.app.state.hls_service, 'generate', return_value=segment), \
+             patch.object(self.app.state.transcode_service, 'browser_path', return_value=(cached, True)):
+            for url, expected, marker in [
+                ('/stream/hls/1/1.ts?session=cache&t=secret', b'ne s', 'x-peach-hls-segment'),
+                ('/stream?id=1&session=cache&t=secret', b'hole', 'x-peach-transcoded'),
+            ]:
+                response = await self.client.get(url, headers={'Range': 'bytes=1-4'})
+                self.assertEqual(response.status_code, 206)
+                self.assertEqual(response.content, expected)
+                self.assertEqual(response.headers[marker], '1')
+                self.assertEqual(self.app.state.stream_sessions.active_count('cache'), 0)
+            self.assertEqual(opened, [segment, cached])
+            self.app.state.stream_sessions.cancel('cache')
+            late = await self.client.get('/stream/hls/1/1.ts?session=cache&t=secret')
+            self.assertEqual(late.status_code, 410)
+            self.assertEqual(opened, [segment, cached])
+
     async def test_hls_segment_is_generated_for_one_requested_time_slice(self):
         con = sqlite3.connect(self.db)
         con.execute("UPDATE asset SET location='115', duration=13.5, path=? WHERE id=1",

@@ -22,6 +22,14 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+
+def cache_paths_safe(*paths: Path) -> bool:
+    """应用管理的缓存目标不可由链接重定向。调用方先解析所选媒体库的根。"""
+    try:
+        return all(path.resolve() == path for path in paths)
+    except (OSError, ValueError):
+        return False
+
 #: 目标被读者占着时等它放手的期限。复核 CSV、封面这类文件的读者每次只开一瞬间。
 READER_WAIT = 10.0
 

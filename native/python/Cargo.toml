@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+peach-playback = { path = "../playback" }
 peach-read = { path = "../read" }
 peach-picture = { path = "../picture" }
 pyo3 = { version = "=0.30.1", features = ["abi3-py314", "generate-import-lib"] }

@@ -46,7 +46,14 @@ try {
   } else if (action === 'pictures') {
     await pictures();
   } else {
-    assert.ok(action === 'play' || action === 'seek');
+    assert.ok(action === 'play' || action === 'seek' || action === 'hls');
+    const slices = new Set<string>();
+    if (action === 'hls') {
+      page.on('response', response => {
+        const path = new URL(response.url()).pathname;
+        if (/^\/stream\/hls\/\d+\/\d+\.ts$/.test(path) && response.ok()) slices.add(path);
+      });
+    }
     const query = page.locator('#q');
     await query.fill('fourthmovie');
     const found = page.waitForResponse(r => {
@@ -58,6 +65,9 @@ try {
     const card = page.locator('#grid [data-media-card]').filter({ hasText: /fourthmovie/i });
     await card.waitFor();
     await page.screenshot({ path: join(artifacts, 'search.png') });
+    const plan = action === 'hls'
+      ? page.waitForResponse(response => new URL(response.url()).pathname === '/api/stream-plan')
+      : undefined;
     await card.locator('[data-media-title]').click();
     const video = page.locator('#stage video.vjs-tech');
     await video.waitFor({ state: 'attached' });
@@ -68,7 +78,16 @@ try {
       return player && player.videoWidth > 0 && player.currentTime > 0.15;
     });
     await page.screenshot({ path: join(artifacts, 'playing.png') });
-    if (action === 'seek') await seekAndResume(card, video);
+    if (plan) {
+      const first = await (await plan).json();
+      assert.equal(first.protocol, 'hls');
+      assert.equal(first.processing, 'transcode');
+      assert.equal(first.segments, 2);
+      await seekAndResume(card, video, first.src);
+      assert.equal(slices.size, 2);
+    } else if (action === 'seek') {
+      await seekAndResume(card, video);
+    }
   }
   assert.deepEqual(problems, []);
 } catch (error) {
@@ -197,7 +216,7 @@ async function width(locator: Locator) {
   });
 }
 
-async function seekAndResume(card: Locator, video: Locator) {
+async function seekAndResume(card: Locator, video: Locator, playlist?: string) {
   await page.locator('#stage media-play-button').click();
   await page.waitForFunction(() => document.querySelector<HTMLVideoElement>('#stage video.vjs-tech')?.paused);
   const info = await video.evaluate((node: HTMLVideoElement & { webkitAudioDecodedByteCount: number }) => ({
@@ -237,10 +256,19 @@ async function seekAndResume(card: Locator, video: Locator) {
   await page.screenshot({ path: join(artifacts, 'subtitles.png') });
   await menu.click();
   await closePlayback();
+  if (playlist) {
+    const late = await page.request.get(new URL(playlist, page.url()).toString());
+    assert.equal(late.status(), 410);
+  }
   await card.locator('[data-media-title]').click();
   await atPosition(seconds);
   await page.screenshot({ path: join(artifacts, 'reopened.png') });
   const src = new URL(await video.evaluate((node: HTMLVideoElement) => node.currentSrc));
+  if (playlist) {
+    assert.equal(src.protocol, 'blob:');
+    await closePlayback();
+    return;
+  }
   assert.equal(src.pathname, '/stream');
   const request = { headers: { Range: 'bytes=3-19' } };
   const head = await page.request.head(src.toString(), request);
