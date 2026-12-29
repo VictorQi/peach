@@ -2,6 +2,7 @@
 mod catalog;
 mod detail;
 mod entity;
+mod lists;
 mod player;
 mod resume;
 mod search;
@@ -365,6 +366,20 @@ mod _peach_native {
     use super::entity::entity_shape;
     #[pymodule_export]
     use super::entity::photo_set;
+    #[pymodule_export]
+    use super::lists::favorite_art;
+    #[pymodule_export]
+    use super::lists::favorite_entries;
+    #[pymodule_export]
+    use super::lists::favorite_identity;
+    #[pymodule_export]
+    use super::lists::playlist_cards;
+    #[pymodule_export]
+    use super::lists::playlist_detail;
+    #[pymodule_export]
+    use super::lists::playlist_faces;
+    #[pymodule_export]
+    use super::lists::playlist_selection;
     #[pymodule_export]
     use super::player::PlayerProgress;
     #[pymodule_export]

@@ -2,10 +2,19 @@
 //! Column fragments are internal catalog predicates. Names, IDs and LIKE patterns
 //! are always parameters, including archive hosts and duration tags.
 
-pub const BY_ID: &str = "SELECT * FROM entity WHERE id=(
-    SELECT id FROM (SELECT id,0 AS hop FROM entity WHERE id=?1
-    UNION ALL SELECT r.target_id,1 FROM entity_redirect r JOIN entity t ON t.id=r.target_id
-    WHERE r.old_id=?1) ORDER BY hop LIMIT 1) AND kind=?2";
+pub fn identity(scoped: bool) -> String {
+    let (columns, filter) = if scoped {
+        ("*", " AND kind=?2")
+    } else {
+        ("id,kind,canonical_name", "")
+    };
+    format!(
+        "SELECT {columns} FROM entity WHERE id=(
+        SELECT id FROM (SELECT id,0 AS hop FROM entity WHERE id=?1
+        UNION ALL SELECT r.target_id,1 FROM entity_redirect r JOIN entity t ON t.id=r.target_id
+        WHERE r.old_id=?1) ORDER BY hop LIMIT 1){filter}"
+    )
+}
 pub const CANONICAL: &str =
     "SELECT * FROM entity WHERE kind=? AND normalized_name=? AND canonical_name=? LIMIT 1";
 pub const ALIAS: &str = "SELECT DISTINCT e.* FROM entity e JOIN entity_alias a ON a.entity_id=e.id

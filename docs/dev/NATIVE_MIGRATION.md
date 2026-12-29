@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:5fe04559d84b -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:0ecf067a02f2 -->
 
 # Peach Native migration matrix
 
@@ -24,7 +24,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 3 | `catalog` | Browse and search within a library | 9 / 1 | players | Original UI verified |
 | 3 | `detail` | Inspect editions, parts and related titles | 7 / 0 | catalog | Original UI verified |
 | 3 | `index` | Browse people, tags and organization membership | 2 / 2 | detail | Original UI verified |
-| 3 | `lists` | Read favorites, queues and playlists | 2 / 0 | catalog | Pending analysis |
+| 3 | `lists` | Read favorites, queues and playlists | 2 / 0 | catalog | Original UI verified |
 | 3 | `stats` | Review statistics and taste | 7 / 1 | index, lists | Pending analysis |
 | 4 | `folders` | Save folders, mounts and library identities | 15 / 0 | stats | Pending analysis |
 | 4 | `jobs` | Control and recover background jobs | 10 / 0 | folders | Pending analysis |
@@ -117,3 +117,7 @@ Rust groups versions using file names, duration and resolution, preserves eviden
 ## Names, members and galleries
 
 Rust reads identities, redirects, rosters, releases, profiles, galleries and tags. Live IDs take priority, ambiguous aliases remain unresolved, and both agency views omit missing members. Shared photos count once. Invalid suggestion IDs leave valid results intact. Python retains connections, revision caches, classification and name dictionaries, redaction, subscriptions and localization. No schema change is required to revert.
+
+## Playlists, favorites and resume
+
+Rust reads playlists and members within the current profile snapshot and ranks faces by frequency and first appearance. If a bookmark points to a missing file or a different list, cards and details choose the first playable item without writing back. Cards without thumbnails keep the existing placeholder. Favorites coalesce by current identity and ignore invalid IDs. Python retains settings, online tag policy, image availability, card projection and writes. No schema change is required to revert.

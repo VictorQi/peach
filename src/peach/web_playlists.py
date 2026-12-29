@@ -1,8 +1,10 @@
 """Profile 级持久播放列表的读写契约。"""
 from __future__ import annotations
 
+from itertools import islice
 from typing import Protocol
 
+from . import native_stream
 from .personal_records import VANISHED
 from .web_activity import DEFAULT_PROFILE_ID
 from .web_catalog import con_entities, entity_ref
@@ -21,6 +23,7 @@ PLAYLIST_FACE_SCAN = 40
 class PlaylistContract(Protocol):
     def cache_bust(self) -> None: ...
     def read_connection(self): ...
+    def catalog_snapshot(self): ...
     def has_snapshot(self, value) -> bool: ...
     def write_transaction(self): ...
 
@@ -95,19 +98,30 @@ def _replace_order(connection, playlist_id: int, ids: list[int]) -> None:
     )
 
 
-def _ordered_members(connection, playlist_ids: list[int]):
-    """每个播放列表按位置排好的成员，带「封面在不在盘上」要用的路径。"""
-    if not playlist_ids:
-        return {}
-    marks = ",".join("?" * len(playlist_ids))
-    members: dict[int, list[tuple[int, str | None]]] = {}
-    for playlist_id, asset_id, snapshot in connection.execute(
-        f"SELECT pi.playlist_id,pi.asset_id,a.snapshot_path FROM playlist_item pi "
-        f"JOIN asset a ON a.id=pi.asset_id WHERE pi.playlist_id IN ({marks}) "
-        "ORDER BY pi.playlist_id,pi.position", playlist_ids,
+def _playlist_cards(connection):
+    if module := native_stream.extension():
+        raw, members = module.playlist_cards(connection, DEFAULT_PROFILE_ID)
+        return [dict(row) for row in raw], members
+    rows = [dict(row) for row in connection.execute(
+        "SELECT id,name,source_kind,source_seed_asset_id,current_asset_id,created_at,updated_at "
+        "FROM playlist WHERE profile_id=? ORDER BY updated_at DESC,id DESC", (DEFAULT_PROFILE_ID,))]
+    members = {}
+    for key, asset, snapshot, disposal in connection.execute(
+        "SELECT pi.playlist_id,pi.asset_id,a.snapshot_path,a.disposal "
+        "FROM playlist p JOIN playlist_item pi ON p.id=pi.playlist_id JOIN asset a ON a.id=pi.asset_id "
+        "WHERE p.profile_id=? ORDER BY pi.playlist_id,pi.position", (DEFAULT_PROFILE_ID,),
     ):
-        members.setdefault(int(playlist_id), []).append((int(asset_id), snapshot))
-    return members
+        members.setdefault(key, []).append((asset, snapshot, disposal))
+    return rows, members
+
+
+def _selection(live, current):
+    """继续位置、封面和轮播只引用本列表内的可播项，读取不改书签。"""
+    if module := native_stream.extension():
+        return module.playlist_selection(live, current)
+    preview = current if current in live else next(iter(live), None)
+    ordered = sorted(live, key=lambda aid: aid != preview)
+    return (preview if current is not None else None), preview, ordered
 
 
 def _playlist_faces(contract: PlaylistContract, members):
@@ -116,8 +130,7 @@ def _playlist_faces(contract: PlaylistContract, members):
     首页 feed 的卡片署名的是这一个视频的人；一张播放列表卡署名的是整份列表，所以
     按出现次数排，同次数按先出现的排——同一份列表两次打开不该换一批脸。
     """
-    scanned = {playlist_id: [asset_id for asset_id, _ in items[:PLAYLIST_FACE_SCAN]]
-               for playlist_id, items in members.items()}
+    scanned = {key: [item[0] for item in items[:PLAYLIST_FACE_SCAN]] for key, items in members.items()}
     ids = sorted({asset_id for batch in scanned.values() for asset_id in batch})
     if not ids:
         return {playlist_id: [] for playlist_id in members}
@@ -126,68 +139,62 @@ def _playlist_faces(contract: PlaylistContract, members):
     for asset_id, entity_id, kind, name in con_entities(contract, ids, marks):
         if kind in ("performer", "creator"):
             owners.setdefault(int(asset_id), []).append((kind, int(entity_id), name))
-    faces = {}
-    for playlist_id, batch in scanned.items():
-        seen: dict[int, dict] = {}
-        for asset_id in batch:
-            for kind, entity_id, name in owners.get(asset_id, ()):
-                entry = seen.setdefault(entity_id, {"kind": kind, "id": entity_id,
-                                                    "name": name, "n": 0})
-                entry["n"] += 1
-        ranked = sorted(seen.values(), key=lambda entry: -entry["n"])[:PLAYLIST_FACES]
-        faces[playlist_id] = [
-            dict(entity_ref(contract, entry["kind"], entry["id"], entry["name"]),
-                 kind=entry["kind"]) for entry in ranked]
-    return faces
+    if module := native_stream.extension():
+        ranked = module.playlist_faces(scanned, owners, PLAYLIST_FACES)
+    else:
+        ranked = {}
+        for key, batch in scanned.items():
+            seen = {}
+            for asset_id in batch:
+                for person in owners.get(asset_id, ()):
+                    seen[person] = seen.get(person, 0) + 1
+            ranked[key] = sorted(seen, key=seen.get, reverse=True)[:PLAYLIST_FACES]
+    return {key: [dict(entity_ref(contract, kind, entity, name), kind=kind) for kind, entity, name in people]
+            for key, people in ranked.items()}
 
 
 def q_playlists(contract: PlaylistContract, _args=None):
-    with contract.read_connection() as connection:
-        rows = [dict(row) for row in connection.execute(
-            "SELECT p.id,p.name,p.source_kind,p.source_seed_asset_id,p.current_asset_id,"
-            "p.created_at,p.updated_at,count(pi.asset_id) item_count,"
-            "COALESCE(p.current_asset_id,(SELECT first.asset_id FROM playlist_item first "
-            "WHERE first.playlist_id=p.id ORDER BY first.position LIMIT 1)) preview_asset_id "
-            "FROM playlist p LEFT JOIN playlist_item pi ON pi.playlist_id=p.id "
-            "WHERE p.profile_id=? GROUP BY p.id ORDER BY p.updated_at DESC,p.id DESC",
-            (DEFAULT_PROFILE_ID,),
-        )]
-        members = _ordered_members(connection, [int(row["id"]) for row in rows])
-    faces = _playlist_faces(contract, members)
+    with contract.catalog_snapshot() as connection:
+        rows, members = _playlist_cards(connection)
+        faces = _playlist_faces(contract, members)
     for row in rows:
-        items = members.get(int(row["id"]), [])
-        # 轮播的第一张就是点「继续播放」会看到的那一个：翻起来不会先给一张别的。
-        current = row["current_asset_id"]
-        ordered = ([asset for asset in items if asset[0] == current]
-                   + [asset for asset in items if asset[0] != current])
-        row["preview_ids"] = [asset_id for asset_id, snapshot in ordered
-                              if contract.has_snapshot(snapshot)][:PLAYLIST_PREVIEWS]
-        row["faces"] = faces.get(int(row["id"]), [])
+        items = members.get(row["id"], [])
+        snapshots = {aid: path for aid, path, disposal in items if disposal != VANISHED}
+        current, preview, ordered = _selection(list(snapshots), row["current_asset_id"])
+        thumbs = (aid for aid in ordered if contract.has_snapshot(snapshots[aid]))
+        row.update(item_count=len(items), current_asset_id=current, preview_asset_id=preview,
+                   preview_ids=list(islice(thumbs, PLAYLIST_PREVIEWS)), faces=faces.get(row["id"], []))
     return {"items": rows}
 
 
 def q_playlist(contract: PlaylistContract, args):
     playlist_id = int(args["id"])
-    with contract.read_connection() as connection:
-        playlist = dict(_playlist(connection, playlist_id))
-        items = [dict(row) for row in connection.execute(
-            "SELECT a.id,a.location,a.path,a.name,a.creator,a.studio,a.code,a.size,a.duration,"
-            "a.width,a.height,a.ctx_orient,a.snapshot_path,a.play_count,a.leave_ratio,"
-            "a.feedback,a.disposal,a.o_count,pi.position "
-            "FROM playlist_item pi JOIN asset a ON a.id=pi.asset_id "
-            "WHERE pi.playlist_id=? ORDER BY pi.position",
-            (playlist_id,),
-        )]
+    with contract.catalog_snapshot() as connection:
+        if module := native_stream.extension():
+            result = module.playlist_detail(connection, playlist_id, DEFAULT_PROFILE_ID)
+            if result is None:
+                raise KeyError("playlist not found")
+            header, rows = result
+            playlist = dict(header)
+            items = [dict(row) for row in rows]
+        else:
+            playlist = dict(_playlist(connection, playlist_id))
+            items = [dict(row) for row in connection.execute(
+                "SELECT a.id,a.location,a.path,a.name,a.creator,a.studio,a.code,a.size,a.duration,"
+                "a.width,a.height,a.ctx_orient,a.snapshot_path,a.play_count,a.leave_ratio,"
+                "a.feedback,a.disposal,a.o_count,pi.position "
+                "FROM playlist_item pi JOIN asset a ON a.id=pi.asset_id "
+                "WHERE pi.playlist_id=? ORDER BY pi.position",
+                (playlist_id,),
+            )]
     for item in items:
         item["cost"] = cost_for(item['location'], item.pop('path', None))
         item["has_thumb"] = contract.has_snapshot(item.pop("snapshot_path", None))
     playlist["items"] = items
     playlist["item_count"] = len(items)
     # 已消失的条目照旧列出、页面上标出来，但不当续播位置：文件不在盘上，打开也播不了。
-    gone = {item["id"] for item in items if item["disposal"] == VANISHED}
-    if playlist["current_asset_id"] in gone:
-        playable = [item["id"] for item in items if item["id"] not in gone]
-        playlist["current_asset_id"] = playable[0] if playable else None
+    live = [item["id"] for item in items if item["disposal"] != VANISHED]
+    playlist["current_asset_id"] = _selection(live, playlist["current_asset_id"])[0]
     return playlist
 
 

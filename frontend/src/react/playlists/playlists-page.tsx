@@ -212,6 +212,7 @@ export function PlaylistsPage({ openPlaylist, openEntity, canFlip, toast, revisi
           <div data-playlist-grid="" className="card-grid-cover gap-4.5">
             {shown.map((row) => {
               const resume = resumeAssetId(row);
+              const poster = row.preview_ids ? row.preview_ids[0] : row.preview_asset_id;
               const name = row.name.trim() || t('catalog:playlistsPage.untitled');
               const onRename = () => setRenaming(row);
               const onSort = () => setSorting(row);
@@ -227,7 +228,7 @@ export function PlaylistsPage({ openPlaylist, openEntity, canFlip, toast, revisi
                 <MixCard key={row.id} data-playlist-card={String(row.id)} name={name}
                   caption={row.source_kind === 'mix' ? t('catalog:playlistsPage.savedFromMix') : t('catalog:playlistsPage.manual')}
                   count={row.item_count}
-                  poster={row.preview_asset_id ? posterUrl(row.preview_asset_id) : null}
+                  poster={poster ? posterUrl(poster) : null}
                   flipImages={async () => (row.preview_ids || []).map(posterUrl)}
                   canFlip={canFlip} faces={row.faces || []} onOpenEntity={openEntity}
                   {...(resume ? { onOpen: () => openPlaylist(row.id, resume) } : {})}

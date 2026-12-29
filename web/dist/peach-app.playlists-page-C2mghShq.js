@@ -1,7 +1,7 @@
 (function() {
 	try {
 		var e = typeof globalThis < "u" ? globalThis : typeof window < "u" ? window : typeof global < "u" ? global : typeof self < "u" ? self : {}, t = new e.Error().stack;
-		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "2195707e-f504-4fd9-8277-3e083a7c78af", e._sentryDebugIdIdentifier = "sentry-dbid-2195707e-f504-4fd9-8277-3e083a7c78af");
+		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "52875a74-dc06-430c-96dc-9f02a6b009b4", e._sentryDebugIdIdentifier = "sentry-dbid-52875a74-dc06-430c-96dc-9f02a6b009b4");
 	} catch {}
 })();
 import { ActionMenu as e, ActionMenuItem as t, Button as n, EmptyFocusButton as r, EmptyState as i, IndexSearch as a, Input as o, MixCard as s, ModalFrame as c, ModalHeader as l, ObjectOrderDialog as u, PLAYLISTS_KEY as d, RetryNote as f, __toESM as p, busyProps as m, confirmModal as h, createPlaylist as g, deletePlaylist as _, errorMessage as v, fetchPlaylist as y, fetchPlaylists as b, keepPlaylist as x, posterUrl as S, recreatePlaylist as C, refreshPlaylists as w, renamePlaylist as T, reorderPlaylist as E, require_jsx_runtime as D, require_react as O, resumeAssetId as k, spriteGlyph as A, t as j, useMutation as M, useQuery as N } from "./peach-app.js";
@@ -229,50 +229,50 @@ function G({ openPlaylist: e, openEntity: t, canFlip: o, toast: c, revision: l }
 						"data-playlist-grid": "",
 						className: "card-grid-cover gap-4.5",
 						children: I.map((n) => {
-							let r = k(n), i = n.name.trim() || j("catalog:playlistsPage.untitled"), a = () => m(n), c = () => y(n), l = () => B(n), u = [
+							let r = k(n), i = n.preview_ids ? n.preview_ids[0] : n.preview_asset_id, a = n.name.trim() || j("catalog:playlistsPage.untitled"), c = () => m(n), l = () => y(n), u = () => B(n), d = [
 								{
 									id: "rename",
 									label: j("catalog:playlistsPage.editName"),
 									icon: L,
-									run: a
+									run: c
 								},
 								{
 									id: "sort",
 									label: j("catalog:playlistOrder.reorder"),
 									icon: z,
-									run: c
+									run: l
 								},
 								{
 									id: "delete",
 									label: j("catalog:playlistsPage.delete"),
 									icon: R,
 									danger: !0,
-									run: l
+									run: u
 								}
 							];
-							return r && u.unshift({
+							return r && d.unshift({
 								id: "open",
-								label: j("catalog:playlistsPage.open", { name: i }),
+								label: j("catalog:playlistsPage.open", { name: a }),
 								icon: A("play"),
 								run: () => e(n.id, r)
 							}), /* @__PURE__ */ (0, F.jsx)(s, {
 								"data-playlist-card": String(n.id),
-								name: i,
+								name: a,
 								caption: n.source_kind === "mix" ? j("catalog:playlistsPage.savedFromMix") : j("catalog:playlistsPage.manual"),
 								count: n.item_count,
-								poster: n.preview_asset_id ? S(n.preview_asset_id) : null,
+								poster: i ? S(i) : null,
 								flipImages: async () => (n.preview_ids || []).map(S),
 								canFlip: o,
 								faces: n.faces || [],
 								onOpenEntity: t,
 								...r ? { onOpen: () => e(n.id, r) } : {},
-								openLabel: j("catalog:playlistsPage.open", { name: i }),
-								contextOperations: u,
+								openLabel: j("catalog:playlistsPage.open", { name: a }),
+								contextOperations: d,
 								menu: /* @__PURE__ */ (0, F.jsx)(W, {
-									name: i,
-									onRename: a,
-									onDelete: l,
-									onSort: c
+									name: a,
+									onRename: c,
+									onDelete: u,
+									onSort: l
 								})
 							}, n.id);
 						})
@@ -331,4 +331,4 @@ function K({ row: e, close: t, toast: n }) {
 }
 export { G as PlaylistsPage };
 
-//# debugId=2195707e-f504-4fd9-8277-3e083a7c78af
+//# debugId=52875a74-dc06-430c-96dc-9f02a6b009b4

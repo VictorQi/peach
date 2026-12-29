@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0202-native-catalog.md sha256:4e5047b67a9d -->
+<!-- translated-from: docs/zh-CN/adr/0202-native-catalog.md sha256:9f12a4087576 -->
 
 # ADR-0202 Share one read snapshot for a catalog page and its totals
 
@@ -27,3 +27,7 @@ Rust groups versions using file names, duration and resolution, preserves eviden
 ## Names, members and galleries
 
 Rust reads identities, redirects, rosters, releases, profiles, galleries and tags. Live IDs take priority, ambiguous aliases remain unresolved, and both agency views omit missing members. Shared photos count once. Invalid suggestion IDs leave valid results intact. Python retains connections, revision caches, classification and name dictionaries, redaction, subscriptions and localization. No schema change is required to revert.
+
+## Playlists, favorites and resume
+
+Rust reads playlists and members within the current profile snapshot and ranks faces by frequency and first appearance. If a bookmark points to a missing file or a different list, cards and details choose the first playable item without writing back. Cards without thumbnails keep the existing placeholder. Favorites coalesce by current identity and ignore invalid IDs. Python retains settings, online tag policy, image availability, card projection and writes. No schema change is required to revert.

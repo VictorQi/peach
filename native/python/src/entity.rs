@@ -35,7 +35,7 @@ pub fn entity_profile<'py>(
 ) -> PyResult<Row<'py>> {
     if let Some(id) = id {
         return db
-            .call_method1("execute", (sql::BY_ID, (id, kind)))?
+            .call_method1("execute", (sql::identity(true), (id, kind)))?
             .call_method0("fetchone");
     }
     let params = (kind, key, name);

@@ -9,6 +9,7 @@ pub mod facets;
 pub mod filters;
 pub mod folders;
 pub mod gallery;
+pub mod lists;
 pub mod parts;
 pub mod related;
 pub mod search;

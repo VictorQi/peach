@@ -54,7 +54,7 @@ def clean_href(raw):
 
 
 def q_library_shortcuts(contract, _args=None):
-    with contract.read_connection() as c:
+    with contract.catalog_snapshot() as c:
         data = _snapshot(c, read_settings(c))
         _attach_art(contract, c, data["favorites"])
         return data
@@ -87,14 +87,19 @@ def _attach_art(contract, connection, rows):
     if not rows:
         return
     ids = [row["entity_id"] for row in rows]
-    marks = ','.join('?' for _ in ids)
-    representatives = {row[0]: (row[1], row[2]) for row in connection.execute(
-        "SELECT entity_id,id,snapshot_path FROM (SELECT ae.entity_id,a.id,a.snapshot_path,"
-        "ROW_NUMBER() OVER (PARTITION BY ae.entity_id ORDER BY a.size DESC,a.id) rank "
-        "FROM asset_entity ae JOIN asset a ON a.id=ae.asset_id JOIN entity e ON e.id=ae.entity_id "
-        f"WHERE ae.entity_id IN ({marks}) AND {VISIBLE_CATALOG_ASSET} "
-        "AND a.snapshot_path IS NOT NULL AND (e.kind<>'performer' OR (" +
-        solo_performer_clause('a.id', 'ae.entity_id') + ")) ) WHERE rank=1", ids)}
+    if module := native_stream.extension():
+        chosen = module.favorite_art(connection, ids, VISIBLE_CATALOG_ASSET,
+                                     solo_performer_clause('a.id', 'ae.entity_id'))
+        representatives = {row[0]: (row[1], row[2]) for row in chosen}
+    else:
+        marks = ','.join('?' for _ in ids)
+        representatives = {row[0]: (row[1], row[2]) for row in connection.execute(
+            "SELECT entity_id,id,snapshot_path FROM (SELECT ae.entity_id,a.id,a.snapshot_path,"
+            "ROW_NUMBER() OVER (PARTITION BY ae.entity_id ORDER BY a.size DESC,a.id) rank "
+            "FROM asset_entity ae JOIN asset a ON a.id=ae.asset_id JOIN entity e ON e.id=ae.entity_id "
+            f"WHERE ae.entity_id IN ({marks}) AND {VISIBLE_CATALOG_ASSET} "
+            "AND a.snapshot_path IS NOT NULL AND (e.kind<>'performer' OR (" +
+            solo_performer_clause('a.id', 'ae.entity_id') + ")) ) WHERE rank=1", ids)}
     for row in rows:
         _favorite_art(contract, row, representatives.get(row['entity_id']))
 

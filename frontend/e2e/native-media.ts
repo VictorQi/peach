@@ -42,6 +42,8 @@ try {
     ]);
     assert.equal(response.status(), 200, await response.text());
     assert.equal(response.request().postDataJSON().action, 'resume');
+  } else if (action === 'lists') {
+    await browsePlaylists();
   } else if (action === 'portraits') {
     await portraits();
   } else if (action === 'editions') {
@@ -674,5 +676,50 @@ async function browseEditions() {
   await decoded(1280);
   assert.equal(await page.locator('#stage [data-queue-item]').count(), 2);
   await page.screenshot({ path: join(artifacts, 'detail-queue.png') });
+  await closePlayback();
+}
+
+async function browsePlaylists() {
+  const cards = page.waitForResponse(response => new URL(response.url()).pathname === '/api/playlists');
+  await page.goto(new URL('/playlists', page.url()).href);
+  const [card] = (await (await cards).json()).items;
+  assert.equal(card.current_asset_id, 2);
+  assert.equal(card.preview_asset_id, 2);
+  assert.equal(card.item_count, 3);
+  const open = page.locator('[data-playlist-card="1"] [data-mix-open]');
+  const active = (id: number) => page.locator(`#stage [data-queue-item="${id}"][aria-current="true"]`);
+  const frame = () => page.waitForFunction(() => {
+    const player = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return player && player.readyState >= 2 && player.videoWidth > 0;
+  });
+  await open.waitFor();
+  await page.screenshot({ path: join(artifacts, 'lists-card.png') });
+  await open.click();
+  await active(2).waitFor();
+  await frame();
+  const missing = page.locator('#stage [data-queue-item="1"][data-queue-vanished]');
+  await missing.waitFor();
+  assert.ok(await missing.isDisabled());
+  assert.deepEqual(await page.locator('#stage [data-queue-item]').evaluateAll(rows => rows.map(row =>
+    row.getAttribute('data-queue-item'))), ['1', '2', '3']);
+  await page.screenshot({ path: join(artifacts, 'lists-missing.png') });
+  const progress = page.waitForResponse(response => {
+    const req = response.request();
+    return new URL(response.url()).pathname === '/api/playlist' && req.method() === 'POST'
+      && req.postDataJSON().action === 'progress' && req.postDataJSON().asset_id === 3;
+  });
+  await page.locator('#stage [data-queue-item="3"]').click();
+  await active(3).waitFor();
+  await frame();
+  assert.equal((await (await progress).json()).playlist.current_asset_id, 3);
+  await closePlayback();
+  await open.waitFor();
+  const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/playlists');
+  await page.reload();
+  assert.equal((await (await refreshed).json()).items[0].preview_asset_id, 3);
+  await open.click();
+  await active(3).waitFor();
+  await frame();
+  await page.screenshot({ path: join(artifacts, 'lists-return.png') });
   await closePlayback();
 }
