@@ -107,6 +107,16 @@ pub fn cover_preferred(new: Shape, old: Option<Shape>, panels: Option<bool>) -> 
 }
 
 #[pyfunction]
+pub fn sample_candidate(
+    code: &str,
+    site: &str,
+    url: &str,
+    expected: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    policy::gallery::candidate(code, site, url, expected)
+}
+
+#[pyfunction]
 pub fn sample_original(url: &str) -> Option<String> {
     policy::original(url)
 }

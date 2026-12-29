@@ -56,7 +56,7 @@ sync = [
     "test_runtime_prepare.py", "test_listening.py", "test_desktop_alerts.py",
 ]
 metadata = [
-    "test_native_release_codes.py",
+    "test_native_release_codes.py", "test_native_sample_identity.py",
     "test_native_sharing.py", "test_native_avatarpick.py", "test_native_scrape.py", "test_native_sidecar.py",
     "test_junk_visual.py", "test_custom_metadata.py", "test_scraping_access.py", "test_browser_transport.py", "test_metadata*.py",
     "test_follow_source_browser_login.py",

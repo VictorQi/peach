@@ -180,7 +180,9 @@ javdb 的 403 判的是「这个出口发得太快」，是按出口 IP 计的�
 番号样张（[ADR-0068](../adr/0068-code-sample-images-group-the-photo-tab.md)）的读写与取页在 `peach.sample_images`，补齐在 `peach.sample_followup`（任务中心「番号样张采集」）。
 
 - 只认发行方：有码先问 DMM，没有再问 r18.dev combined 页的 `gallery[].image_full`（[ADR-0168](../adr/0168-no-single-source-for-outside-works.md)，`FETCHERS`）；素人问 MGS 商品页的 `a.sample_image`；amane 桥交的 `screenshot_urls` 只从快照里读。FC2、无码没有核实过的官方样张面，不问。
-- DMM GraphQL 给的 `<cid>-N.jpg` 是小图，同目录的 `<cid>jp-N.jpg` 才是原图，写入前改写。
+- DMM GraphQL 给的 `<cid>-N.jpg` 是小图。目录、文件名与本次商品号须一致，才改成 `<cid>jp-N.jpg` 原图。r18.dev 两页都有商品号时也须一致。旧快照缺商品号时仍按完整番号核对图片路径。
+- MGS 样张按 `cap_e_N_<番号>.jpg` 核对完整编号。目录列有系列和序号时，两者都须一致。只给出其他商品的图片视为核验失败，可继续下一来源，不记为长期缺图。
+- 先核实归属，再按原图地址去重，最多保留 30 张。只填空图集，已有图集和人工记录不重写。
 - javdb、JavBus、avwikidb 的样张都是 FANZA 那一张的转载或直链，不算官方。
 - 先读来源快照，零网络；没有才问站。站点说没有记在 `generated/provider-cache/sample-images/misses.json`，一段时间内不再问；冷却与预算用完不记。
 - 地址写入账本，图不进。第一次有人看时 `/sample-thumb` 才按这一站的连接方式取一张存进 `generated/sample-cache/`；下载失败记一个失败标记，一天内不再试，页面显示占位。页面从不直连上游，因为 DMM 图片主机在部分国内出口不可达。

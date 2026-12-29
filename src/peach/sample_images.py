@@ -32,6 +32,7 @@ from PIL import Image
 from . import artifact_rules, native_stream, picture
 from .catalog_rules import normalise_code_key
 from .fsutil import atomic_path, cache_paths_safe
+from .release_codes import content_matches
 from .scraping_access import SOURCES, source_for
 
 TABLE = "code_sample_image"
@@ -90,16 +91,30 @@ def site_label(site: str) -> str:
 # ── 地址 ─────────────────────────────────────────────────────────────
 
 
+def _gallery_path(raw):
+    if len(raw.encode('utf-8')) > 2048 or '\\' in raw or '#' in raw or any(
+            ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in raw):
+        return ''
+    return raw.strip().partition('?')[0]
+
+
+def _dmm_image(raw):
+    matched = _DMM_SMALL.fullmatch(_gallery_path(raw))
+    if not matched:
+        return None
+    cid, number = matched.group('cid'), matched.group('n')
+    if len(cid) > 80 or len(number) > 6 or not number.isascii() or int(number) == 0:
+        return None
+    return f'https://pics.dmm.co.jp/digital/video/{cid}/{cid}jp-{number}.jpg', cid
+
+
 def original_url(url: str) -> str:
     """同一张图的原图地址。只改写核实过的 DMM 小图形态，别的原样交回。"""
+    text = str(url or '').strip()
     if module := native_stream.extension():
-        text = str(url or "").strip()
         return module.sample_original(text) or text
-    matched = _DMM_SMALL.match(str(url or "").strip())
-    if not matched:
-        return str(url or "").strip()
-    cid, n = matched.group("cid"), matched.group("n")
-    return f"https://pics.dmm.co.jp/digital/video/{cid}/{cid}jp-{n}.jpg"
+    pair = _dmm_image(text)
+    return pair[0] if pair is not None else text
 
 
 def _origin(url: str):
@@ -113,7 +128,40 @@ def _origin(url: str):
         return None
 
 
-def usable(urls: Iterable[str]) -> list[str]:
+def _mgs_image(code, raw):
+    address = _gallery_path(raw)
+    prefix = 'https://image.mgstage.com/images/'
+    if not address.startswith(prefix) or '-' not in code:
+        return None
+    *folders, filename = address[len(prefix):].split('/')
+    if not 1 <= len(folders) <= 12 or any(not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', part) for part in folders):
+        return None
+    if len(folders) >= 2 and [name.upper() for name in folders[-2:]] != code.upper().split('-', 1):
+        return None
+    matched = re.fullmatch(r'cap_e_[0-9]{1,6}_([A-Za-z0-9_-]+)\.jpg', filename)
+    return address if matched and matched[1].upper() == code.upper() else None
+
+
+def _candidate(raw, code, site, product):
+    if site not in ('dmm', 'r18dev', 'mgstage'):
+        return original_url(raw)
+    if not code:
+        return None
+    if module := native_stream.extension():
+        result = module.sample_candidate(code, site, raw, product)
+    elif site == 'mgstage':
+        return _mgs_image(code, raw)
+    else:
+        result = _dmm_image(raw)
+        if result and product is not None and result[1] != product:
+            return None
+    if result is None:
+        return None
+    url, special = result
+    return url if not special or content_matches(code, special, None) else None
+
+
+def usable(urls: Iterable[str], *, code='', site='', product=None) -> list[str]:
     """能进账本的那几条：HTTPS、主机属于登记过的采集来源、按原图去重，最多 `MAX_PER_CODE` 张。
 
     主机要登记过是因为下载发生在出图那一刻：账本里的地址会被服务端去取，只收采集设置里有
@@ -121,8 +169,8 @@ def usable(urls: Iterable[str]) -> list[str]:
     """
     found: list[str] = []
     for raw in urls or ():
-        url = original_url(str(raw or ""))
-        if not _origin(url) or url in found:
+        url = _candidate(str(raw or ""), code, site, product)
+        if not url or not _origin(url) or url in found:
             continue
         found.append(url)
         if len(found) >= MAX_PER_CODE:
@@ -139,11 +187,31 @@ def urls_from_payload(payload: dict) -> list[str]:
     return r18dev_gallery(payload)
 
 
+def _gallery_product(payload, site='r18dev'):
+    """保留目录与日文页共有的商品标识。有冲突返回空串，没有提供时仍需按 URL 核对。"""
+    if not isinstance(payload, dict):
+        return ''
+    values = [part['content_id'] for part in (payload, payload.get('raw'), payload.get('combined'))
+              if isinstance(part, dict) and 'content_id' in part]
+    raw = payload.get('raw')
+    if site == 'dmm' and isinstance(raw, dict) and 'id' in raw:
+        values.append(raw['id'])
+    if not values:
+        return None
+    if not all(isinstance(value, str) and value == values[0] and value for value in values):
+        return ''
+    return values[0]
+
+
 def r18dev_gallery(payload: dict) -> list[str]:
     """r18.dev 的 combined 页 `gallery[].image_full`：与 DMM 同一套 `pics.dmm.co.jp` 原图。"""
+    if _gallery_product(payload) == '':
+        return []
     combined = payload.get("combined") if isinstance(payload, dict) else None
     rows = combined.get("gallery") if isinstance(combined, dict) else None
-    return [str(row["image_full"]) for row in rows or () if isinstance(row, dict) and row.get("image_full")]
+    if not isinstance(rows, list):
+        return []
+    return [str(row["image_full"]) for row in rows if isinstance(row, dict) and row.get("image_full")]
 
 
 # ── 账本 ─────────────────────────────────────────────────────────────
@@ -157,7 +225,7 @@ def land(connection: sqlite3.Connection, code: str, site: str, urls: Iterable[st
          source: str, now: str | None = None) -> int:
     """把一部片的样张写进账本，返回写了几张。已有样张的番号整组跳过：只填空（ADR-0052 第三条）。"""
     key = code_key(code)
-    kept = usable(urls)
+    kept = usable(urls, code=key, site=site)
     if not key or not kept:
         return 0
     moment = now or datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -294,7 +362,9 @@ def snapshot_samples(paths: Iterable[Path]) -> tuple[str, list[str]] | None:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        urls = usable(urls_from_payload(payload))
+        key = code_key(path.stem.rpartition('-')[0])
+        product = _gallery_product(payload, site) if site in ('dmm', 'r18dev') else None
+        urls = usable(urls_from_payload(payload), code=key, site=site, product=product)
         if urls:
             found.append((SITE_ORDER.index(site), -len(urls), site, urls))
     if not found:
@@ -321,7 +391,7 @@ def fetch_dmm(transport, code: str, *, deadline: float | None = None) -> list[st
     """DMM GraphQL 那一站给的样张。没有这部片抛 `SourceFailure(NOT_FOUND)`。"""
     from .sources import DmmSource, Session
     record = DmmSource().query(code, session=Session(transport, deadline))
-    return [str(url) for url in record.extra.get("sample_images") or []]
+    return _verified_images(code, 'dmm', record.extra)
 
 
 def fetch_mgs(transport, code: str, *, deadline: float | None = None) -> list[str]:
@@ -339,7 +409,18 @@ def fetch_r18dev(transport, code: str, *, deadline: float | None = None) -> list
     """r18.dev 那一站给的样张（combined 页）。没有这部片抛 `SourceFailure(NOT_FOUND)`。"""
     from .sources import R18DevSource, Session
     record = R18DevSource().query(code, session=Session(transport, deadline))
-    return r18dev_gallery(record.extra)
+    return _verified_images(code, 'r18dev', record.extra)
+
+
+def _verified_images(code, site, payload):
+    product = _gallery_product(payload, site)
+    if product == '':
+        raise ValueError('sample product mismatch')
+    candidates = urls_from_payload(payload)
+    kept = usable(candidates, code=code_key(code), site=site, product=product)
+    if candidates and not kept:
+        raise ValueError('sample product mismatch')
+    return kept
 
 
 FETCHERS: dict[str, Callable] = {"dmm": fetch_dmm, "r18dev": fetch_r18dev, "mgstage": fetch_mgs}

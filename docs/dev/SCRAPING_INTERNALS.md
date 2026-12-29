@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/SCRAPING_INTERNALS.md sha256:f81378232a80 -->
+<!-- translated-from: docs/zh-CN/dev/SCRAPING_INTERNALS.md sha256:f67384b5ecab -->
 
 # How the source chain works
 
@@ -182,7 +182,9 @@ Feeds (`peach.feeds`) answer only "which codes came out recently". Their output 
 Code sample images ([ADR-0068](../adr/0068-code-sample-images-group-the-photo-tab.md)) are read, written, and fetched in `peach.sample_images`, and filled in by `peach.sample_followup` (**Sample image fetch** in **Tasks**).
 
 - Only publishers are trusted. Censored works ask DMM first, then `gallery[].image_full` on the r18.dev combined page ([ADR-0168](../adr/0168-no-single-source-for-outside-works.md), `FETCHERS`). Amateur works ask `a.sample_image` on the MGS product page. `screenshot_urls` delivered by the amane bridge are read only from snapshots. FC2 and uncensored works have no verified official sample surface and aren't asked.
-- The `<cid>-N.jpg` images from DMM GraphQL are small; `<cid>jp-N.jpg` in the same directory is the original, and the URL is rewritten before writing.
+- DMM GraphQL supplies small `<cid>-N.jpg` images. The directory, file name and requested product ID must agree before switching to the full `<cid>jp-N.jpg` image. The two r18.dev pages must agree when both report product IDs. For older snapshots without product IDs, the image path still has to match the release code.
+- MGS sample names use `cap_e_N_<code>.jpg`. The full code and any series and serial directories must match. When a source returns only other products, verification fails and the next source can be tried without saving a long-lived miss.
+- Verify ownership before deduplicating original URLs and taking up to 30 images. Fill only empty galleries. Existing images and manual records are left intact.
 - Sample images on javdb, JavBus, and avwikidb are all reposts of or direct links to the FANZA image and don't count as official.
 - Source snapshots are read first, with zero network; only if there are none is the site asked. A site saying "none" is recorded in `generated/provider-cache/sample-images/misses.json` and isn't asked again for a while; exhausted cooldowns and budgets aren't recorded.
 - Addresses are written to the ledger; images aren't. The first time someone views one, `/sample-thumb` fetches a copy using that site's connection method and stores it in `generated/sample-cache/`. A failed download records a failure marker, isn't retried for one day, and the page shows a placeholder. The page never connects to upstream directly, because DMM image hosts are unreachable from some exits in mainland China.

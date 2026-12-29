@@ -104,7 +104,8 @@ def _ask_sites(transport, code: str, sites, *, misses, paused: set, room: int, d
             return site, [], "deferred", spent
         spent += 1
         try:
-            urls = sample_images.usable(sample_images.FETCHERS[site](transport, code, deadline=deadline))
+            raw = sample_images.FETCHERS[site](transport, code, deadline=deadline)
+            urls = sample_images.usable(raw, code=sample_images.code_key(code), site=site)
         except SourcePaused:
             # 冷却或本趟预算用完：不记「没有」。
             paused.add(site)
@@ -121,6 +122,9 @@ def _ask_sites(transport, code: str, sites, *, misses, paused: set, room: int, d
             continue
         if urls:
             return site, urls, "", spent
+        if raw:
+            outcome = 'failed'
+            continue
         misses.record(site, code)
         outcome = "absent"
     return site, [], outcome, spent

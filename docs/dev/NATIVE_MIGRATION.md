@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:f0ba1322e574 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:03080ca8c97a -->
 
 # Peach Native migration matrix
 
@@ -241,3 +241,9 @@ Open discovery, order by preference, switch to source score and explore the libr
 Switch to the online catalog list, filter the current page by `MXDLP-0343` and clear the filter. The returned product ID must match the requested ID. When a different product arrives, the list keeps its original title and link but discards the unrelated code, tags and duration. A subscription checks each product only once per pass, even across overlapping pages.
 
 `peach-scrape` checks catalog filters, page bounds, product identifiers and performer selection. It queries unique performer matches on the existing connection. See [source matching](SCRAPING_INTERNALS.md) for site rules. `tests/test_native_catalog_page.py` covers 2,048 synthetic IDs, overlapping pages, suffixes, transport failures and large casts. The authenticated original page uses loopback responses and synthetic images. Python retains transport, cooldowns, date conversion, special codes and display projection. Roll back by restoring the prior application without changing any records.
+
+## Sample image ownership
+
+The library detail page displays the same samples in the same order after restart. `peach-scrape` checks the product behind DMM, r18.dev and MGS images before deduplicating originals. Missing samples may be requested from the next source. Existing galleries retain their batch ownership. See [sample images](SCRAPING_INTERNALS.md#sample-images).
+
+`tests/test_native_sample_identity.py` covers identifiers, short serial numbers, suffixes, conflicting directories, fallback order and previously saved galleries. `tests/test_native_scrape.py` checks two different image sizes, thumbnails and restart in the original UI. Python retains transport, snapshot reads, special codes, file caching and write transactions. Restoring the previous application requires no schema changes. The existing batch operation can revert new samples. Historic galleries are not rewritten.

@@ -18,7 +18,7 @@ from support.native_stream import playback_module, link_directory
 
 
 def sample(n):
-    return f"https://pics.dmm.co.jp/digital/video/syn00702/syn00702jp-{n}.jpg"
+    return f"https://pics.dmm.co.jp/digital/video/pchx00702/pchx00702jp-{n}.jpg"
 
 
 def jpeg(size=(980, 480)):
@@ -295,8 +295,10 @@ class CollectionPage(unittest.TestCase):
         with closing(sqlite3.connect(server.db)) as conn, conn:
             conn.execute("UPDATE asset SET code=?,catalog_title='海岸记录',studio='Peach Demo',"
                          "release_date='2025-01-08' WHERE id=1", (code,))
-            self.assertEqual(samples.land(conn, code, "dmm", [sample(1), sample(2)],
+            other = sample(1).replace('pchx00702', 'syn00702')
+            self.assertEqual(samples.land(conn, code, "dmm", [other, sample(1), sample(2)],
                                           source="auto:sample-images@72"), 2)
+            self.assertEqual(samples.official_refs(conn, code), [(1, sample(1)), (2, sample(2))])
         cache = samples.SampleCache(root / "sample-cache")
         for n, width in ((1, 880), (2, 1020)):
             self.assertIsNotNone(cache.fetch(code, n, sample(n), lambda _, width=width: jpeg((width, 560)),
