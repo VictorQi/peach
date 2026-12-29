@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { confirmModal } from '@peach/legacy/ui';
+import { runBulkAction } from '../../src/react/components/bulk-action';
 import { apiGet, apiSend } from '../../src/api';
 import { rosterActions, type RosterKind } from '../../src/react/index/roster-actions';
 import { queryClient } from '../../src/react/query';
 
+vi.mock('@peach/legacy/ui', () => ({ confirmModal: vi.fn() }));
 vi.mock('../../src/api', () => ({ apiGet: vi.fn(), apiSend: vi.fn() }));
 afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks() });
 
@@ -28,11 +31,34 @@ describe('名册资料批量删除', () => {
     expect(confirmation.items).toEqual(['资料甲', '资料乙']);
     expect(confirmation.body).toContain('3');
     expect(confirmation.choices?.map(choice => choice.key)).toEqual(['profile', 'trash', 'purge']);
-    expect(await action.run(items, mode)).toBeUndefined();
+    expect(confirmation.token).toBe('current-plan');
+    expect(await action.run(items, mode, confirmation.token)).toBeUndefined();
     expect(apiSend).toHaveBeenCalledWith('/api/entity-batch',
       { operation: 'delete', mode, entity_ids: [1, 2], token: 'current-plan' }, 'POST');
     expect(refresh).toHaveBeenCalled();
     expect(action.receipt(items, {})).toContain('2');
+  });
+
+  it('同一动作打开第二份删除预览后，首个确认仍提交自己的范围和凭据', async () => {
+    const action = rosterActions('performers', false).find(entry => entry.key === 'delete')!;
+    const first = [{ entity_id: 1, k: '资料甲', n: 1 }];
+    const second = [{ entity_id: 2, k: '资料乙', n: 1 }];
+    const plan = { assets: 1, bytes: 1024, shared: 0 };
+    vi.mocked(apiGet)
+      .mockResolvedValueOnce({ ...plan, names: ['资料甲'], token: 'plan-a' })
+      .mockResolvedValueOnce({ ...plan, names: ['资料乙'], token: 'plan-b' });
+    vi.mocked(apiSend).mockResolvedValueOnce({ entity_ids: [1], asset_ids: [10], retained_entity_ids: [],
+      mode: 'trash', purged: 0, blocked: [], cleanup_pending: [], cache_blocked: [] });
+    vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+    vi.mocked(confirmModal).mockImplementationOnce(async options => {
+      expect(options.items).toEqual(['资料甲']);
+      expect(await action.confirm(second)).toMatchObject({ token: 'plan-b', items: ['资料乙'] });
+      await options.choices!.find(choice => choice.key === 'trash')!.onConfirm();
+      return { confirmed: true, choice: 'trash' };
+    });
+    expect(await runBulkAction(action, first, { receipt: vi.fn() })).toBe(true);
+    expect(apiSend).toHaveBeenCalledExactlyOnceWith('/api/entity-batch',
+      { operation: 'delete', mode: 'trash', entity_ids: [1], token: 'plan-a' }, 'POST');
   });
 
   it('永久删除的部分失败显示保留档案和文件原因', async () => {
