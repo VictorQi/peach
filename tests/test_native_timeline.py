@@ -232,7 +232,7 @@ class GeneratedSheets(unittest.TestCase):
                          sheets.sheet_path(self.root, 1, 0).read_bytes())
         self.assertEqual(sorted(f.name for f in sheets.sheet_dir(self.root, 2).iterdir()), ['000.jpg', 'meta.json'])
 
-    def test_stopping_a_rebuild_keeps_the_previously_published_index_and_releases_the_source(self):
+    def test_stopping_a_rebuild_keeps_the_published_index_and_releases_the_source(self):
         from peach import timeline_sheets as sheets
         folder = sheets.sheet_dir(self.root, 1)
         folder.mkdir(parents=True)

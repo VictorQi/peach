@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:c2bb44592d89 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:9ec718f4c427 -->
 
 # Peach Native migration matrix
 
