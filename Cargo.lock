@@ -498,6 +498,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "peach-jobs"
+version = "0.1.0"
+
+[[package]]
 name = "peach-media"
 version = "0.1.0"
 dependencies = [
@@ -539,6 +543,7 @@ name = "peach-python"
 version = "0.1.0"
 dependencies = [
  "peach-catalog",
+ "peach-jobs",
  "peach-picture",
  "peach-playback",
  "peach-read",

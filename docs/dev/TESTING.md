@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:5c15d9917877 -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:db2263f8594e -->
 
 # Testing
 
@@ -144,6 +144,7 @@ The rescan comparison checks all nine crops and their dimensions against OCR rec
 & .\scripts\test.ps1 -Focus test_native_lists,test_web_library_shortcuts,frontend/test/react/playlists.test.tsx
 & .\scripts\test.ps1 -Focus test_native_stats,test_native_taste,frontend/test/react/taste.test.tsx
 & .\scripts\test.ps1 -Focus test_native_folder_save,test_native_folders,test_native_directory,test_native_media
+& .\scripts\test.ps1 -Focus test_native_jobs,test_task_runs,test_task_control,test_task_center_integration,test_followups,test_update_tasks,test_downloads_retry
 ```
 
 `test_native_stream` builds a debug extension in a separate output directory and compares regular files, virtual MP4 responses, SMB ranges and STRM text against the original implementation. Its concurrency case occupies every streaming thread, cancels an equal number of queued requests and checks open counts and cleanup. The Windows UI case loads the release extension and verifies audio decoding, fullscreen, subtitles, seeking, resume and handle release. In a synced Windows environment run `& .\scripts\build_native_media.ps1 -TargetDirectory target` to build both native components.
@@ -173,6 +174,8 @@ On Windows, `test_native_playback` starts from search and checks two segments, d
 `test_native_stats` publishes a scan mid-read and opens both coverage lists on the original page. `test_native_taste` uses a synthetic browser profile to verify range selection, one refresh, checkpoint recovery and rejection of invalid windows.
 
 `test_native_folder_save` injects failures when publishing configuration, scan requests and reload signals. `test_native_folders` compares root and mount identities. `test_native_directory` exercises 96 listing queries, 480 paths, moves and restoration. The original UI applies one rule while preserving a manual edit. `test_native_media` verifies all three prior identities, the new task, search and playback.
+
+`test_native_jobs` compares 1,024 command sequences on isolated ledgers, an interrupted parent behind 501 children, restart and failed cancellation. The original UI pauses after the first item, restarts and runs only items two and three. Separate races check the activity list and polling response.
 
 For a source checkout, run `cargo build --release --locked -p peach-media --target-dir target`. Scans pick up the binary under `target/release`. The Windows packaging entry calls `scripts/build_native_media.ps1`, checks the binary and target dependency licenses and puts them under `tools/native`. Focused tests do not produce delivery evidence. See the [migration matrix](NATIVE_MIGRATION.md) for behavior and remaining Python dependencies.
 

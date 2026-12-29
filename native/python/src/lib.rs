@@ -3,6 +3,7 @@ mod catalog;
 mod detail;
 mod directory;
 mod entity;
+mod jobs;
 mod lists;
 mod player;
 mod resume;
@@ -382,6 +383,30 @@ mod _peach_native {
     use super::entity::entity_shape;
     #[pymodule_export]
     use super::entity::photo_set;
+    #[pymodule_export]
+    use super::jobs::task_claim;
+    #[pymodule_export]
+    use super::jobs::task_command;
+    #[pymodule_export]
+    use super::jobs::task_followup;
+    #[pymodule_export]
+    use super::jobs::task_insert;
+    #[pymodule_export]
+    use super::jobs::task_intent;
+    #[pymodule_export]
+    use super::jobs::task_projection;
+    #[pymodule_export]
+    use super::jobs::task_queue;
+    #[pymodule_export]
+    use super::jobs::task_recovery;
+    #[pymodule_export]
+    use super::jobs::task_retry;
+    #[pymodule_export]
+    use super::jobs::task_transition;
+    #[pymodule_export]
+    use super::jobs::task_updates;
+    #[pymodule_export]
+    use super::jobs::task_window;
     #[pymodule_export]
     use super::lists::favorite_art;
     #[pymodule_export]

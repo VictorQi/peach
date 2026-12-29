@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0203-native-writes.md sha256:ca05c1a116a4 -->
+<!-- translated-from: docs/zh-CN/adr/0203-native-writes.md sha256:187481a2da32 -->
 
 # ADR-0203 Keep configuration publication and job writes with the existing owners
 
@@ -15,3 +15,9 @@ A scan, manual edit or file move can change ownership or job state between previ
 When a fourth root is saved, Rust matches existing identities using explicit bindings, legacy identifiers, locations and mounts. Reconnection keeps the prior library. Python still handles platform spelling, credentials and configuration files. The save lock protects the final revision check. The writer backs up the old settings and publishes the reload signal after the configuration and scan request are visible. A publication error restores both. Scan request consumption uses the same lock. A crash between separate file replacements still needs recovery testing.
 
 Directory enumeration stays in the existing interruptible mount worker. Rust handles natural order, range and choice filters, facets and focus before paging. The most specific applicable rule wins. Protected fields and manually removed performers contribute to conflicts. Preview and save compute the same version. Moves prepare all ledger changes ahead of time and check the recycle receipt against the original rows. The original transaction checks both paths again after the move, including an initially unindexed source. A concurrent change triggers a reverse move with a distinct failure response if compensation fails. Python retains the filesystem operations, SQLite commits and rule link and withdrawal writes. Revert this batch and rebuild the extension to roll back. The schema is unchanged.
+
+## Pause, exit and resume from the task center
+
+The task center and scanner keep their run IDs and ledger. Rust handles control intent, pause acknowledgement, restart decisions, retry delays, idle windows, followup deduplication and limits. It issues guarded inserts, claims, suspends, resumes, progress and settlement through the existing transaction. Only a conflict on the active mutex index counts as duplicate work. Progress requires a running row. Suspension retains committed checkpoints. A failed pending cancellation can settle on a repeated request. Startup walks all batches by ID. The task page and poll each read task state in one snapshot.
+
+Python still owns command files, threads and processes, OS probes, domain callbacks, notifications and database connections. The table and atomic file formats stay compatible. Stop admission and let current transactions finish before rolling back this batch and rebuilding the matching extension and host.

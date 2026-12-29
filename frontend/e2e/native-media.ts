@@ -9,7 +9,7 @@ const browser = await launch();
 const artifacts = '../build/agent-verification/native-media';
 await mkdir(artifacts, { recursive: true });
 const action = process.argv[2];
-const route = action === 'save' ? '/configuration' : action === 'resume' ? '/tasks'
+const route = action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
   : action === 'editions' ? '/?thumb=0&sort=new&dir=asc' : '/?thumb=0';
 const opened = await visit(browser, route, VIEWPORTS[0]);
 const { page, problems } = opened;
@@ -42,6 +42,8 @@ try {
     ]);
     assert.equal(response.status(), 200, await response.text());
     assert.equal(response.request().postDataJSON().action, 'resume');
+  } else if (action === 'pause-job' || action === 'resume-job') {
+    await restartableJob(action === 'pause-job' ? 'pause' : 'resume');
   } else if (action === 'rules') {
     await applyFolderRule();
   } else if (action === 'taste') {
@@ -839,4 +841,36 @@ async function applyFolderRule() {
   const data = await saved.json();
   assert.deepEqual([data.rules_revision, data.rule.name, data.conflicts[0].id], [1, 'Demo', 2]);
   await page.screenshot({ path: join(artifacts, 'folder-saved.png') });
+}
+
+async function restartableJob(action: 'pause' | 'resume') {
+  const id = requiredEnv('PEACH_E2E_SCAN_ID');
+  const row = page.locator('[data-task-key="feed-check"][data-run-id="' + id + '"]');
+  const button = row.locator('[data-copy-key="tasks.control.action.' + action + '"]');
+  await button.waitFor();
+  if (action === 'resume') await page.screenshot({ path: join(artifacts, 'job-reopened.png') });
+  const url = '/api/tasks/' + id;
+  const control = page.waitForResponse(r => new URL(r.url()).pathname === url + '/control');
+  await button.click();
+  const response = await control;
+  assert.equal(response.status(), 200, await response.text());
+  assert.equal(response.request().postDataJSON().action, action);
+  assert.equal(String((await response.json()).run.id), id);
+  await page.waitForFunction(async ({ url, action }) => {
+    const response = await fetch(url, { cache: 'no-store' });
+    if (!response.ok) throw new Error('读取原任务失败');
+    const { run } = await response.json();
+    return action === 'pause' ? run.control?.state === 'paused' : run.status === 'succeeded';
+  }, { url, action }, { polling: 250, timeout: 25_000 });
+  if (action === 'pause') await row.locator('[data-copy-key="tasks.control.action.resume"]').waitFor();
+  else {
+    const done = page.locator('[data-task-key="feed-check"][data-run-id="' + id + '"][data-status="succeeded"]');
+    await done.waitFor();
+    assert.equal(await row.count(), 1);
+    await page.reload();
+    await row.waitFor();
+    assert.equal(await row.getAttribute('data-status'), 'succeeded');
+    assert.equal(await row.count(), 1);
+  }
+  await page.screenshot({ path: join(artifacts, action === 'pause' ? 'job-paused.png' : 'job-done.png') });
 }

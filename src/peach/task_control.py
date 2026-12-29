@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 import psutil
+from . import native_stream
 
 from .fsutil import atomic_write_text
 from .update_tasks import state_for
@@ -65,6 +66,13 @@ def intent(db, run_id, ancestors=()):
 def _intent(run_id, ancestors, read):
     commands = [read(f'{identity}.request.json')
                 for identity in dict.fromkeys((run_id, *ancestors)) if identity is not None]
+    return _latest(commands)
+
+
+def _latest(commands):
+    if module := native_stream.extension():
+        winner = module.task_intent([(row.get('action', 'resume'), row.get('at', 0)) for row in commands])
+        return commands[winner] if winner is not None else {}
     cancelled = [command for command in commands if command.get('action') == 'cancel']
     if cancelled:
         commands = cancelled
@@ -78,7 +86,7 @@ def requested(db, run_id, ancestors=()):
 def speed_mode(db, run_id, ancestors=(), *, default='standard'):
     commands = [_read(_root(db) / f'{identity}.speed.json')
                 for identity in dict.fromkeys((run_id, *ancestors)) if identity is not None]
-    command = max(commands, key=lambda value: value.get('at', 0), default={})
+    command = _latest(commands)
     return command.get('speed_mode', default)
 
 
@@ -169,9 +177,8 @@ def projection(store, run, *, descendants_active=None, read=None):
         saved = read_recovery(store.database.db_path, run.task_key)
         if saved.get('status') == 'active' and saved.get('run_id') == run.id:
             action = library_action(store.database.db_path, saved, action)
-    if action == 'cancel':
-        state, actions = 'cancelling', []
-    elif action == 'pause':
+    acknowledged = False
+    if action == 'pause':
         if not run.active:
             # 暂停是否已落到每个后代：只有这里要整行，一次查询取回。
             children = store.active_descendants(run.id)
@@ -182,11 +189,16 @@ def projection(store, run, *, descendants_active=None, read=None):
         else:
             observed = read(f'{run.id}.observed.json')
             acknowledged = observed.get('command') == command.get('id') and observed.get('state') == 'paused'
+    if module := native_stream.extension():
+        state, actions = module.task_projection(action, acknowledged)
+    elif action == 'cancel':
+        state, actions = 'cancelling', []
+    elif action == 'pause':
         state = 'paused' if acknowledged else 'pausing'
-        actions = ['resume', 'cancel']
+        actions = ['resume', 'cancel', 'set_speed']
     else:
-        state, actions = 'running', ['pause', 'cancel']
-    return {'state': state, 'actions': [*actions, *(['set_speed'] if action != 'cancel' else [])],
+        state, actions = 'running', ['pause', 'cancel', 'set_speed']
+    return {'state': state, 'actions': actions,
             'speed_mode': speed_mode(store.database.db_path, run.id, (run.parent_run_id, run.root_run_id))}
 
 
@@ -201,6 +213,43 @@ def request(store, run_id, action, *, mode=None):
             if path == database:
                 control.wakeup.set()
     return result
+
+
+def _command_effect(current, action):
+    if module := native_stream.extension():
+        return module.task_command(current, action)
+    if current == 'cancel':
+        return 'reconcile' if action == 'cancel' else 'reject'
+    if current == action:
+        return 'unchanged'
+    return 'speed' if action == 'set_speed' else 'publish'
+
+
+def _set_speed(store, run, mode):
+    db = store.database.db_path
+    command = json.dumps({'speed_mode': mode, 'at': time.time_ns()})
+    children = (run, *store.active_descendants(run.id))
+    if run.task_key in ('upgrade-repairs', 'upgrade-library'):
+        # 自动修复由多次独立派发组成；当前批次的选择也用于已排队和之后派发的批次。
+        atomic_write_text(_root(db) / 'upgrade-repairs.speed.json', command)
+        with store.database.read_connection() as connection:
+            pending = connection.execute(
+                "SELECT id FROM task_run WHERE task_key='upgrade-library' "
+                "AND host=? AND status IN ('pending','running')", (store.host,)).fetchall()
+        for row in pending:
+            atomic_write_text(_root(db) / f'{row[0]}.speed.json', command)
+    for child in children:
+        if child.host == store.host:
+            atomic_write_text(_root(db) / f'{child.id}.speed.json', command)
+
+
+def _cancel_pending(store, child):
+    from .job_recovery import read, cancel
+    if store.finish(child.id, 'cancelled', summary={'cancelled_by_user': True}):
+        db = store.database.db_path
+        saved = read(db, child.task_key)
+        if saved.get('run_id') == child.id:
+            cancel(db, child.task_key)
 
 
 def _request(store, run_id, action, *, mode=None):
@@ -218,38 +267,25 @@ def _request(store, run_id, action, *, mode=None):
     if projection(store, run) is None:
         raise UserValueError('errors.taskControl.runFinished')
     db = store.database.db_path
-    current = requested(db, run.id, (run.parent_run_id, run.root_run_id))
-    if current == 'cancel':
-        if action != 'cancel':
-            raise UserValueError('errors.taskControl.cancelling')
+    receipt = intent(db, run.id, (run.parent_run_id, run.root_run_id))
+    effect = _command_effect(receipt.get('action', 'resume'), action)
+    if effect == 'reject':
+        raise UserValueError('errors.taskControl.cancelling')
+    if effect == 'unchanged':
         return run
-    if current == action:
-        return run
-    if action == 'set_speed':
-        command = json.dumps({'speed_mode': mode, 'at': time.time_ns()})
-        children = (run, *store.active_descendants(run.id))
-        if run.task_key in ('upgrade-repairs', 'upgrade-library'):
-            # 自动修复由多次独立派发组成；当前批次的选择也用于已排队和之后派发的批次。
-            atomic_write_text(_root(db) / 'upgrade-repairs.speed.json', command)
-            with store.database.read_connection() as connection:
-                pending = connection.execute(
-                    "SELECT id FROM task_run WHERE task_key='upgrade-library' "
-                    "AND host=? AND status IN ('pending','running')", (store.host,)).fetchall()
-            for row in pending:
-                atomic_write_text(_root(db) / f'{row[0]}.speed.json', command)
-        for child in children:
-            if child.host == store.host:
-                atomic_write_text(_root(db) / f'{child.id}.speed.json', command)
+    if effect == 'speed':
+        _set_speed(store, run, mode)
         return run
     # 父任务的控制覆盖已经派出的后继；尚未派出的工作在父任务结算前经过停点。
     with store.database.read_connection() as connection:
         descendants = connection.execute(
-            'WITH RECURSIVE family(id) AS (SELECT ? UNION ALL '
+            'WITH RECURSIVE family(id) AS (SELECT ? UNION '
             'SELECT t.id FROM task_run t JOIN family f ON t.parent_run_id=f.id) '
             "SELECT id FROM task_run WHERE id IN (SELECT id FROM family) AND status IN ('pending','running')",
             (run_id,)).fetchall()
-    command = {'id': uuid.uuid4().hex, 'action': action, 'at': time.time_ns()}
-    atomic_write_text(_root(db) / f'{run.id}.request.json', json.dumps(command))
+    command = receipt if effect == 'reconcile' else {'id': uuid.uuid4().hex, 'action': action, 'at': time.time_ns()}
+    if effect == 'publish':
+        atomic_write_text(_root(db) / f'{run.id}.request.json', json.dumps(command))
     for row in descendants:
         identity = int(row[0])
         child = store.get(identity)
@@ -257,16 +293,13 @@ def _request(store, run_id, action, *, mode=None):
             continue
         if action != 'cancel' and requested(db, child.id, (child.parent_run_id, child.root_run_id)) == 'cancel':
             continue
-        atomic_write_text(_root(db) / f'{identity}.request.json', json.dumps(command))
+        if identity != run.id and effect == 'publish':
+            atomic_write_text(_root(db) / f'{identity}.request.json', json.dumps(command))
         if action == 'cancel':
             from .library_new_assets import cancel_task
             cancel_task(db, child)
         if child.status == 'pending' and action == 'cancel':
-            store.finish(identity, 'cancelled', summary={'cancelled_by_user': True})
-            from .job_recovery import read, cancel
-            saved = read(db, child.task_key)
-            if saved.get('run_id') == identity:
-                cancel(db, child.task_key)
+            _cancel_pending(store, child)
     return store.get(run_id)
 
 
