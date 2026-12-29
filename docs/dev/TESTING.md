@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:60e928c8412a -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:741518a83851 -->
 
 # Testing
 
@@ -121,6 +121,16 @@ Register each new `tests/test_*.py` in a scope in `scripts/scope_registry.toml`.
 
 - **Python lint**: the development dependency Ruff scans all of the repository's own Python files (application, scripts, tests, and packaging entry points) with every official test scope. The rule set is in `[tool.ruff.lint]` in `pyproject.toml`: Pyflakes, the Pylint error rules that Ruff supports, mutable default arguments, jumps in `finally`, useless expressions, loop closures, and invalid escapes. Naming, line count, blank lines, and complexity preferences aren't in this rule set. The generated `downloads_clouddrive_pb2.py` is excluded. Declare publicly re-exported imports with an explicit same-name alias. Write Windows paths as raw strings or with double backslashes.
 - **Docs and copy**: seiso stable rules and final-state checks; see [Docs and UI copy](WRITING.md#checks-and-review) for usage. seiso is pinned as a development dependency; running Peach doesn't need it.
+
+## Native media tests for local scans
+
+The media scope runs `test_native_media` through the official runner, which tests and builds the locked Cargo workspace. Use stable Rust with edition 2024 support, a working linker and FFmpeg and FFprobe with `fd:` support. The Windows UI case also needs PowerShell 7, Node, frontend dependencies and Chrome. It uses the existing browser harness with temporary files and ledgers.
+
+```powershell
+& .\scripts\test.ps1 -Focus test_native_media,test_media_probe,test_processing_control
+```
+
+For a source checkout, run `cargo build --release --locked -p peach-media --target-dir target`. Scans pick up the binary under `target/release`. The Windows packaging entry calls `scripts/build_native_media.ps1`, checks the binary and target dependency licenses and puts them under `tools/native`. Focused tests do not produce delivery evidence. See the [migration matrix](NATIVE_MIGRATION.md) for behavior and remaining Python dependencies.
 
 ## Focused debugging
 

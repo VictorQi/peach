@@ -347,8 +347,53 @@ class PlayerTouchE2ETests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class LoopbackLibraryServer:
+    """每个测试库使用自己的数据根、端口、断网代理和进程。"""
+
+    @classmethod
+    def _start_server(cls):
+        env = offline_environment(cls.root, cls.proxy, PEACH_DATA_ROOT=str(cls.data), PYTHONIOENCODING="utf-8",
+                                  PEACH_TRAY_MANAGED='1')
+        cls.log = cls.proxy.log = (cls.root / "serve.log").open("w", encoding="utf-8")
+        cls.server = subprocess.Popen(
+            [sys.executable, "-X", "utf8", "-m", "peach", "serve", "--host", "127.0.0.1",
+             "--port", str(cls.port), "--db", str(cls.db),
+             "--no-auth", "--no-mdns", "--no-ledger-sync"],
+            cwd=str(ROOT), env=env, stdout=cls.log, stderr=subprocess.STDOUT)
+        cls.origin = f"http://127.0.0.1:{cls.port}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        deadline = time.monotonic() + SERVER_START_SECONDS
+        while time.monotonic() < deadline:
+            if cls.server.poll() is not None:
+                raise AssertionError(f"服务提前退出：{cls._server_log()}")
+            try:
+                with opener.open(f"{cls.origin}/healthz", timeout=2) as response:
+                    if response.status == 200:
+                        return
+            except (urllib.error.URLError, OSError):
+                time.sleep(0.5)
+        raise AssertionError(f"{SERVER_START_SECONDS} 秒内 /healthz 没有就绪：{cls._server_log()}")
+
+    @classmethod
+    def _server_log(cls) -> str:
+        cls.log.flush()
+        return (cls.root / "serve.log").read_text(encoding="utf-8", errors="replace")[-4000:]
+
+    @classmethod
+    def _stop_server(cls):
+        server = getattr(cls, "server", None)
+        if server is not None and server.poll() is None:
+            server.terminate()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=10)
+        cls.server = None
+
+
 @windows_ledger_roots
-class WebE2ESmokeTests(unittest.TestCase):
+class WebE2ESmokeTests(LoopbackLibraryServer, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         node = shutil.which("node")
@@ -376,14 +421,7 @@ class WebE2ESmokeTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        server = getattr(cls, "server", None)
-        if server is not None and server.poll() is None:
-            server.terminate()
-            try:
-                server.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait(timeout=10)
+        cls._stop_server()
         if getattr(cls, "proxy", None) is not None:
             cls.proxy.close()
         if getattr(cls, "log", None) is not None:
@@ -465,35 +503,6 @@ class WebE2ESmokeTests(unittest.TestCase):
         if row is None:
             raise AssertionError("演示库 process 之后数据库里没有视频")
         cls.data, cls.item = data, row[0]
-
-    @classmethod
-    def _start_server(cls):
-        env = offline_environment(cls.root, cls.proxy, PEACH_DATA_ROOT=str(cls.data), PYTHONIOENCODING="utf-8",
-                                  PEACH_TRAY_MANAGED='1')
-        cls.log = cls.proxy.log = (cls.root / "serve.log").open("w", encoding="utf-8")
-        cls.server = subprocess.Popen(
-            [sys.executable, "-X", "utf8", "-m", "peach", "serve", "--host", "127.0.0.1",
-             "--port", str(cls.port), "--db", str(cls.db),
-             "--no-auth", "--no-mdns", "--no-ledger-sync"],
-            cwd=str(ROOT), env=env, stdout=cls.log, stderr=subprocess.STDOUT)
-        cls.origin = f"http://127.0.0.1:{cls.port}"
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        deadline = time.monotonic() + SERVER_START_SECONDS
-        while time.monotonic() < deadline:
-            if cls.server.poll() is not None:
-                raise AssertionError(f"服务提前退出：{cls._server_log()}")
-            try:
-                with opener.open(f"{cls.origin}/healthz", timeout=2) as response:
-                    if response.status == 200:
-                        return
-            except (urllib.error.URLError, OSError):
-                time.sleep(0.5)
-        raise AssertionError(f"{SERVER_START_SECONDS} 秒内 /healthz 没有就绪：{cls._server_log()}")
-
-    @classmethod
-    def _server_log(cls) -> str:
-        cls.log.flush()
-        return (cls.root / "serve.log").read_text(encoding="utf-8", errors="replace")[-4000:]
 
     @classmethod
     def _offline_attempts(cls) -> list[str]:

@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/RUST_BACKEND_ASSESSMENT.md sha256:6d959e5e9524 -->
+<!-- translated-from: docs/zh-CN/dev/RUST_BACKEND_ASSESSMENT.md sha256:6cc9fb12e48c -->
 
 # Keeping the Peach React UI while replacing Python with Rust
 
@@ -6,7 +6,7 @@
 
 **Use the Peach fork as the product repository and keep its React UI, player, tray and installer. Start by moving local video probing and contact sheets to Rust. Python retains control over scope, ledger writes and publication.** Replacing Python is architecturally feasible. The current Peach Next executable cannot take over the service port directly. The first release still needs Python.
 
-[Find requests and Python handlers by page](REACT_PYTHON_ROUTES.md) · [Codebase map](CODEBASE_MAP.md)
+[Find requests and Python handlers by page](REACT_PYTHON_ROUTES.md) · [Migration matrix](NATIVE_MIGRATION.md) · [Codebase map](CODEBASE_MAP.md)
 
 ## Scope
 

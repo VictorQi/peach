@@ -139,6 +139,12 @@ if ($Standalone) {
     }
 }
 $ResourceArguments = @()
+$NativeTarget = Join-Path $BuildPath 'native'
+& (Join-Path $PSScriptRoot 'build_native_media.ps1') -TargetDirectory $NativeTarget
+$MediaWorker = Join-Path $NativeTarget 'release\peach-media.exe'
+$NativeNotices = Join-Path $NativeTarget 'release\THIRD_PARTY_NATIVE.txt'
+$ResourceArguments += @('--add-binary', "${MediaWorker};tools/native")
+$ResourceArguments += @('--add-data', "${NativeNotices};tools/native")
 & (Join-Path $PSScriptRoot 'build_windows_webview.ps1')
 $WebViewRuntime = Join-Path $ProjectRoot 'build/windows-webview'
 $ResourceArguments += @('--add-data', "${WebViewRuntime};tools/peach-webview")

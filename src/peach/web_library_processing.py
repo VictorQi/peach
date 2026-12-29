@@ -89,7 +89,7 @@ def _current(contract):
 def _active_run(contract, state):
     """进行中这一轮在任务中心的那一行。
 
-    命令行那一轮没有恢复记录，状态里也就没有 `run_id`：按任务键找还在跑的那一行。
+    旧版命令行快照可能没有 `run_id`，这时按任务键找还在跑的那一行。
     """
     if state.get('run_id') is not None:
         return contract.task_runs.get(state['run_id'])
@@ -761,9 +761,11 @@ def w_library_processing(contract, body, *, resume=False, automatic=False):
 
     def process(job_id):
         try:
+            from . import native_media
             from .library_new_assets import finish, snapshot
             versions = snapshot(contract.db_path, asset_ids) if automatic else {}
             result = process_library(config, contract.db_path, contract.candidate_root, contract.cover_root,
+                media_worker=native_media.executable(),
                 job_id=job_id, retry_ids=retry_ids, stage=stage, asset_ids=asset_ids, incremental=incremental, library_id=library_id,
                 allow_metered=allow_metered, recheck_existing=recheck, **directory_scope,
                 # 自动落库与页面写的是同一个 `LedgerDatabase`：进程内写锁在实例上，

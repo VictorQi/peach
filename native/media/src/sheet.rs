@@ -1,0 +1,265 @@
+use crate::{Tool, contact_times, earlier, event};
+use image::{ImageFormat, ImageReader, Limits};
+use regex_automata::meta::Regex;
+use serde_json::{Value, json};
+use std::fs::OpenOptions;
+use std::io::{self, Cursor, Write};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+use tokio::process::Command;
+
+fn valid_decode(args: &[String]) -> bool {
+    match args {
+        [] => true,
+        [key, mode] => key == "-hwaccel" && matches!(mode.as_str(), "d3d11va" | "videotoolbox"),
+        [key, mode, option, value] => {
+            key == "-hwaccel"
+                && match mode.as_str() {
+                    "videotoolbox" => option == "-c:v" && value == "av1",
+                    "vaapi" | "d3d11va" => option == "-hwaccel_device" && !value.starts_with('-'),
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+fn threads(cmd: &mut Command, count: Option<u8>, filter: Option<&str>) {
+    if let Some(n) = count {
+        cmd.arg("-threads").arg(n.to_string());
+        if let Some(key) = filter {
+            cmd.arg(key).arg(n.to_string());
+        }
+    }
+}
+
+fn readable(data: &[u8]) -> bool {
+    let mut reader = ImageReader::with_format(Cursor::new(data), ImageFormat::Jpeg);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(480);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().is_ok()
+}
+
+fn save_new(name: &str, data: &[u8]) -> io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(name)?
+        .write_all(data)
+}
+
+struct Capture<'a, 'tool> {
+    tool: &'a mut Tool<'tool>,
+    count: Option<u8>,
+    decode: &'a [String],
+    bad_color: Regex,
+}
+
+enum Attempt {
+    Saved,
+    Retry { color: bool, code: Option<i32> },
+    Timeout,
+}
+
+impl Capture<'_, '_> {
+    fn extract(
+        &mut self,
+        name: &str,
+        at: f64,
+        hw: bool,
+        color: bool,
+        limit: Duration,
+    ) -> io::Result<Attempt> {
+        let mut cmd = self.tool.input()?;
+        cmd.arg("-nostdin");
+        threads(&mut cmd, self.count, Some("-filter_threads"));
+        if color {
+            cmd.args([
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-colorspace",
+                "bt709",
+            ]);
+        }
+        if hw {
+            cmd.args(self.decode);
+        }
+        cmd.args([
+            "-ss",
+            &format!("{at:.2}"),
+            "-i",
+            "fd:",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=480:'max(1,round(ow/dar))',setsar=1",
+            "-q:v",
+            "4",
+        ]);
+        threads(&mut cmd, self.count, None);
+        cmd.args(["-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"]);
+        let result = match self.tool.invoke(&mut cmd, limit, 8 * 1024 * 1024) {
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                event(json!({"read":[], "ok":false}))?;
+                return Ok(Attempt::Timeout);
+            }
+            other => other?,
+        };
+        let ok = result.status.success() && readable(&result.data);
+        event(json!({"read":result.statistics(), "ok":ok}))?;
+        if ok {
+            save_new(name, &result.data)?;
+            return Ok(Attempt::Saved);
+        }
+        Ok(Attempt::Retry {
+            color: self.bad_color.is_match(&result.log),
+            code: result.status.code(),
+        })
+    }
+
+    fn cell(&mut self, name: &str, at: f64) -> io::Result<Option<Value>> {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut attempts = Vec::new();
+        let mut reason = "timeout";
+        for hw in [true, false] {
+            if hw && self.decode.is_empty() {
+                continue;
+            }
+            for color in [false, true] {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let budget = if hw && !color {
+                    left.min(Duration::from_secs(10))
+                } else {
+                    left
+                };
+                let attempt = self.extract(name, at, hw, color, budget)?;
+                let (code, retry) = match attempt {
+                    Attempt::Saved => return Ok(None),
+                    Attempt::Timeout => {
+                        reason = "timeout";
+                        (None, false)
+                    }
+                    Attempt::Retry { color, code } => {
+                        reason = if code == Some(0) {
+                            "no_frame"
+                        } else {
+                            "ffmpeg_error"
+                        };
+                        (code, color)
+                    }
+                };
+                attempts.push(json!({"reason":reason, "returncode":code,
+                    "hardware_decode":hw, "color_override":color}));
+                if !retry {
+                    break;
+                }
+            }
+        }
+        Ok(Some(
+            json!({"reason":reason, "timestamp_seconds":at, "attempts":attempts}),
+        ))
+    }
+}
+
+fn assemble_contact(tool: &Tool, count: Option<u8>) -> io::Result<()> {
+    let mut cmd = tool.command();
+    cmd.stdin(Stdio::null())
+        .args(["-nostdin", "-protocol_whitelist", "file"]);
+    threads(&mut cmd, count, Some("-filter_complex_threads"));
+    cmd.args([
+        "-i",
+        "s%02d.jpg",
+        "-filter_complex",
+        "tile=3x3",
+        "-q:v",
+        "4",
+    ]);
+    threads(&mut cmd, count, None);
+    cmd.args([
+        "-frames:v",
+        "1",
+        "-f",
+        "image2pipe",
+        "-c:v",
+        "mjpeg",
+        "pipe:1",
+    ]);
+    let result = tool.invoke(&mut cmd, Duration::from_secs(60), 32 * 1024 * 1024)?;
+    if !result.status.success() || result.data.is_empty() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    save_new("contact.jpg", &result.data)
+}
+
+fn color_errors() -> io::Result<Regex> {
+    Regex::new(concat!(
+        r"(?i-u:reserved|unsupported|invalid)[^\n]{0,60}(?i-u:color|primaries|trc|space)",
+        r"|(?i-u:color|primaries|trc|space)[^\n]{0,60}(?i-u:reserved|unsupported|invalid)"
+    ))
+    .map_err(io::Error::other)
+}
+
+#[test]
+fn only_bad_color_metadata_triggers_color_override() {
+    let re = color_errors().unwrap();
+    assert!(re.is_match("Unsupported color primaries"));
+    assert!(re.is_match("Color space: reserved"));
+    assert!(!re.is_match("Invalid input\nColor: red"));
+    assert!(!re.is_match("read timed out"));
+}
+
+pub fn generate(
+    tool: &mut Tool,
+    duration: f64,
+    count: Option<u8>,
+    decode: &[String],
+) -> io::Result<()> {
+    if !duration.is_finite()
+        || duration <= 0.0
+        || !matches!(count, None | Some(1 | 2))
+        || !valid_decode(decode)
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut capture = Capture {
+        tool,
+        count,
+        decode,
+        bad_color: color_errors()?,
+    };
+    for (index, time) in contact_times(duration).into_iter().enumerate() {
+        let name = format!("s{index:02}.jpg");
+        event(json!({"cell":index}))?;
+        let Some(mut first) = capture.cell(&name, time)? else {
+            continue;
+        };
+        let mut retries = Vec::new();
+        let mut saved = false;
+        if first["reason"] != "timeout" {
+            for point in earlier(time, duration) {
+                event(json!({"cell":index}))?;
+                match capture.cell(&name, point)? {
+                    None => {
+                        saved = true;
+                        break;
+                    }
+                    Some(detail) => retries.push(detail),
+                }
+            }
+        }
+        if !saved {
+            first["earlier_attempts"] = json!(retries);
+            first["frame_index"] = json!(index);
+            first["duration_seconds"] = json!(duration);
+            event(json!({"failure":first}))?;
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    assemble_contact(capture.tool, count)?;
+    event(json!({"sheet":true}))
+}

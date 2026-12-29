@@ -149,6 +149,26 @@ describe('媒体目录', () => {
     expect(sentBody(fetcher).scan_now).toBe(true);
   });
 
+  it('已有三个目录时添加第四个，保存并扫描只提交一次且保留各根与媒体库的归属', async () => {
+    const fetcher = fetchMock(200, { saved: true, url: '/', revision: 'rev-2' });
+    vi.stubGlobal('fetch', fetcher);
+    const sources = ['A', 'B', 'C'].map((key) => ({
+      location: 'local', path: 'D:\\' + key, root: 'D:\\' + key, root_id: 'root-' + key, library_id: 'library-1',
+    }));
+    const host = await open({ windows: true, media_sources: sources });
+    await click(buttonNamed('添加文件夹', host));
+    await type(paths(host)[3], 'D:\\Fourth');
+    await click(buttonNamed('保存并扫描', host));
+    await settle();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const body = sentBody(fetcher);
+    expect(body).toMatchObject({ scan_now: true, revision: 'rev-1' });
+    expect(body.media_sources).toHaveLength(4);
+    expect(body.media_sources.slice(0, 3)).toMatchObject(sources);
+    expect(body.media_sources[3]).toMatchObject({ location: 'local', path: 'D:\\Fourth', library_id: 'library-1' });
+    expect(body.media_sources[3].root_id).toBeFalsy();
+  });
+
   it('保存 SMB 来源保留目录身份，密码输入保持为空', async () => {
     const fetcher = fetchMock(200, { saved: true, url: '/', revision: 'rev-2' });
     vi.stubGlobal('fetch', fetcher);

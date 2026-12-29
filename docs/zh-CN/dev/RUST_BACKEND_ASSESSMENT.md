@@ -4,7 +4,7 @@
 
 **建议以 Peach fork 为产品主仓，保留现有 React、播放器、托盘和安装程序。第一批让 Rust 处理本地影片的探测与九宫格，Python 继续决定处理范围、写入账本和发布结果。** 完整替换 Python 在架构上可行，现有 Peach Next 程序不能直接接管服务端口。首批交付仍需 Python。
 
-[按页面查请求与 Python 处理函数](REACT_PYTHON_ROUTES.md) · [代码导航](CODEBASE_MAP.md)
+[按页面查请求与 Python 处理函数](REACT_PYTHON_ROUTES.md) · [迁移矩阵](NATIVE_MIGRATION.md) · [代码导航](CODEBASE_MAP.md)
 
 ## 评估范围
 

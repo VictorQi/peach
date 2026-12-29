@@ -120,6 +120,16 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 - **Python lint**：开发依赖 Ruff 随每个正式测试域扫描全仓自有 Python 文件（应用、脚本、测试与打包入口）。规则集见 `pyproject.toml` 的 `[tool.ruff.lint]`：Pyflakes、Ruff 支持的 Pylint 错误规则、可变默认参数、`finally` 跳转、无效表达式、循环闭包与无效转义。命名、行数、空行和复杂度偏好不在这套规则里。生成的 `downloads_clouddrive_pb2.py` 排除；公开导出的导入用显式同名别名声明；Windows 路径用原始字符串或双反斜杠。
 - **文档与文案**：seiso 稳定规则与最终状态检查，用法见[文档与界面文案](WRITING.md#检查与复核)。seiso 由开发依赖固定，运行 Peach 不需要它。
 
+## 本地扫描的原生媒体测试
+
+媒体域的 `test_native_media` 通过正式入口调用锁定的 Cargo 工作区测试和构建。开发机需要支持 Rust 2024 的稳定版工具链、可用的链接器以及支持 `fd:` 的 FFmpeg 和 FFprobe。Windows 页面用例还需要 PowerShell 7、Node、前端依赖和 Chrome。使用原应用的浏览器测试配置，所有文件和账本均为临时样本。
+
+```powershell
+& .\scripts\test.ps1 -Focus test_native_media,test_media_probe,test_processing_control
+```
+
+源码运行前执行 `cargo build --release --locked -p peach-media --target-dir target`，扫描入口会使用 `target/release` 下的程序。Windows 打包入口调用 `scripts/build_native_media.ps1`，核对程序与目标依赖许可后放入 `tools/native`。定向验证不签发交付记录。流程与剩余 Python 依赖见[迁移矩阵](NATIVE_MIGRATION.md)。
+
 ## 定向调试
 
 `-Focus` 接受 Python 模块、类、方法或仓库相对路径，可以传数组；经 `pwsh -File` 调用时也接受一个逗号分隔的参数。macOS/Linux 对每个选择器重复传 `--focus`。

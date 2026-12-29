@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/DEPENDENCY_POLICY.md sha256:ac2fd668a741 -->
+<!-- translated-from: docs/zh-CN/dev/DEPENDENCY_POLICY.md sha256:c86e9b2d5cbe -->
 
 # Dependency and reuse policy
 
@@ -27,6 +27,12 @@ Check each item. Where the "Enforcement" column names a test, not meeting the co
 | Verbatim source copies | Put them in a separate folder with an `ORIGIN.md` giving the source, the pinned commit or file hashes, and the differences. Don't change the copy; combine differences in Peach's own folders | The BoardUI and EvilCharts copies are compared file by file against `UPSTREAM.sha256` by `tests/test_frontend_build.py`; others are review only |
 | Reference implementations | When an external project isn't suitable as a runtime dependency but has a more mature data model or algorithm, pin a revision as a reference. When the license doesn't allow derivatives or the source is unstable, use it only as behavioral evidence and don't copy code. `docs/reference-sources.json` records the hash, revision and license at the time of reference; the original text is cached only in the local data directory (ADR-0186) | Review only |
 | Keeping an in-house implementation | State the rejected candidates and the constraints that can't be replaced; "special requirements" alone isn't enough. Register it in the matching table in this document | Review only |
+
+## Local media worker
+
+Pin direct dependencies in the workspace manifests and commit the resolved graph in `Cargo.lock`. Build with `--locked` and run `cargo audit` when dependencies change. Dependabot tracks Cargo at the repository root.
+
+Use the FFprobe and FFmpeg binaries selected by Peach. Tokio manages children, concurrent pipe draining and timeouts. Serde and serde_json parse bounded messages with floating-point round trips. Enable JPEG alone in image and bound dimensions and allocation to reject corrupt frames. regex-automata matches the existing color error classes. This path needs no HTTP server, separate database or native FFmpeg linkage. See [ADR-0198](../adr/0198-native-media-worker.md).
 
 ## License compatibility
 
