@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:d9dbf83088d9 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:c3d5e676f45d -->
 
 # Peach Native migration matrix
 
@@ -13,7 +13,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | Phase | Module | User path | Baseline / additional | Requires | Current state |
 | --- | --- | --- | --- | --- | --- |
 | 0–1 | `media` | Scan the fourth folder and publish a nine-frame preview | — | — | Original UI verified |
-| 2 | `read` | Seek and close direct playback | 1 / 3 | media | Pending analysis |
+| 2 | `read` | Seek and close direct playback | 1 / 3 | media | Original UI verified |
 | 2 | `picture` | View artwork, photos and thumbnails | 13 / 7 | read | Pending analysis |
 | 2 | `portrait` | Load people and organization images | 6 / 12 | picture | Pending analysis |
 | 2 | `hls` | Plan playback, transcode and cancel sessions | 4 / 0 | read | Pending analysis |
@@ -62,4 +62,10 @@ The existing settings page sends `POST /api/configuration`. After a revision che
 
 `tests/test_native_media.py` uses independent synthetic inputs to check display size, duration, frame rate, codec, audio, nine sample times and pixels. Separate cases cover invalid files, missing tools, pause, cancellation, timeout, repeat saves, stale results and MP4 recovery. The Windows browser test saves from the original settings page. The harness restarts an isolated server, invokes the tray's first-scan entry, pauses the scan, resumes it from the task center, then searches and plays. Installed tray behavior, real libraries, remote acquisition and system upgrades remain unverified.
 
-Rust currently executes local probes and contact sheets for selected operations. Python owns configuration, access, jobs, classifications, MP4 journals, ledger writes and image publication. Other ingestion paths, remote media, source checkouts without the worker and legacy repairs still call Python. The next path is direct playback and seeking in `read`, starting with Range, HEAD, virtual headers and disconnects.
+Rust currently executes local probes and contact sheets for selected operations. Python owns configuration, access, jobs, classifications, MP4 journals, ledger writes and image publication. Other ingestion paths, remote media, source checkouts without the worker and legacy repairs still call Python.
+
+## Seek, close and resume
+
+The original player requests a playback plan and `GET /stream`. External tickets are checked by the existing route. The locator supplies the current library root and file identity. The [Rust reader](../adr/0199-native-direct-playback.md) serves direct and virtual MP4 ranges from one read-only handle. The HTTP layer retains HEAD, conditional requests, session cancellation and disconnect handling. Rust also parses SMB ranges and STRM text. Python retains network connections and external request policy.
+
+`tests/test_native_stream.py` compares headers and bodies for separate files, stale validators, unsatisfiable ranges and multipart responses. Negative cases cover replacement, directory escapes, late cancellation and queued opens. The Windows case plays synthetic video and audio with two subtitle tracks, enters fullscreen, seeks, closes and reopens. It checks that the server loads the release extension and releases the media handle. Python still owns resume records, subtitle discovery, transcoding, virtual header generation and the paths for unstable file identities and source installations without a build.

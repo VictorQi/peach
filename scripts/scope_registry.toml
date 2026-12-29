@@ -34,7 +34,7 @@ media = [
     "test_jobs.py", "test_task_runs.py", "test_followups.py", "test_task_center_integration.py",
     "test_task_control.py", "test_task_resources.py", "test_resource_platform.py", "test_face_models.py",
     "test_frame_capture.py", "test_timeline_sheets.py", "test_processing_control.py",
-    "test_native_media.py",
+    "test_native_media.py", "test_native_stream.py",
     "test_processing_traffic.py", "test_processing_inventory.py", "test_web_timeline_thumbnails.py",
     "test_timeline_sources.py", "test_bif.py", "test_interaction.py", "test_media.py", "test_mp4repair.py",
     "test_mp4recover.py", "test_web_media_repair.py", "test_previews.py", "test_preview_transport.py",
@@ -161,6 +161,8 @@ follow = [
 "frontend/e2e/native-media.ts" = ["media", "web"]
 "scripts/build_native_media.ps1" = ["media", "packaging", "tooling"]
 "src/peach/native_media.py" = ["media", "metadata", "web"]
+"src/peach/native_stream.py" = ["media", "web"]
+"tests/support/native_stream.py" = ["media", "web"]
 # 升级补修与派生产物的规则版本：没有同名测试，消费者互相导入，按名字和导入者都推不出域。
 # 取直接读它们的测试与补修模块所在的域。
 "src/peach/upgrade_rules.py" = ["catalog", "media", "metadata", "tooling", "web"]
@@ -361,6 +363,14 @@ scopes = ["sync", "tooling"]
 [[auto_scope_prefixes]]
 prefix = "native/media/"
 scopes = ["media", "metadata", "web"]
+
+[[auto_scope_prefixes]]
+prefix = "native/read/"
+scopes = ["media", "web"]
+
+[[auto_scope_prefixes]]
+prefix = "native/python/"
+scopes = ["media", "web", "packaging"]
 
 [[auto_scope_prefixes]]
 prefix = "src/peach/media.py"

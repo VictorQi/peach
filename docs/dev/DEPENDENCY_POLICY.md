@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/DEPENDENCY_POLICY.md sha256:c86e9b2d5cbe -->
+<!-- translated-from: docs/zh-CN/dev/DEPENDENCY_POLICY.md sha256:dd9b32e49867 -->
 
 # Dependency and reuse policy
 
@@ -33,6 +33,8 @@ Check each item. Where the "Enforcement" column names a test, not meeting the co
 Pin direct dependencies in the workspace manifests and commit the resolved graph in `Cargo.lock`. Build with `--locked` and run `cargo audit` when dependencies change. Dependabot tracks Cargo at the repository root.
 
 Use the FFprobe and FFmpeg binaries selected by Peach. Tokio manages children, concurrent pipe draining and timeouts. Serde and serde_json parse bounded messages with floating-point round trips. Enable JPEG alone in image and bound dimensions and allocation to reject corrupt frames. regex-automata matches the existing color error classes. This path needs no HTTP server, separate database or native FFmpeg linkage. See [ADR-0198](../adr/0198-native-media-worker.md).
+
+Direct playback uses [cap-std](https://crates.io/crates/cap-std) to confine reads to an authorized directory. On Windows, winapi-util reads the volume and file IDs from the open handle. PyO3 and pyo3-build-config bind and link the transitional extension against the CPython 3.14 stable ABI for the current Windows distribution. Check the packaged binary, target notices and load path. Remove the binding and build dependencies when the final host calls `peach-read` directly. See [ADR-0199](../adr/0199-native-direct-playback.md).
 
 ## License compatibility
 

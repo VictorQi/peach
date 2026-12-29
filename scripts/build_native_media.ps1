@@ -1,13 +1,27 @@
-param([Parameter(Mandatory)][string]$TargetDirectory)
+param(
+    [Parameter(Mandatory)][string]$TargetDirectory,
+    [string]$Python = (Join-Path $PSScriptRoot '..\.venv\Scripts\python.exe')
+)
 
 $ErrorActionPreference = 'Stop'
 $Manifest = Join-Path $PSScriptRoot '..\Cargo.toml'
-& cargo build --manifest-path $Manifest --locked --release --target-dir $TargetDirectory -p peach-media
-if ($LASTEXITCODE -ne 0) { throw 'Native media worker build failed.' }
+$PreviousPython = $env:PYO3_PYTHON
+$PreviousExtension = $env:PYO3_BUILD_EXTENSION_MODULE
+try {
+    $env:PYO3_PYTHON = (Resolve-Path -LiteralPath $Python).Path
+    $env:PYO3_BUILD_EXTENSION_MODULE = '1'
+    & cargo build --manifest-path $Manifest --locked --release --target-dir $TargetDirectory -p peach-media -p peach-python
+    if ($LASTEXITCODE -ne 0) { throw 'Native media build failed.' }
+} finally {
+    $env:PYO3_PYTHON = $PreviousPython
+    $env:PYO3_BUILD_EXTENSION_MODULE = $PreviousExtension
+}
 
 $Release = Join-Path $TargetDirectory 'release'
-if (-not (Test-Path -LiteralPath (Join-Path $Release 'peach-media.exe') -PathType Leaf)) {
-    throw 'Native media worker is missing.'
+foreach ($File in @('peach-media.exe', '_peach_native.dll')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Release $File) -PathType Leaf)) {
+        throw "Native media binary is missing: $File"
+    }
 }
 
 # Only collect published licenses from the dependency tree Cargo resolved for this build.

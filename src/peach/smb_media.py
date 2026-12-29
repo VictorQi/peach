@@ -430,6 +430,10 @@ def input_url(source):
 
 
 def byte_range(header, size):
+    from .native_stream import extension
+    module = extension()
+    if module is not None:
+        return module.smb_range(header or '', size)
     if not header:
         return 0, size - 1, 200
     if not header.startswith('bytes=') or ',' in header:

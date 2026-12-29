@@ -37,7 +37,7 @@ from starlette.requests import ClientDisconnect
 from . import (
     avatar_face, avatar_online, avatar_picker, avatar_provider, cover_artwork, error_reporting,
     follow_assets, follow_providers, images, interface_text,
-    jav_poster_crop, link_marks, link_status, peach_proxy, public_http, scraping_access, site_icons,
+    jav_poster_crop, link_marks, link_status, native_stream, peach_proxy, public_http, scraping_access, site_icons,
     social_links, subtitles,
     taste_history, timeline_sheets, web_follow, web_timeline_thumbnails,
 )
@@ -358,6 +358,12 @@ def _playback_tracker(state, asset_id: int):
     return lambda connect, alive: trackers.start(Session(asset_id, connect, alive, report))
 
 
+def _playback_source(state, asset):
+    path, known, root = state.media_engine.filesystem.scoped(asset)
+    local = native_stream.source(path, known, asset.id, root) if asset.location == 'local' else None
+    return path, known, local
+
+
 def _external_asset(request: Request, asset_id: int, ticket: str, origin: str):
     from .external_playback import valid
     from fastapi import HTTPException
@@ -365,20 +371,21 @@ def _external_asset(request: Request, asset_id: int, ticket: str, origin: str):
     if not origin or not valid(state.external_playback_key, asset_id, ticket, origin=origin):
         raise HTTPException(401, message_fields("api.media.playbackLinkExpired"))
     asset = state.media_engine.asset(asset_id)
-    return state.media_engine.filesystem.file_for(asset, thumbnail=False)
+    return _playback_source(state, asset)
 
 
 @router.api_route("/external-stream/{id}", methods=["GET", "HEAD"])
 def external_stream(request: Request, id: int, ticket: str, origin: str = ''):
-    path = _external_asset(request, id, ticket, origin)
+    path, known, local = _external_asset(request, id, ticket, origin)
     from . import strm, strm_stream
     if strm.is_pointer(path):
-        return strm_stream.proxy(request, id, path)
+        return strm_stream.proxy(request, id, path, native_source=local)
     from .smb_media import SmbResource
     if isinstance(path, SmbResource):
         from .smb_response import SmbResponse
         return SmbResponse(path)
-    return BufferedFileResponse(path, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    return BufferedFileResponse(path, stat_result=known, native_source=local, registry=request.app.state.stream_sessions,
+                                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @router.get("/external-playlist/{id}.m3u")
@@ -404,17 +411,17 @@ def stream(request: Request, id: int, session: str = "", decode: str = "", origi
     request.scope['peach.media_source'] = asset.location
     # 拖一次进度条就是一串 Range 请求，片源在网盘上时每次 stat 都是一趟网络往返：确认存在时
     # 取到的那一次 stat 一路传给头修复查询、画像缓存和文件响应，一个请求只问一次。
-    path, source_stat = state.media_engine.filesystem.located(asset)
+    path, source_stat, local = _playback_source(state, asset)
     located = time.monotonic()
     from . import strm, strm_stream
     if strm.is_pointer(path):
-        return strm_stream.proxy(request, id, path, session)
+        return strm_stream.proxy(request, id, path, session, native_source=local)
     if path.suffix.lower() in strm.DISC_SUFFIXES:
         return JSONResponse(message_fields('api.media.discNeedsExternalPlayer', key='error'), status_code=415)
     header = _repaired_header(state, id, path, source_stat)
     if header is not None:
         return SplicedMp4Response(
-            path, header, session=session, registry=state.stream_sessions,
+            path, header, session=session, registry=state.stream_sessions, native_source=local,
         )
     try:
         # `original=1` 是起播计划给的原文件试播地址：浏览器自己判断能不能放，放不了再走兼容路径。
@@ -431,10 +438,13 @@ def stream(request: Request, id: int, session: str = "", decode: str = "", origi
     except TranscodeUnavailable:
         LOGGER.exception("browser transcode failed for asset %s", id)
         return JSONResponse({"error": "transcode unavailable"}, status_code=503)
+    if transcoded or (local is not None and local.path != path):
+        local = None
     if not transcoded and (store := getattr(state, 'header_repairs', None)) is not None:
         header = store.optimized_layout(id, path, stat=source_stat)
         if header is not None:
-            return SplicedMp4Response(path, header, session=session, registry=state.stream_sessions)
+            return SplicedMp4Response(path, header, session=session, registry=state.stream_sessions,
+                                      native_source=local)
     media_type = ("video/mp4" if transcoded else
                   "video/x-matroska" if original and path.suffix.lower() == ".mkv" else None)
     from .smb_media import SmbResource
@@ -445,9 +455,10 @@ def stream(request: Request, id: int, session: str = "", decode: str = "", origi
     response = (
         CancellableFileResponse(
             path, session=session, registry=state.stream_sessions, media_type=media_type,
-            stat_result=known,
+            stat_result=known, native_source=local,
         )
-        if session else BufferedFileResponse(path, media_type=media_type, stat_result=known)
+        if session else BufferedFileResponse(path, media_type=media_type, stat_result=known,
+                                             native_source=local, registry=state.stream_sessions)
     )
     if transcoded:
         response.headers["X-Peach-Transcoded"] = "1"
@@ -474,12 +485,12 @@ def stream_plan(request: Request, id: int, session: str = "", mode: str = "", de
     asset = state.media_engine.asset(id)
     plan = state.media_engine.plan_for(asset, mode=mode or "auto")
     # 只有真的能读出关键帧才宣告 HLS，否则客户端会拿到一个必然 404 的播放列表。
-    source_path, source_stat = state.media_engine.filesystem.located(asset)
+    source_path, source_stat, local = _playback_source(state, asset)
     located = time.monotonic()
     from . import strm, strm_stream
     if strm.is_pointer(source_path):
         try:
-            target = strm.read_target(source_path)
+            target = strm.read_target(source_path, local)
         except ValueError as error:
             return JSONResponse(error_fields(error), status_code=400)
         mime = strm_stream.mime_type(target)
@@ -592,13 +603,13 @@ def strm_resource(request: Request, id: int, key: str, session: str = '',
                   ticket: str = '', origin: str = ''):
     from . import strm, strm_stream
     if ticket:
-        path = _external_asset(request, id, ticket, origin)
+        path, _, local = _external_asset(request, id, ticket, origin)
     else:
         require_auth(request)
-        path = request.app.state.media_engine.file_for(id)
+        path, _, local = _playback_source(request.app.state, request.app.state.media_engine.asset(id))
     if not strm.is_pointer(path):
         return Response(status_code=404)
-    return strm_stream.proxy(request, id, path, session, key)
+    return strm_stream.proxy(request, id, path, session, key, native_source=local)
 
 
 @router.get("/stream/hls/{id}/index.m3u8")

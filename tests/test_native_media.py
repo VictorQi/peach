@@ -23,6 +23,7 @@ from peach import frame_capture, media_probe
 from peach.ffmpeg import FFmpegResolver
 from support.conditions import missing_prerequisite, pin_capacity_reserve, windows_ledger_roots
 from support.ledger import fresh_ledger
+from support.native_stream import build_release, cargo_environment, media_server
 from support.native_ocr import first_scan, recorded_tiles
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +36,7 @@ def setUpModule():
         missing_prerequisite("本地媒体契约需要 Rust 工具链")
     for action in ("test", "build"):
         subprocess.run(["cargo", action, "--workspace", "--locked", "--target-dir", str(TARGET)],
-                       cwd=ROOT, check=True, timeout=600)
+                       cwd=ROOT, check=True, timeout=600, env=cargo_environment())
 
 
 class LocalMediaTests(unittest.TestCase):
@@ -284,7 +285,7 @@ class LocalMediaTests(unittest.TestCase):
                 self.assertRaises(image_ocr.OcrUnavailable):
             first_scan(command, env=env)
 
-        self._build_release()
+        build_release()
         missing = image_ocr.OcrUnavailable('Windows OCR language unavailable: zh-Hans-CN', engine=True)
         with patch.object(image_ocr.ImageReader, '_windows', side_effect=missing):
             child = first_scan(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -306,11 +307,6 @@ class LocalMediaTests(unittest.TestCase):
         evidence = junk_visual.read(LedgerDatabase(db), asset_id)[asset_id]
         self.assertEqual(len(evidence['frames']), 9)
         self.assertIn('440', evidence['frames'][5]['text'])
-
-    @staticmethod
-    def _build_release():
-        subprocess.run(['cargo', 'build', '--locked', '--release', '--target-dir', 'target', '-p', 'peach-media'],
-                       cwd=ROOT, check=True, timeout=600)
 
     @windows_ledger_roots
     def test_windows_worker_bundle_has_runtime_and_licenses_under_the_frozen_root(self):
@@ -336,23 +332,8 @@ class LocalMediaTests(unittest.TestCase):
         from peach import library_processing, media_imports, onboarding, process_job, settings_file, task_control
         from peach.task_runs import TaskRunStore
         from peach.tray import SetupGate
-        from support.browser import chrome_executable
-        from tests.test_web_e2e import LoopbackLibraryServer, OfflineProxy, free_port, offline_environment
-        node, chrome = shutil.which('node'), chrome_executable()
-        if not node or not chrome:
-            missing_prerequisite('原页面验收需要 Node 和 Chrome')
-        self._build_release()
-
-        class Server(LoopbackLibraryServer):
-            root = self.root
-            data = root / 'peach-data'
-            port = free_port()
-
-        Server.proxy = OfflineProxy()
-        self.addCleanup(Server.proxy.close)
-        (Server.data / 'database').mkdir(parents=True)
-        pin_capacity_reserve(Server.data)
-        Server.db = fresh_ledger(Server.data / 'database')
+        from tests.test_web_e2e import offline_environment
+        Server = media_server(self, self.root)
         config = settings_file.PeachConfig(Server.data, Server.data / settings_file.SETTINGS_FILENAME,
             present=True, data_root_found=True, server=settings_file.ServerSettings(port=Server.port))
         library_id = None
@@ -370,25 +351,7 @@ class LocalMediaTests(unittest.TestCase):
         movie = self.video(self.root / 'Fourth', '16/15', audio=True)
         movie = movie.rename(movie.with_name('fourthmovie.mp4'))
 
-        def visit(action, *, run_id=None):
-            children = []
-            try:
-                Server._start_server()
-                # Windows 虚拟环境的启动器可以早于持有日志的解释器退出。
-                children = psutil.Process(Server.server.pid).children(recursive=True)
-                env = dict(os.environ, PEACH_E2E_ORIGIN=Server.origin, PEACH_E2E_CHROME=chrome,
-                           PEACH_E2E_IMPORT_ROOT=str(movie.parent), PEACH_E2E_SCAN_ID=str(run_id or ''))
-                result = process_job.run([node, 'e2e/native-media.ts', action], cwd=ROOT / 'frontend',
-                                         env=env, timeout=100, capture_output=True)
-                self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
-            finally:
-                Server._stop_server()
-                Server.proxy.log = None
-                if getattr(Server, 'log', None):
-                    Server.log.close()
-                self.assertEqual(psutil.wait_procs(children, timeout=10)[1], [])
-
-        visit('save')
+        Server.visit('save')
         saved = settings_file.load_config(environ={'PEACH_DATA_ROOT': str(Server.data)})
         self.assertEqual(len(saved.storage_roots), 4)
         self.assertTrue((saved.directory('state') / onboarding.RELOAD_NAME).is_file())
@@ -418,7 +381,7 @@ class LocalMediaTests(unittest.TestCase):
             self.assertEqual(run.status, 'running')
             self.assertEqual(library_processing.snapshot(saved).get('run_id'), run.id)
             task_control.request(store, run.id, 'pause')
-            visit('resume', run_id=run.id)
+            Server.visit('resume', run_id=run.id)
             code = process.wait(timeout=120)
         finally:
             process_job.close_job(job)
@@ -437,4 +400,4 @@ class LocalMediaTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0][:2], (768, 1))
             self.assertTrue(Path(rows[0][2]).is_file())
-        visit('play')
+        Server.visit('play')

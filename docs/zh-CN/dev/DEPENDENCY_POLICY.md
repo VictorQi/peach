@@ -32,6 +32,8 @@
 
 FFprobe 和 FFmpeg 沿用 Peach 选择的工具。Tokio 负责子进程、并发排空管道和超时。Serde 与 serde_json 处理有限长的请求和回执，保留浮点往返精度。image 只启用 JPEG，限制尺寸和解码内存，避免把损坏帧当成功。regex-automata 匹配原有的色彩错误类别。这里不引入通用 HTTP 服务、第二套数据库或 FFmpeg 原生链接。取舍见 [ADR-0198](../adr/0198-native-media-worker.md)。
 
+本地直放通过 [目录句柄](https://crates.io/crates/cap-std) 限制文件访问范围，Windows 用 winapi-util 从打开的句柄提取卷号和文件编号。PyO3 和 pyo3-build-config 仅供过渡扩展绑定与链接使用。选择 CPython 3.14 的稳定 ABI，便于与现有 Windows 包一起部署。检查安装目录中的扩展、目标平台许可和加载路径。最终原生宿主直接使用 `peach-read`，届时移除绑定和构建依赖。取舍见 [ADR-0199](../adr/0199-native-direct-playback.md)。
+
 ## 许可证兼容
 
 Peach 以 AGPL-3.0-or-later 发布。现行做法：

@@ -6,9 +6,11 @@ Peach 按 GNU Affero 通用公共许可证 3.0 或更新版本发布（[LICENSE]
 
 本文件只写名称、许可与用途。精确版本固定在清单与锁文件里：[pyproject.toml](pyproject.toml) 与 [uv.lock](uv.lock)、[frontend/package.json](frontend/package.json) 及其锁文件、根目录的 [package.json](package.json) 及其锁文件、[tools/amane-bridge/pyproject.toml](tools/amane-bridge/pyproject.toml)、[resources/ocr/environment/pyproject.toml](resources/ocr/environment/pyproject.toml)，以及 [scripts/](scripts/) 下的工具清单（`ffmpeg-sources.json`、`untrunc-sources.json`、`cloudflared-windows.json`、`sparkle-macos.json`）。原样复制进本仓库的源码，由各自 `ORIGIN.md` 里的提交或哈希标识。许可全文所在位置见[最后一节](#许可全文)。
 
-## Rust 媒体进程
+## Rust 媒体进程与播放扩展
 
-直接依赖包括 [Tokio](https://crates.io/crates/tokio)（MIT）、[Serde](https://crates.io/crates/serde)、[serde_json](https://crates.io/crates/serde_json)、[image](https://crates.io/crates/image) 和 [regex-automata](https://crates.io/crates/regex-automata)（后四项均为 MIT 或 Apache-2.0）。[Cargo.lock](Cargo.lock) 列出锁定版本和来源。Windows 构建从目标平台的依赖包收集许可和版权声明，随工作程序提供 `tools/native/THIRD_PARTY_NATIVE.txt`，包括传递依赖及 Unicode 声明。
+直接依赖包括 [Tokio](https://crates.io/crates/tokio)（MIT）、[Serde](https://crates.io/crates/serde)、[serde_json](https://crates.io/crates/serde_json)、[image](https://crates.io/crates/image) 和 [regex-automata](https://crates.io/crates/regex-automata)（后四项均为 MIT 或 Apache-2.0）。[Cargo.lock](Cargo.lock) 列出锁定版本和来源。Windows 构建从目标平台的依赖包收集许可和版权声明，随原生组件提供 `tools/native/THIRD_PARTY_NATIVE.txt`，包括传递依赖及 Unicode 声明。
+
+播放扩展使用 [PyO3](https://crates.io/crates/pyo3) 和 [pyo3-build-config](https://crates.io/crates/pyo3-build-config)（MIT 或 Apache-2.0）、[cap-std](https://crates.io/crates/cap-std)（Apache-2.0 附 LLVM 例外、Apache-2.0 或 MIT）和 Windows 上的 [winapi-util](https://crates.io/crates/winapi-util)（Unlicense 或 MIT）。
 
 ## Python 运行依赖
 

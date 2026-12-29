@@ -21,6 +21,7 @@ from peach import __version__, interface_text
 from support.amane import write_amane_metadata
 from support.ledger import fresh_ledger
 from support.mp4 import minimal_mp4
+from support.native_stream import link_directory, playback_module
 from support.stalls import stalled_mount
 
 
@@ -3110,6 +3111,120 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.text, "window.vendorReady=true;")
         self.assertEqual(response.headers["cache-control"], "public, max-age=31536000, immutable")
         self.assertEqual((await self.client.get("/vendor/missing.js")).status_code, 404)
+
+    async def test_native_playback_checks_auth_scope_and_cancel_before_opening_local_media(self):
+        from peach import native_stream
+        from peach.mp4repair import RepairedHeader
+        native = await asyncio.to_thread(playback_module)
+        module = SimpleNamespace(Reader=Mock(wraps=native.Reader), ranges=Mock(wraps=native.ranges))
+        self.enterContext(patch.object(native_stream, 'extension', return_value=module))
+        endpoint = '/stream?id=1&original=1'
+        headers = {'X-Token': 'secret', 'Range': 'bytes=2-5'}
+        self.assertEqual((await self.client.get(endpoint)).status_code, 401)
+        self.assertEqual((await self.client.get('/stream?id=987', headers=headers)).status_code, 404)
+        await self.client.post('/api/stream-cancel?session=stopped', headers={'X-Token': 'secret'})
+        self.assertEqual((await self.client.get(endpoint + '&session=stopped', headers=headers)).status_code, 410)
+        fs = self.app.state.media_engine.filesystem
+        with patch.object(fs, '_declared_roots', (self.snapshot_root,)):
+            denied = await self.client.get(endpoint, headers=headers)
+            self.assertEqual(denied.status_code, 404)
+        module.Reader.assert_not_called()
+        module.ranges.assert_not_called()
+        direct = await self.client.get(endpoint + '&session=local', headers=headers)
+        self.assertEqual((direct.status_code, direct.content), (206, b'2345'))
+        module.Reader.assert_called_once()
+        module.ranges.assert_called_once_with('bytes=2-5', 10, 100, False)
+        self.assertEqual(self.app.state.stream_sessions.active_count('local'), 0)
+        self.assertEqual(direct.headers['cache-control'], 'no-store')
+        virtual = RepairedHeader(b'new', 2, 7, b'end')
+        with patch.object(self.app.state.header_repairs, 'lookup', return_value=virtual):
+            repair = await self.client.get(endpoint, headers=headers)
+            self.assertEqual((repair.status_code, repair.content), (206, b'w234'))
+            module.ranges.assert_called_with('bytes=2-5', 11, 1, True)
+        head = await self.client.head(endpoint, headers=headers)
+        self.assertEqual((head.status_code, head.content, head.headers['content-range']), (206, b'', 'bytes 2-5/10'))
+
+    async def test_native_playback_cannot_send_a_replacement_or_take_over_a_remote_mount(self):
+        from peach import native_stream
+        native = await asyncio.to_thread(playback_module)
+
+        def swap(root, relative, identity, splice):
+            path = root / relative
+            replacement = path.with_name('other.mp4')
+            replacement.write_bytes(b'9876543210')
+            os.utime(replacement, ns=(identity[1],) * 2)
+            os.replace(replacement, path)
+            return native.Reader(root, relative, identity, splice)
+
+        module = SimpleNamespace(Reader=Mock(side_effect=swap), ranges=native.ranges)
+        self.enterContext(patch.object(native_stream, 'extension', return_value=module))
+        endpoint = '/stream?id=1&original=1&session=try'
+        headers = {'X-Token': 'secret', 'Range': 'bytes=0-'}
+        changed = await self.client.get(endpoint, headers=headers)
+        self.assertEqual((changed.status_code, changed.json()), (404, {'error': 'unavailable'}))
+        self.assertEqual(self.app.state.stream_sessions.active_count('try'), 0)
+        module.Reader.assert_called_once()
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE asset SET location='115' WHERE id=1")
+            db.commit()
+        remote = await self.client.get(endpoint, headers=headers)
+        self.assertEqual((remote.status_code, remote.content), (206, b'9876543210'))
+        module.Reader.assert_called_once()
+
+    async def test_native_stream_rejects_a_link_from_an_allowed_root_to_another_library(self):
+        from peach import native_stream
+        native = await asyncio.to_thread(playback_module)
+        other = self.root / 'second-library'
+        other.mkdir()
+        (other / 'clip.mp4').write_bytes(b'separate library')
+        link = self.media_root / 'linked'
+        await asyncio.to_thread(link_directory, link, other)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute('UPDATE asset SET path=? WHERE id=1', (str(link / 'clip.mp4'),))
+            db.commit()
+        for module in (native, None):
+            with patch.object(native_stream, 'extension', return_value=module), \
+                    patch.object(self.app.state.header_repairs, 'lookup', return_value=None) as lookup:
+                for method in ('GET', 'HEAD'):
+                    with self.subTest(reader=bool(module), method=method):
+                        response = await self.client.request(method, '/stream?id=1&original=1',
+                                                             headers={'X-Token': 'secret'})
+                        self.assertEqual(response.status_code, 404)
+                        self.assertNotIn(b'separate library', response.content)
+                        self.assertNotIn('content-range', response.headers)
+                        lookup.assert_not_called()
+
+    async def test_external_playback_and_pointer_plan_use_the_same_scoped_reader(self):
+        from peach import external_playback, native_stream
+        native = await asyncio.to_thread(playback_module)
+        module = SimpleNamespace(Reader=Mock(wraps=native.Reader), ranges=Mock(wraps=native.ranges),
+                                 pointer=Mock(wraps=native.pointer))
+        self.enterContext(patch.object(native_stream, 'extension', return_value=module))
+        origin = 'http://127.0.0.1:18889'
+        url = '/external-stream/1'
+        params = {'origin': origin, 'ticket': 'expired'}
+        self.assertEqual((await self.client.get(url, params=params)).status_code, 401)
+        module.Reader.assert_not_called()
+        params['ticket'] = external_playback.issue(self.app.state.external_playback_key, 1, origin=origin)
+        result = await self.client.get(url, params=params, headers={'Range': 'bytes=3-4'})
+        self.assertEqual((result.status_code, result.content), (206, b'34'))
+        self.assertEqual(result.headers['referrer-policy'], 'no-referrer')
+        module.Reader.assert_called_once()
+        pointer = self.media_root / 'clip.strm'
+        pointer.write_text('#EXTM3U\nhttps://media.invalid/demo.m3u8?a=private', encoding='utf-8')
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute('UPDATE asset SET path=?,name=? WHERE id=1', (str(pointer), pointer.name))
+            conn.commit()
+        plan = await self.client.get('/api/stream-plan?id=1&session=player', headers={'X-Token': 'secret'})
+        self.assertEqual((plan.status_code, plan.json()['protocol']), (200, 'hls'))
+        self.assertNotIn('media.invalid', plan.text)
+        self.assertNotIn('private', plan.text)
+        self.assertEqual(module.Reader.call_count, 2)
+        module.pointer.assert_called_once()
+        pointer.write_bytes(b'\xff')
+        unavailable = await self.client.get(url, params=params)
+        self.assertEqual(unavailable.status_code, 400)
+        self.assertEqual(module.Reader.call_count, 3)
 
     async def test_standard_range_and_head_contract(self):
         headers = {"X-Token": "secret"}

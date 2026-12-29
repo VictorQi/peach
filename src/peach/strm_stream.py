@@ -80,7 +80,7 @@ def rewrite_playlist(state, body: bytes, base: str, asset_id: int, root: str, se
     return rewrite_hls(body, base, link).decode('utf-8')
 
 
-def proxy(request, asset_id: int, path, session: str = '', resource: str = ''):
+def proxy(request, asset_id: int, path, session: str = '', resource: str = '', *, native_source=None):
     state = request.app.state
     if len(session) > 128:
         return JSONResponse({'error': 'invalid session'}, status_code=400)
@@ -88,7 +88,7 @@ def proxy(request, asset_id: int, path, session: str = '', resource: str = ''):
         return Response(status_code=410)
     upstream = None
     try:
-        root = read_target(path)
+        root = read_target(path, native_source)
         target = resources(state).get(resource, asset_id, root) if resource else root
         upstream = open_upstream(
             state.http_transport.client, request.method, ResolvedFollowMedia(target, ''),

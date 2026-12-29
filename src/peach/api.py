@@ -141,7 +141,9 @@ class ResponseHeadersMiddleware:
                     policy.set_cookie('peach_media_policy','1',max_age=365*86400,httponly=True,
                                       secure=scope['scheme']=='https',samesite='strict')
                     headers.append('set-cookie',policy.headers['set-cookie'])
-                headers['Referrer-Policy'] = 'same-origin'
+                # 外部播放器和 STRM 等带票据的响应明确禁止发送来源。
+                if headers.get('referrer-policy') != 'no-referrer':
+                    headers['Referrer-Policy'] = 'same-origin'
                 headers['X-Robots-Tag'] = routes_pages.ROBOTS_TAG
             await send(message)
 

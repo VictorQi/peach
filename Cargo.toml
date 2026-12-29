@@ -1,5 +1,5 @@
 [workspace]
-members = ["native/media"]
+members = ["native/media", "native/read", "native/python"]
 resolver = "3"
 
 [profile.release]
