@@ -1299,6 +1299,7 @@
       "discNeedsExternalPlayer": "Open ISO disc images with an external player from the video details.",
       "coverMissing": "This code has no cover.",
       "coverUnreadable": "This cover can't be read.",
+      "coverChanged": "The cover or crop has changed. Refresh and select the crop again.",
       "invalidCropBox": "The selected area is invalid.",
       "socialAvatarUnavailable": "Social media avatar not found. The source is unavailable or still waiting to retry.",
       "mediaIndexMissing": "This media index doesn't exist.",

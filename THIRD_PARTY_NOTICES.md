@@ -1,4 +1,4 @@
-<!-- translated-from: THIRD_PARTY_NOTICES.zh-CN.md sha256:7070d663202f -->
+<!-- translated-from: THIRD_PARTY_NOTICES.zh-CN.md sha256:164408efeb02 -->
 
 # Third-party notices
 
@@ -13,6 +13,8 @@ This file lists names, licenses and purposes only. Exact versions are pinned in 
 Direct dependencies are [Tokio](https://crates.io/crates/tokio) under MIT, and [Serde](https://crates.io/crates/serde), [serde_json](https://crates.io/crates/serde_json), [image](https://crates.io/crates/image) and [regex-automata](https://crates.io/crates/regex-automata) under MIT or Apache-2.0. [Cargo.lock](Cargo.lock) records versions and sources. The Windows build collects the target packages' license and copyright texts in `tools/native/THIRD_PARTY_NATIVE.txt` alongside the native components, including transitive dependencies and Unicode notices.
 
 The playback extension uses [PyO3](https://crates.io/crates/pyo3) and [pyo3-build-config](https://crates.io/crates/pyo3-build-config) under MIT or Apache-2.0, [cap-std](https://crates.io/crates/cap-std) under Apache-2.0 with the LLVM exception, Apache-2.0 or MIT, and [winapi-util](https://crates.io/crates/winapi-util) on Windows under the Unlicense or MIT.
+
+The image extension uses [webpx](https://crates.io/crates/webpx) under MIT or Apache-2.0 and [libwebp-sys](https://crates.io/crates/libwebp-sys) under MIT. Bundled notices include the BSD license and patent grant for [libwebp](https://chromium.googlesource.com/webm/libwebp/). Version-specific license copies are in the [picture module](native/picture/notices/).
 
 ## Python runtime dependencies
 

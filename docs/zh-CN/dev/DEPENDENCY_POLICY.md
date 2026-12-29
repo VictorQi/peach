@@ -34,6 +34,8 @@ FFprobe 和 FFmpeg 沿用 Peach 选择的工具。Tokio 负责子进程、并发
 
 本地直放通过 [目录句柄](https://crates.io/crates/cap-std) 限制文件访问范围，Windows 用 winapi-util 从打开的句柄提取卷号和文件编号。PyO3 和 pyo3-build-config 仅供过渡扩展绑定与链接使用。选择 CPython 3.14 的稳定 ABI，便于与现有 Windows 包一起部署。检查安装目录中的扩展、目标平台许可和加载路径。最终原生宿主直接使用 `peach-read`，届时移除绑定和构建依赖。取舍见 [ADR-0199](../adr/0199-native-direct-playback.md)。
 
+[图片处理](../adr/0200-native-picture-cache.md) 复用锁定的 image 0.25.9，按需开启 JPEG、PNG、GIF、BMP 和 WebP。原产品的有损 WebP 需要保留质量参数与编码方法，image 的无损写入器无法设置这两项。webpx 0.5.1 仅开启标准库和编码，构建使用 libwebp-sys 0.14.5 随附的 C 源码。打包检查上游许可、专利授权和封装库许可。升级时重新核对锁定源码、目标平台构建和许可文本，运行原生内存检查。
+
 ## 许可证兼容
 
 Peach 以 AGPL-3.0-or-later 发布。现行做法：

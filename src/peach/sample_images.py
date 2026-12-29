@@ -19,6 +19,7 @@ import io
 import json
 import re
 import sqlite3
+import threading
 import time
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -26,8 +27,9 @@ from pathlib import Path
 from typing import Callable, Iterable
 from urllib.parse import quote, urljoin, urlsplit
 
-from PIL import Image, ImageOps
+from PIL import Image
 
+from . import artifact_rules, picture
 from .catalog_rules import normalise_code_key
 from .fsutil import atomic_path
 from .scraping_access import SOURCES, source_for
@@ -399,22 +401,45 @@ class SampleCache:
     """样张的本机缓存。原图 `<番号>/<n>.jpg`，墙上那一档 `<番号>/<n>.thumb.jpg`，失败标记 `<n>.miss`。"""
 
     def __init__(self, root: Path, clock: Callable[[], float] = time.time):
-        self.root = Path(root)
+        self.root = Path(root).resolve()
         self.clock = clock
+        # 上游下载有独立的超时，不占用九宫格与海报的生成锁。
+        self._locks = tuple(threading.Lock() for _ in range(16))
 
-    def _paths(self, code: str, position: int) -> tuple[Path, Path, Path] | None:
+    def _paths(self, code: str, position: int) -> tuple[Path, Path, Path, Path] | None:
         key = code_key(code)
-        if not key or int(position) < 1:
+        n = int(position)
+        if not key or n < 1:
             return None
         folder = self.root / key
-        return folder / f"{position}.jpg", folder / f"{position}.thumb.jpg", folder / f"{position}.miss"
+        # 缩略图签名单独存放，保持每部作品的样张目录只含原件、缩略图与失败标记。
+        paths = (folder / f"{n}.jpg", folder / f"{n}.thumb.jpg", folder / f"{n}.miss",
+                 self.root / ".rules" / f"{key}.{n}.rule")
+        try:
+            if any(path.resolve() != path for path in paths):
+                return None
+        except (OSError, ValueError):
+            return None
+        return paths
+
+    def _lock(self, original: Path):
+        return self._locks[hash(original) % len(self._locks)]
 
     def cached(self, code: str, position: int, *, thumb: bool) -> Path | None:
         paths = self._paths(code, position)
         if paths is None:
             return None
-        target = paths[1] if thumb else paths[0]
-        return target if target.is_file() else None
+        original, small, _, rule = paths
+        if not thumb:
+            return original if original.is_file() else None
+        if not original.is_file():
+            # 清理原件后，旧版未带签名的墙图仍可离线查看。
+            if small.is_file() and (not rule.exists() or artifact_rules.current(
+                    small, rule_path=rule, check_source=False)):
+                return small
+            return None
+        with self._lock(original):
+            return self._thumbnail(original, small, rule)
 
     def failed_recently(self, code: str, position: int) -> bool:
         paths = self._paths(code, position)
@@ -435,38 +460,41 @@ class SampleCache:
         paths = self._paths(code, position)
         if paths is None:
             return None
-        original, small, miss = paths
-        if not original.is_file():
-            if self.failed_recently(code, position):
-                return None
-            try:
-                data = download(url)
-            except Exception:  # noqa: BLE001 - 上游的任何失败都只让这一张显示占位
-                data = b""
-            if data is None:
-                return None
-            try:
-                with Image.open(io.BytesIO(data)) as probe:
-                    probe.verify()
-            except Exception:  # noqa: BLE001 - 不是图片、截断、解码炸弹
-                original.parent.mkdir(parents=True, exist_ok=True)
-                miss.write_bytes(b"")
-                return None
+        original, small, miss, rule = paths
+        with self._lock(original):
+            if not original.is_file():
+                if self.failed_recently(code, position):
+                    return None
+                try:
+                    data = download(url)
+                except Exception:  # noqa: BLE001 - 上游的任何失败都只让这一张显示占位
+                    data = b""
+                if data is None or self._paths(code, position) != paths:
+                    return None
+                if not original.is_file() and not self._save(data, original, miss):
+                    return None
+            return self._thumbnail(original, small, rule) if thumb else original
+
+    @staticmethod
+    def _save(data: bytes, original: Path, miss: Path) -> bool:
+        try:
+            with Image.open(io.BytesIO(data)) as probe:
+                probe.verify()
+        except Exception:  # noqa: BLE001 - 不是图片、截断、解码炸弹
             original.parent.mkdir(parents=True, exist_ok=True)
-            with atomic_path(original) as temporary:
-                Path(temporary).write_bytes(data)
-            miss.unlink(missing_ok=True)
-        if not thumb:
-            return original
-        if small.is_file():
+            miss.write_bytes(b"")
+            return False
+        with atomic_path(original) as temporary:
+            temporary.write_bytes(data)
+        miss.unlink(missing_ok=True)
+        return True
+
+    @staticmethod
+    def _thumbnail(original: Path, small: Path, rule: Path) -> Path | None:
+        if artifact_rules.current(small, source=original, rule_path=rule):
             return small
         try:
-            with atomic_path(small) as temporary, Image.open(original) as opened:
-                image = ImageOps.exif_transpose(opened)
-                if image.mode not in {"RGB", "L"}:
-                    image = image.convert("RGB")
-                image.thumbnail((THUMB_WIDTH, THUMB_WIDTH * 8), Image.LANCZOS)
-                image.save(temporary, "JPEG", quality=82, optimize=True)
+            picture.publish_thumbnail(original, small, THUMB_WIDTH, rule_path=rule)
         except (OSError, ValueError, Image.DecompressionBombError):
             return None
         return small

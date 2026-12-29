@@ -98,6 +98,45 @@ mod _peach_native {
     use super::StreamFile;
 
     #[pyfunction]
+    fn dimensions(py: Python<'_>, data: PyBackedBytes) -> PyResult<Option<(u32, u32)>> {
+        Ok(py.detach(move || peach_picture::dimensions(&data))?)
+    }
+
+    #[pyfunction]
+    fn crop(
+        py: Python<'_>,
+        data: PyBackedBytes,
+        edges: [u32; 4],
+        quality: u8,
+    ) -> PyResult<Option<Vec<u8>>> {
+        Ok(py.detach(move || peach_picture::crop(&data, edges, quality))?)
+    }
+
+    #[pyfunction]
+    fn clamp_box(width: u32, height: u32, edges: [f64; 4]) -> Option<[u32; 4]> {
+        peach_picture::clamp_box(width, height, edges)
+    }
+
+    #[pyfunction]
+    fn thumbnail_limit() -> usize {
+        peach_picture::MAX_BYTES
+    }
+
+    #[pyfunction]
+    fn thumbnail(
+        py: Python<'_>,
+        data: PyBackedBytes,
+        edge: u32,
+        quality: Option<u8>,
+    ) -> PyResult<Option<Vec<u8>>> {
+        py.detach(move || peach_picture::thumbnail(&data, edge, quality))
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::InvalidInput => PyValueError::new_err("thumbnail settings"),
+                _ => error.into(),
+            })
+    }
+
+    #[pyfunction]
     fn smb_range(value: &str, size: u64) -> PyResult<(u64, i128, u16)> {
         match peach_read::smb_range(value, size) {
             Ok(None) => Ok((0, i128::from(size) - 1, 200)),

@@ -59,6 +59,18 @@ pub struct Reader<B> {
     offset: u64,
 }
 
+/// Bind a relative name to an authorized directory before giving the handle to a reader or decoder.
+pub fn open_beneath(root: &Path, relative: &Path) -> io::Result<File> {
+    use std::path::Component;
+    if !root.is_absolute() || relative.as_os_str().is_empty() || !relative.components().all(|entry| {
+        matches!(entry, Component::Normal(part) if !cfg!(windows) || !part.as_encoded_bytes().contains(&b':'))
+    }) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let directory = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    Ok(directory.open(relative)?.into_std())
+}
+
 impl<B: AsRef<[u8]>> Reader<B> {
     pub fn open(
         root: &Path,
@@ -66,14 +78,7 @@ impl<B: AsRef<[u8]>> Reader<B> {
         expected: Stamp,
         layout: Layout<B>,
     ) -> io::Result<Self> {
-        use std::path::Component;
-        if !root.is_absolute() || relative.as_os_str().is_empty() || !relative.components().all(|entry| {
-            matches!(entry, Component::Normal(part) if !cfg!(windows) || !part.as_encoded_bytes().contains(&b':'))
-        }) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let directory = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
-        let file = directory.open(relative)?.into_std();
+        let file = open_beneath(root, relative)?;
         if Stamp::from_handle(&file)? != expected {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,

@@ -7,15 +7,13 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
-from .smb_media import input_url, SmbResource
-from contextlib import nullcontext
+from .smb_media import input_url
 
-from PIL import Image, ImageOps
+from PIL import Image
 
-from . import brand_marks, artifact_rules, upgrade_rules
+from . import brand_marks, artifact_rules, native_media, picture, upgrade_rules
 from .ffmpeg import FFmpegResolver
 from .fsutil import atomic_path
-from .media import normalized_path
 from .metadata import RelayableError
 from .repository import LedgerRepository
 
@@ -183,7 +181,6 @@ class PreviewService:
         if artifact_rules.current(destination, source=source):
             return destination
         ffmpeg = self._ffmpeg()
-        col, row = cell % 3, cell // 3
         self.poster_root.mkdir(parents=True, exist_ok=True)
         with _generate_lock(destination):
             source = self._snapshot(asset_id)
@@ -191,16 +188,31 @@ class PreviewService:
                 return destination
             stamp = artifact_rules.fingerprint(source)
             with atomic_path(destination) as temporary:
-                self._run([
-                    str(ffmpeg), "-y", "-v", "error", "-i", input_url(source),
-                    "-vf", f"crop=iw/3:ih/3:iw/3*{col}:ih/3*{row},scale='min(640,iw)':-2",
-                    "-q:v", "4", str(temporary),
-                ])
+                self._poster_cell(ffmpeg, source, cell, temporary)
                 if stamp != artifact_rules.fingerprint(source):
                     raise _unavailable('snapshotChanged')
             if not artifact_rules.remember(destination, source=source, source_fingerprint=stamp):
                 raise _unavailable('snapshotChanged')
         return destination
+
+    def _poster_cell(self, ffmpeg: Path, source: Path, cell: int, temporary: Path) -> None:
+        worker = native_media.executable() if ffmpeg.is_absolute() else None
+        if worker is not None:
+            try:
+                native_media.poster(worker, ffmpeg, self.snapshot_root, source, cell, temporary)
+            except InterruptedError:
+                raise
+            except (OSError, ValueError, subprocess.TimeoutExpired, native_media.WorkerError) as exc:
+                from .error_reporting import subprocess_failure
+                subprocess_failure('preview', tool=str(ffmpeg), error=exc, timeout_seconds=30)
+                raise _unavailable("ffmpegFailed") from exc
+            return
+        col, row = cell % 3, cell // 3
+        self._run([
+            str(ffmpeg), "-y", "-v", "error", "-i", input_url(source),
+            "-vf", f"crop=iw/3:ih/3:iw/3*{col}:ih/3*{row},scale='min(640,iw)':-2",
+            "-q:v", "4", str(temporary),
+        ])
 
     def avatar(self, asset_id: int) -> Path:
         destination = self.avatar_root / f"{asset_id}.jpg"
@@ -384,8 +396,11 @@ class PreviewService:
         asset = self.repository.media_asset(asset_id)
         if asset is None or not asset.snapshot_path:
             raise _unavailable("snapshotUnavailable")
-        path = normalized_path(asset.snapshot_path)
-        if not (path == self.snapshot_root or self.snapshot_root in path.parents) or not path.is_file():
+        try:
+            path = Path(os.path.realpath(asset.snapshot_path, strict=True))
+        except (OSError, ValueError):
+            raise _unavailable("snapshotUnavailable") from None
+        if self.snapshot_root not in path.parents or not path.is_file():
             raise _unavailable("snapshotUnavailable")
         return path
 
@@ -503,18 +518,9 @@ class PhotoThumbnailService:
             if artifact_rules.current(destination, source=source):
                 return destination
             try:
-                stamp = artifact_rules.fingerprint(source)
-                with atomic_path(destination) as temporary:
-                    with (source.open() if isinstance(source, SmbResource) else nullcontext(source)) as readable, Image.open(readable) as opened:
-                        image = ImageOps.exif_transpose(opened)
-                        if image.mode not in {"RGB", "L"}:
-                            image = image.convert("RGB")
-                        image.thumbnail((self.width, self.width * 8), Image.LANCZOS)
-                        image.save(temporary, "JPEG", quality=82, optimize=True)
-                    if stamp != artifact_rules.fingerprint(source):
-                        raise _unavailable('photoChanged')
-                if not artifact_rules.remember(destination, source=source, source_fingerprint=stamp):
-                    raise _unavailable('photoChanged')
+                picture.publish_thumbnail(source, destination, self.width)
+            except picture.SourceChanged as exc:
+                raise _unavailable('photoChanged') from exc
             except (OSError, ValueError, Image.DecompressionBombError) as exc:
                 raise _unavailable("photoThumbnailFailed") from exc
         return destination
@@ -527,7 +533,6 @@ ENTITY_THUMB_EDGE = 640
 
 #: 派生图的格式与画质。索引页一屏 120 格，实测 182 张抽样：原件均 159 KB，
 #: 这一档均 26.7 KB，一屏从 18.7 MB 降到 3.1 MB。
-ENTITY_THUMB_FORMAT = "WEBP"
 ENTITY_THUMB_TYPE = "image/webp"
 ENTITY_THUMB_QUALITY = 80
 
@@ -613,20 +618,7 @@ class DerivedImageService:
             with _generate_lock(destination):
                 if artifact_rules.current(destination, source=source):
                     return destination
-                stamp = artifact_rules.fingerprint(source)
-                with atomic_path(destination) as temporary:
-                    with (source.open() if isinstance(source, SmbResource) else nullcontext(source)) as readable, Image.open(readable) as opened:
-                        image = ImageOps.exif_transpose(opened)
-                        if image.mode not in {"RGB", "L"}:
-                            image = image.convert("RGB")
-                        # `thumbnail` 只缩不放：本来就比这一档小的图原样重编码，不上采样。
-                        image.thumbnail((self.edge, self.edge), Image.LANCZOS)
-                        image.save(temporary, ENTITY_THUMB_FORMAT,
-                                   quality=self.quality, method=4)
-                    if stamp != artifact_rules.fingerprint(source):
-                        raise ValueError('image changed during thumbnail generation')
-                if not artifact_rules.remember(destination, source=source, source_fingerprint=stamp):
-                    return None
+                picture.publish_thumbnail(source, destination, self.edge, self.quality)
         except (OSError, ValueError, Image.DecompressionBombError,
                 Image.UnidentifiedImageError):
             return None

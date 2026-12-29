@@ -128,7 +128,7 @@ class MediaOffline(MediaUnavailable):
         self.root_id = ""
 
 
-def _stat_scoped(path, root, asset):
+def _stat_scoped(path, root, asset, thumbnail=False):
     """一次受限挂载读取内完成大小写匹配与本地目录核验。"""
     try:
         found = os.stat(path)
@@ -143,7 +143,7 @@ def _stat_scoped(path, root, asset):
         path, found = path.parent / matched, None
     # Windows 的 abspath 会保留目录联接。先拒绝跨根指向，避免修复、预读和转码接触外部文件。
     # 云盘仍沿用盘符访问，不能把网络重定向器的最终 UNC 路径交给后续读取。
-    if os.name == 'nt' and asset.location == 'local':
+    if os.name == 'nt' and (thumbnail or asset.location == 'local'):
         try:
             resolved = Path(os.path.realpath(path, strict=True))
             base = Path(os.path.realpath(root, strict=True))
@@ -238,7 +238,7 @@ class FilesystemBackend:
         if root is None:
             self._raise_unavailable(asset.id, raw, thumbnail)
         try:
-            result = media_io.bounded(media_io.mount_key(root), _stat_scoped, path, root, asset)
+            result = media_io.bounded(media_io.mount_key(root), _stat_scoped, path, root, asset, thumbnail)
         except TimeoutError:
             raise self._offline(asset.id, raw) from None
         if result is not None:

@@ -109,6 +109,14 @@ def probe(tool, source, timeout):
     raise WorkerError('Invalid media metadata')
 
 
+def poster(worker, tool, root, source, cell, output):
+    request = dict(op='poster', root=str(root), cell=cell)
+    with bind(worker), tempfile.TemporaryDirectory(prefix='peach-poster-') as temporary:
+        if _invoke(tool, source, request, timeout=30, directory=temporary) is not True:
+            raise WorkerError('Invalid poster response')
+        shutil.copyfile(Path(temporary) / 'poster.jpg', output)
+
+
 def sheet(tool, source, duration, decode, output, *, timeout, progress):
     control = current_control()
     threads = {'low': 1, 'standard': 2}.get(control.mode) if control else None

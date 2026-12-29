@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:c3d5e676f45d -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:7d7d52aaddd2 -->
 
 # Peach Native migration matrix
 
@@ -14,7 +14,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | --- | --- | --- | --- | --- | --- |
 | 0–1 | `media` | Scan the fourth folder and publish a nine-frame preview | — | — | Original UI verified |
 | 2 | `read` | Seek and close direct playback | 1 / 3 | media | Original UI verified |
-| 2 | `picture` | View artwork, photos and thumbnails | 13 / 7 | read | Pending analysis |
+| 2 | `picture` | View artwork, photos and thumbnails | 13 / 7 | read | Original UI verified |
 | 2 | `portrait` | Load people and organization images | 6 / 12 | picture | Pending analysis |
 | 2 | `hls` | Plan playback, transcode and cancel sessions | 4 / 0 | read | Pending analysis |
 | 2 | `captions` | Switch audio and subtitle tracks | 7 / 3 | hls | Pending analysis |
@@ -69,3 +69,9 @@ Rust currently executes local probes and contact sheets for selected operations.
 The original player requests a playback plan and `GET /stream`. External tickets are checked by the existing route. The locator supplies the current library root and file identity. The [Rust reader](../adr/0199-native-direct-playback.md) serves direct and virtual MP4 ranges from one read-only handle. The HTTP layer retains HEAD, conditional requests, session cancellation and disconnect handling. Rust also parses SMB ranges and STRM text. Python retains network connections and external request policy.
 
 `tests/test_native_stream.py` compares headers and bodies for separate files, stale validators, unsatisfiable ranges and multipart responses. Negative cases cover replacement, directory escapes, late cancellation and queued opens. The Windows case plays synthetic video and audio with two subtitle tracks, enters fullscreen, seeks, closes and reopens. It checks that the server loads the release extension and releases the media handle. Python still owns resume records, subtitle discovery, transcoding, virtual header generation and the paths for unstable file identities and source installations without a build.
+
+## Photos, covers and samples
+
+From the existing card, open the details, adjust the crop, save, reopen and restore automatic framing. From the photo tab, open the lightbox, switch originals and return with Esc. Both cover sizes, the photo wall and samples use [Rust image processing](../adr/0200-native-picture-cache.md). Posters keep the sheet’s cell positions. The original routes serve `/cover`, `/photo`, `/photo-thumb`, `/thumb`, `/poster`, `/sample-image` and `/sample-thumb` in the current session and media scope.
+
+`test_native_picture`, `test_fastapi_api` and `test_avatar_picker` compare dimensions, orientation, alpha, all nine preview cells, framing, concurrent replacement and conditional requests. Concurrent first views share one sample download. A restart can rebuild from a local original. Python still selects roots, authorizes reads, records signatures, publishes files, downloads and verifies samples, computes automatic framing, writes sidecars and handles network resources and other formats.

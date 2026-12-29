@@ -4522,6 +4522,68 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 415)
         self.assertEqual(response.headers["cache-control"], "no-store")
 
+    async def test_picture_headers_and_contents_use_the_same_approved_file_generation(self):
+        from peach import native_stream
+        native = await asyncio.to_thread(playback_module)
+        original = self._seed_photo()
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("UPDATE asset SET location='local' WHERE id=9")
+            conn.commit()
+        cover = self.cover_root / 'ABC-123.jpg'
+        cover.write_bytes(original.read_bytes())
+        sample = self.app.state.sample_cache.root / 'ABC-123'
+        sample.mkdir(parents=True, exist_ok=True)
+        for name in ('1.jpg', '1.thumb.jpg'):
+            (sample / name).write_bytes(original.read_bytes())
+        auth = {'X-Token': 'secret'}
+        module = Mock(wraps=native)
+        for url in ('/thumb?id=1', '/poster?id=1&c=4', '/photo?id=9', '/photo-thumb?id=9',
+                    '/cover?code=ABC-123', '/cover?code=ABC-123&thumb=2',
+                    '/sample-image?code=ABC-123&n=1', '/sample-thumb?code=ABC-123&n=1'):
+            with self.subTest(url=url):
+                with patch.object(native_stream, 'extension', return_value=None):
+                    legacy = await self.client.get(url, headers=auth)
+                self.assertEqual(legacy.status_code, 200)
+                module.reset_mock()
+                with patch.object(native_stream, 'extension', return_value=module):
+                    denied = await self.client.get(url)
+                    self.assertEqual(denied.status_code, 401)
+                    module.Reader.assert_not_called()
+                    actual = await self.client.get(url, headers=auth)
+                    module.Reader.assert_called_once()
+                    head = await self.client.head(url, headers=auth)
+                    window = await self.client.get(url, headers={**auth, 'Range': 'bytes=1-3'})
+                    cached = await self.client.get(url, headers={**auth, 'If-None-Match': actual.headers['etag']})
+                self.assertEqual((actual.status_code, actual.content), (200, legacy.content))
+                self.assertEqual((head.status_code, head.content), (200, b''))
+                for name in ('content-type', 'content-length', 'etag', 'last-modified', 'cache-control',
+                             'x-content-type-options', 'content-security-policy'):
+                    self.assertEqual(actual.headers.get(name), legacy.headers.get(name))
+                    self.assertEqual(head.headers.get(name), legacy.headers.get(name))
+                self.assertEqual((window.status_code, window.content), (206, legacy.content[1:4]))
+                self.assertEqual((cached.status_code, cached.content), (304, b''))
+
+    async def test_replacing_an_image_between_stat_and_open_cannot_send_unvalidated_content(self):
+        from peach import native_stream
+        native = await asyncio.to_thread(playback_module)
+        cover = self.cover_root / 'ABC-123.jpg'
+        cover.write_bytes(b'original')
+        module = Mock(wraps=native)
+
+        def replace_before_open(*args):
+            alt = self.cover_root / 'new.jpg'
+            alt.write_bytes(b'new file')
+            alt.replace(cover)
+            return native.Reader(*args)
+
+        module.Reader.side_effect = replace_before_open
+        with patch.object(native_stream, 'extension', return_value=module):
+            response = await self.client.get('/cover?code=ABC-123', headers={'X-Token': 'secret'})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {'error': 'unavailable'})
+        module.Reader.assert_called_once()
+        self.assertEqual(cover.read_bytes(), b'new file')
+
     async def test_cached_visual_assets_and_thumbnail(self):
         headers = {"X-Token": "secret"}
         poster = await self.client.get("/poster?id=1&c=4", headers=headers)
@@ -4905,6 +4967,35 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
             connection.commit()
         payload = (await self.client.get("/api/item?id=11", headers={"X-Token": "secret"})).json()
         self.assertEqual(payload["sample_images"], [])
+
+    async def test_a_changed_sample_rebuilds_locally_after_restart_even_when_its_url_is_gone(self):
+        from peach import sample_images
+        from PIL import Image
+
+        cache = self.app.state.sample_cache
+        raw = io.BytesIO()
+        Image.new('RGB', (800, 400), 'red').save(raw, 'BMP')
+        cache.fetch('ABC-123', 3, 'fixture', lambda _: raw.getvalue(), thumb=True)
+        auth = {'X-Token': 'secret'}
+        url = '/sample-thumb?code=ABC-123&n=3'
+        before = await self.client.get(url, headers=auth)
+        self.assertEqual(before.status_code, 200)
+        path = cache.cached('ABC-123', 3, thumb=False)
+        replacement = path.with_suffix('.tmp')
+        Image.new('RGB', (800, 400), 'blue').save(replacement, 'BMP')
+        self.assertEqual(path.stat().st_size, replacement.stat().st_size)
+        replacement.replace(path)
+        self.app.state.sample_cache = sample_images.SampleCache(cache.root)
+        with patch.object(sample_images, 'downloader', side_effect=AssertionError('样张原图仍在本机')):
+            after = await self.client.get(url, headers={**auth, 'If-None-Match': before.headers['etag']})
+            self.assertEqual(after.status_code, 200)
+            self.assertNotEqual(after.content, before.content)
+            with Image.open(io.BytesIO(after.content)) as card:
+                self.assertGreater(card.getpixel((300, 150))[2], 240)
+            (path.parent / '3.thumb.jpg').unlink()
+            rebuilt = await self.client.get(url, headers=auth)
+            self.assertEqual(rebuilt.status_code, 200)
+            self.assertEqual(rebuilt.content, after.content)
 
     async def test_a_sample_is_downloaded_on_first_view_and_then_served_from_cache(self):
         from PIL import Image

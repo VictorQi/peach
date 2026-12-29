@@ -33,10 +33,10 @@ fn threads(cmd: &mut Command, count: Option<u8>, filter: Option<&str>) {
     }
 }
 
-fn readable(data: &[u8]) -> bool {
+fn readable(data: &[u8], max_width: u32) -> bool {
     let mut reader = ImageReader::with_format(Cursor::new(data), ImageFormat::Jpeg);
     let mut limits = Limits::default();
-    limits.max_image_width = Some(480);
+    limits.max_image_width = Some(max_width);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(32 * 1024 * 1024);
     reader.limits(limits);
@@ -49,6 +49,40 @@ fn save_new(name: &str, data: &[u8]) -> io::Result<()> {
         .create_new(true)
         .open(name)?
         .write_all(data)
+}
+
+pub fn poster(tool: &mut Tool, cell: u8) -> io::Result<()> {
+    if cell >= 9 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let filter = format!(
+        "crop=iw/3:ih/3:iw/3*{}:ih/3*{},scale='min(640,iw)':-2",
+        cell % 3,
+        cell / 3
+    );
+    let mut cmd = tool.input()?;
+    cmd.args([
+        "-nostdin",
+        "-i",
+        "fd:",
+        "-frames:v",
+        "1",
+        "-vf",
+        &filter,
+        "-q:v",
+        "4",
+        "-f",
+        "image2pipe",
+        "-c:v",
+        "mjpeg",
+        "pipe:1",
+    ]);
+    let result = tool.invoke(&mut cmd, Duration::from_secs(30), 8 * 1024 * 1024)?;
+    if !result.status.success() || !readable(&result.data, 640) {
+        return event(json!({"unavailable": true}));
+    }
+    save_new("poster.jpg", &result.data)?;
+    event(json!({"poster": true}))
 }
 
 struct Capture<'a, 'tool> {
@@ -110,7 +144,7 @@ impl Capture<'_, '_> {
             }
             other => other?,
         };
-        let ok = result.status.success() && readable(&result.data);
+        let ok = result.status.success() && readable(&result.data, 480);
         event(json!({"read":result.statistics(), "ok":ok}))?;
         if ok {
             save_new(name, &result.data)?;

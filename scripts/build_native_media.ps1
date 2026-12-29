@@ -34,6 +34,15 @@ if (-not $Packages) { throw 'Native dependency list is empty.' }
 $Notices = foreach ($Package in $Packages) {
     $Directory = Split-Path -Parent $Package.manifest_path
     $Files = Get-ChildItem -LiteralPath $Directory -File | Where-Object Name -Match '^(LICENSE|NOTICE|COPYING|COPYRIGHT)' | Sort-Object Name
+    # These packages omit their workspace notices from the crate. A version change requires review.
+    if ($Package.name -in @('enough', 'libwebp-sys')) {
+        $Notice = Join-Path $PSScriptRoot "../native/picture/notices/$($Package.name)-$($Package.version).txt"
+        $Files = @(Get-Item -LiteralPath $Notice)
+        if ($Package.name -eq 'libwebp-sys') {
+            $Files += Get-Item -LiteralPath (Join-Path $Directory 'vendor/COPYING')
+            $Files += Get-Item -LiteralPath (Join-Path $Directory 'vendor/PATENTS')
+        }
+    }
     if (-not $Files) { throw "License missing for $($Package.name)." }
     "$($Package.name) $($Package.version) ($($Package.license))"
     "https://crates.io/crates/$($Package.name)/$($Package.version)"

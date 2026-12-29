@@ -55,7 +55,7 @@ from .follow_stream import (
     FollowMediaUnavailable, FollowProxyError, ResolvedFollowMedia, open_upstream,
 )
 from .media import MediaOffline, MediaUnavailable
-from .previews import ENTITY_IMAGE_KINDS, ENTITY_THUMB_TYPE, PreviewUnavailable, entity_image_key
+from .previews import ENTITY_IMAGE_KINDS, ENTITY_THUMB_TYPE, PreviewUnavailable, _generate_lock, entity_image_key
 from .remote_media_cache import AVATAR_REFRESH_SECONDS, FAVICON_REFRESH_SECONDS, cache_for
 from .preview_cache import PreviewCache
 from .routes_auth import require_auth
@@ -122,13 +122,20 @@ _FANBOX_IDENTITY_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")
 LOGGER = logging.getLogger(__name__)
 
 
-def _image_response(request: Request, path: Path, media_type: str | None = None):
+def _image_response(request: Request, path: Path, media_type: str | None = None, *,
+                    root: Path | None = None, known=None, asset_id: int = 0):
     """固定图片 URL 使用私有缓存，并按文件 ETag 复验。"""
     from .smb_media import SmbResource
     if isinstance(path, SmbResource):
         from .smb_response import SmbResponse
         return SmbResponse(path, media_type=media_type)
-    response = FileResponse(path, media_type=media_type, stat_result=path.stat())
+    known = known or path.stat()
+    source = native_stream.source(path, known, asset_id, root) if root is not None else None
+    if source is None:
+        response = FileResponse(path, media_type=media_type, stat_result=known)
+    else:
+        response = BufferedFileResponse(path, media_type=media_type, stat_result=known, native_source=source,
+                                        registry=request.app.state.stream_sessions)
     response.headers.update(MEDIA_SECURITY_HEADERS)
     response.headers["Cache-Control"] = "private, no-cache"
     if StaticFiles().is_not_modified(response.headers, request.headers):
@@ -761,15 +768,18 @@ def asset_subtitle_track(request: Request, id: int, index: int,
 
 @router.api_route("/thumb", methods=["GET", "HEAD"])
 def thumbnail(request: Request, id: int, args: dict[str, str] = Depends(require_auth)):
-    path = request.app.state.media_engine.file_for(id, thumbnail=True)
-    return _image_response(request, path)
+    engine = request.app.state.media_engine
+    path, known, root = engine.filesystem.scoped(engine.asset(id), thumbnail=True)
+    return _image_response(request, path, root=root, known=known, asset_id=id)
 
 
 @router.api_route("/photo", methods=["GET", "HEAD"])
 def photo(request: Request, id: int, args: dict[str, str] = Depends(require_auth)):
     """图片资产原图。灯箱看大图用这条，图片墙一律走 `/photo-thumb`。"""
-    path = request.app.state.media_engine.file_for(id)
-    return _image_response(request, path)
+    engine = request.app.state.media_engine
+    asset = engine.asset(id)
+    path, known, root = engine.filesystem.scoped(asset)
+    return _image_response(request, path, root=root if asset.location == 'local' else None, known=known, asset_id=id)
 
 
 @router.api_route("/photo-thumb", methods=["GET", "HEAD"])
@@ -789,7 +799,7 @@ def photo_thumb(request: Request, id: int, args: dict[str, str] = Depends(requir
                 raise
         except PreviewUnavailable:
             return JSONResponse({"error": "unavailable"}, status_code=404)
-    return _image_response(request, path, media_type="image/jpeg")
+    return _image_response(request, path, media_type="image/jpeg", root=state.photo_service.root, asset_id=id)
 
 
 def _sample_response(request: Request, code: str, n: int, *, thumb: bool):
@@ -812,7 +822,7 @@ def _sample_response(request: Request, code: str, n: int, *, thumb: bool):
                                thumb=thumb)
     if path is None:
         return JSONResponse({"error": "unavailable"}, status_code=404)
-    return _image_response(request, path, media_type="image/jpeg")
+    return _image_response(request, path, media_type="image/jpeg", root=cache.root)
 
 
 @router.api_route("/sample-thumb", methods=["GET", "HEAD"])
@@ -838,7 +848,8 @@ def poster(request: Request, id: int, c: int = 4, args: dict[str, str] = Depends
     except PreviewUnavailable as exc:
         return JSONResponse({"error": "unavailable", "reason": exc.reason, "reason_code": exc.code,
                              "reason_params": exc.params}, status_code=404)
-    return _image_response(request, path, media_type="image/jpeg")
+    return _image_response(request, path, media_type="image/jpeg",
+                           root=request.app.state.preview_service.poster_root, asset_id=id)
 
 
 @router.api_route("/timeline", methods=["GET", "HEAD"])
@@ -898,8 +909,8 @@ def cover(request: Request, code: str = "", thumb: int = 0, front: int = 0,
         service = state.cover_small_thumb_service if thumb == 2 else state.cover_thumb_service
         derived = service.thumbnail(key, path)
         if derived is not None:
-            return _image_response(request, derived, media_type=ENTITY_THUMB_TYPE)
-    return _image_response(request, path, media_type="image/jpeg")
+            return _image_response(request, derived, media_type=ENTITY_THUMB_TYPE, root=service.root)
+    return _image_response(request, path, media_type="image/jpeg", root=request.app.state.settings.cover_root)
 
 
 @router.post("/api/cover-crop")
@@ -908,7 +919,7 @@ async def cover_crop(request: Request, args: dict[str, str] = Depends(require_au
 
     写的是封面旁边的 `.poster.json`，不生成第二张图片：正封本来就不是一张新图，
     而是一组坐标（`jav_poster_crop` 的约定）。所以封面原图一个字节都不动，撤掉
-    手工框就是删掉这份 sidecar，下一次取景重新按折痕判据算。
+    手工框会立即重算默认取景并更新同一份记录。
 
     `box` 是源图像素的 `{x0,y0,x1,y1}`，右下开区间；`box` 为 null 表示恢复默认。
     读图、算折痕与写 sidecar 都在线程里做：这是异步端点，同步读写会停住整个服务的送流。
@@ -918,47 +929,74 @@ async def cover_crop(request: Request, args: dict[str, str] = Depends(require_au
     return await asyncio.to_thread(_apply_cover_crop, request.app.state.web_contract, payload)
 
 
+def _cover_generation(path: Path):
+    from .artifact_rules import fingerprint
+    try:
+        crop = fingerprint(jav_poster_crop.sidecar_path(path))
+    except FileNotFoundError:
+        crop = None
+    return fingerprint(path), crop
+
+
 def _apply_cover_crop(state, payload: dict):
     code = str(payload.get("code") or "")
     path = state.cover_path(code)
     if path is None:
         return JSONResponse(message_fields("api.media.coverMissing", key="error"), status_code=404)
-    size = images.measure_image_size(path.read_bytes())
+    if "box" not in payload:
+        return JSONResponse(message_fields("api.media.invalidCropBox", key="error"), status_code=400)
+    try:
+        original = _cover_generation(path)
+        size = images.measure_image_size(path.read_bytes())
+    except FileNotFoundError:
+        return JSONResponse(message_fields("api.media.coverMissing", key="error"), status_code=404)
     if size is None:
         return JSONResponse(message_fields("api.media.coverUnreadable", key="error"), status_code=422)
-    if payload.get("box") is None:
-        # 恢复默认是当场按折痕判据重算一遍，不是删掉 sidecar：删掉之后没有人会
-        # 再来算，页面拿到的是「这张图不该裁」，正封从此再也回不来。
-        def read_evidence(suffix):
-            try:
-                value = json.loads(path.with_suffix(suffix).read_text(encoding='utf-8'))
-                return value if isinstance(value, dict) else {}
-            except (OSError, ValueError):
-                return {}
-        face = read_evidence('.face.json')
-        current_face = face.get('px') == list(size)
-        saved = jav_poster_crop.read_sidecar(path) or {}
-        title = saved.get('title') or read_evidence('.scraping.json').get('title', '')
-        # 竖版图的比对结论与装好的竖版正封描述的是这张图本身，换框、撤框都不作废它们。
-        same_image = saved.get('px') == list(size)
-        portrait = jav_poster_crop.portrait_of(saved) if same_image else None
-        front = (jav_poster_crop.front_size(saved)
-                 if same_image and jav_poster_crop.front_path(path).is_file() else None)
-        record = jav_poster_crop.crop_record(
-            code, size[0], size[1], jav_poster_crop.file_gradient(path), title=title,
-            face=face.get('face') if current_face else None, portrait=portrait, front=front,
-            spine=jav_poster_crop.spine_of(saved) if same_image else None,
-            templates=cover_artwork.cover_templates(path.parent), text_across=cover_artwork.text_across_file(path))
-        if portrait is None and current_face and face.get('layout') == 'still':
-            record['box'] = dict(x0=0, y0=0, x1=size[0], y1=size[1], method=jav_poster_crop.NONE)
-    else:
-        record = jav_poster_crop.manual_record(size[0], size[1], payload.get("box"))
+    box = payload["box"]
+    record = (_automatic_cover_crop(code, path, size) if box is None
+              else jav_poster_crop.manual_record(*size, box))
     if record is None:
         return JSONResponse(message_fields("api.media.invalidCropBox", key="error"), status_code=400)
-    jav_poster_crop.write_sidecar(path, record)
+    # 只串行核验和发布。取景计算期间，另一请求可能已保存了新的手工框。
+    with _generate_lock(jav_poster_crop.sidecar_path(path)):
+        try:
+            current = _cover_generation(path)
+        except FileNotFoundError:
+            current = None
+        if current != original:
+            return JSONResponse(message_fields("api.media.coverChanged", key="error"), status_code=409)
+        jav_poster_crop.write_sidecar(path, record)
     state.cache_bust()
     return JSONResponse({"ok": True, "code": code,
                          "poster_box": jav_poster_crop.projection(record)})
+
+
+def _automatic_cover_crop(code, path, size):
+    # 恢复默认是当场按折痕判据重算一遍，不是删掉 sidecar：删掉之后没有人会
+    # 再来算，页面拿到的是「这张图不该裁」，正封从此再也回不来。
+    def read_evidence(suffix):
+        try:
+            value = json.loads(path.with_suffix(suffix).read_text(encoding='utf-8'))
+            return value if isinstance(value, dict) else {}
+        except (OSError, ValueError):
+            return {}
+    face = read_evidence('.face.json')
+    current_face = face.get('px') == list(size)
+    saved = jav_poster_crop.read_sidecar(path) or {}
+    title = saved.get('title') or read_evidence('.scraping.json').get('title', '')
+    # 竖版图的比对结论与装好的竖版正封描述的是这张图本身，换框、撤框都不作废它们。
+    same_image = saved.get('px') == list(size)
+    portrait = jav_poster_crop.portrait_of(saved) if same_image else None
+    front = (jav_poster_crop.front_size(saved)
+             if same_image and jav_poster_crop.front_path(path).is_file() else None)
+    record = jav_poster_crop.crop_record(
+        code, size[0], size[1], jav_poster_crop.file_gradient(path), title=title,
+        face=face.get('face') if current_face else None, portrait=portrait, front=front,
+        spine=jav_poster_crop.spine_of(saved) if same_image else None,
+        templates=cover_artwork.cover_templates(path.parent), text_across=cover_artwork.text_across_file(path))
+    if portrait is None and current_face and face.get('layout') == 'still':
+        record['box'] = dict(x0=0, y0=0, x1=size[0], y1=size[1], method=jav_poster_crop.NONE)
+    return record
 
 
 @router.api_route("/endcard-frame", methods=["GET", "HEAD"])

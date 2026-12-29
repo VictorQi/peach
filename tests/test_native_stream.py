@@ -212,7 +212,8 @@ class NativeBoundary(unittest.TestCase):
         library = release / '_peach_native.dll'
         self.assertTrue(library.is_file())
         notices = (release / 'THIRD_PARTY_NATIVE.txt').read_text('utf-8')
-        for name in ('pyo3 ', 'winapi-util ', 'pyo3-ffi ', 'Copyright'):
+        for name in ('pyo3 ', 'winapi-util ', 'pyo3-ffi ', 'Copyright', 'enough ', 'webpx ', 'libwebp-sys ',
+                     'Copyright (c) 2026 Imazen', 'Google Inc.', 'Additional IP Rights Grant (Patents)'):
             self.assertIn(name, notices)
         with tempfile.TemporaryDirectory() as temp:
             frozen = Path(temp).resolve()

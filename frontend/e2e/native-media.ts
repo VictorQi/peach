@@ -41,6 +41,8 @@ try {
     ]);
     assert.equal(response.status(), 200, await response.text());
     assert.equal(response.request().postDataJSON().action, 'resume');
+  } else if (action === 'pictures') {
+    await pictures();
   } else {
     assert.ok(action === 'play' || action === 'seek');
     const query = page.locator('#q');
@@ -73,6 +75,84 @@ try {
 } finally {
   await opened.close();
   await browser.close();
+}
+
+async function cropAndRestore() {
+  await page.goto(new URL('/assets/1', page.url()).href);
+  const edit = page.locator('[data-cover-crop]');
+  const modal = page.locator('[data-modal-kind="cover-crop"]');
+  const frame = modal.locator('[data-crop-box]');
+  const position = () => frame.evaluate(node => node.getBoundingClientRect().left);
+  const submit = async (name: string) => {
+    const result = page.waitForResponse(response => new URL(response.url()).pathname === '/api/cover-crop'
+      && response.request().method() === 'POST');
+    await modal.getByRole('button', { name, exact: true }).click();
+    const response = await result;
+    assert.equal(response.status(), 200, await response.text());
+    await modal.waitFor({ state: 'detached' });
+    return { input: response.request().postDataJSON(), saved: await response.json() };
+  };
+  await edit.click({ timeout: 15_000 });
+  const left = await position();
+  await frame.press('ArrowLeft');
+  assert.ok(await position() < left);
+  await page.screenshot({ path: join(artifacts, 'crop.png') });
+  const manual = await submit('用这一块');
+  assert.equal(manual.saved.poster_box.method, 'manual');
+  assert.deepEqual(manual.saved.poster_box.px, [2200, 1485]);
+  assert.equal(manual.saved.poster_box.x0, manual.input.box.x0);
+  await page.reload();
+  await edit.click();
+  assert.ok(await position() < left);
+  const restored = await submit('恢复默认');
+  assert.equal(restored.input.box, null);
+  assert.notEqual(restored.saved.poster_box?.method, 'manual');
+}
+
+async function pictures() {
+  const cover = page.locator('#grid [data-media-card] img[src^="/cover?"]').first();
+  await cover.waitFor({ timeout: 15_000 });
+  const source = new URL(await cover.evaluate((img: HTMLImageElement) => img.src));
+  assert.equal(source.searchParams.get('code'), 'SYN-281');
+  const tier = source.searchParams.get('thumb');
+  assert.ok(tier === '2' || tier === '1');
+  assert.equal(await width(cover), tier === '2' ? 800 : 1600);
+  await page.screenshot({ path: join(artifacts, 'cover.png') });
+  const headers = await page.request.head(source.href);
+  assert.equal(headers.status(), 200);
+  assert.equal(headers.headers()['content-type'], 'image/webp');
+  assert.equal(headers.headers()['cache-control'], 'private, no-cache');
+  const etag = headers.headers().etag;
+  assert.ok(etag);
+  assert.equal((await page.request.get(source.href, { headers: { 'If-None-Match': etag } })).status(), 304);
+  await cropAndRestore();
+  await page.goto(new URL('/performers/Studio%20Sample?media=photos', page.url()).href);
+  const cells = page.locator('[data-photo-cell] img[src^="/photo-thumb?"]');
+  await cells.nth(1).waitFor({ timeout: 15_000 });
+  assert.equal(await cells.count(), 2);
+  assert.equal(await width(cells.first()), 640);
+  assert.equal(await width(cells.nth(1)), 640);
+  await page.screenshot({ path: join(artifacts, 'photos.png') });
+  await cells.first().click();
+  const box = page.locator('dialog[data-photo-lightbox][open]');
+  const main = box.locator('[data-photo-main] .swiper-slide-active img');
+  await main.waitFor();
+  assert.equal(await width(main), 960);
+  assert.equal(new URL(await main.evaluate((img: HTMLImageElement) => img.src)).pathname, '/photo');
+  await box.locator('[data-photo-nav="fwd"]').click();
+  await page.waitForFunction(() => document.querySelector<HTMLImageElement>(
+    '[data-photo-main] .swiper-slide-active img')?.naturalWidth === 1280);
+  await page.screenshot({ path: join(artifacts, 'lightbox.png') });
+  await page.keyboard.press('Escape');
+  await box.waitFor({ state: 'detached' });
+  assert.equal(await cells.count(), 2);
+}
+
+async function width(locator: Locator) {
+  return locator.evaluate(async (img: HTMLImageElement) => {
+    await img.decode();
+    return img.naturalWidth;
+  });
 }
 
 async function seekAndResume(card: Locator, video: Locator) {

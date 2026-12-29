@@ -129,9 +129,12 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 ```powershell
 & .\scripts\test.ps1 -Focus test_native_media,test_media_probe,test_processing_control
 & .\scripts\test.ps1 -Focus test_native_stream,test_streaming,test_stream_lifecycle
+& .\scripts\test.ps1 -Focus test_native_picture,test_previews,test_sample_images,test_avatar_picker,test_fastapi_api
 ```
 
 `test_native_stream` 在临时目录构建调试扩展，与原实现逐字节核对普通文件、虚拟 MP4、SMB 区间和 STRM 文本。并发用例占满送流线程，再取消同样数量的排队请求，核验文件打开次数和清理。Windows 原播放器用例加载发布扩展，验证音轨解码、全屏、字幕、拖动、续播、关闭和句柄释放。开发时可在已同步的 Windows 环境执行 `& .\scripts\build_native_media.ps1 -TargetDirectory target` 同时构建两个原生组件。
+
+`test_native_picture` 比较原程序与扩展的像素坐标、方向、格式及九个预览格。12 个请求同时打开同一张样张，分别核对下载成功与失败次数。原件替换期间旧结果必须作废。Windows 原页面使用合成封面与两张照片，检查灯箱切换、关闭、手工取景、重新打开、恢复自动取景及文件释放。原件和临时账本均在测试目录内。
 
 源码运行前执行 `cargo build --release --locked -p peach-media --target-dir target`，扫描入口会使用 `target/release` 下的程序。Windows 打包入口调用 `scripts/build_native_media.ps1`，核对程序与目标依赖许可后放入 `tools/native`。定向验证不签发交付记录。流程与剩余 Python 依赖见[迁移矩阵](NATIVE_MIGRATION.md)。
 

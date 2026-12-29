@@ -22,6 +22,8 @@ from math import ceil, hypot
 
 from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageStat
 
+from . import native_stream
+
 # 长边/短边在这个值以内视为「已经够方」，直接用原图。
 MAX_ASPECT = 1.35
 # 缩到方框里仍然清晰的最小短边。低于这个值补白也救不回来。
@@ -100,9 +102,20 @@ ElementTree.register_namespace("", SVG_NS)
 ElementTree.register_namespace("xlink", XLINK_NS)
 
 
+def _decoder(payload: bytes):
+    module = native_stream.extension()
+    if module is not None and isinstance(payload, bytes) and len(payload) <= module.thumbnail_limit():
+        return module
+    return None
+
+
 def measure_image_size(payload: bytes) -> tuple[int, int] | None:
     """只读图片头部拿尺寸；解析失败返回 None，不抛给调用方。"""
     try:
+        if (module := _decoder(payload)) is not None:
+            size = module.dimensions(payload)
+            if size is not None:
+                return size
         with Image.open(io.BytesIO(payload)) as image:
             return image.size
     except Exception:
@@ -128,9 +141,15 @@ def clamp_box(box: object, width: int, height: int) -> dict | None:
     width, height = int(width or 0), int(height or 0)
     if width <= 0 or height <= 0 or not isinstance(box, dict):
         return None
+    names = ("x0", "y0", "x1", "y1")
     try:
-        edges = {name: int(round(float(box[name]))) for name in ("x0", "y0", "x1", "y1")}
-    except (KeyError, TypeError, ValueError):
+        values = tuple(float(box[name]) for name in names)
+        module = native_stream.extension()
+        if module is not None:
+            clipped = module.clamp_box(width, height, values)
+            return dict(zip(names, clipped)) if clipped is not None else None
+        edges = {key: round(value) for key, value in zip(names, values)}
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     for name, limit in (("x0", width), ("y0", height), ("x1", width), ("y1", height)):
         edges[name] = max(0, min(edges[name], limit))
@@ -148,14 +167,21 @@ def crop_to_box(payload: bytes, box: tuple[int, int, int, int]) -> bytes | None:
 
     原图一个字节都不动：这个函数只产出新的字节，落盘是调用方的事。
     """
+    from .picture import DECODE_SLOTS
+
     try:
-        with Image.open(io.BytesIO(payload)) as opened:
-            width, height = opened.size
-            left, top, right, bottom = (int(value) for value in box)
-            if not (0 <= left < right <= width and 0 <= top < bottom <= height):
-                return None
-            return _encode_like(opened.crop((left, top, right, bottom)), opened.format)
-    except Exception:
+        left, top, right, bottom = edges = tuple(int(value) for value in box)
+        with DECODE_SLOTS:
+            if (module := _decoder(payload)) is not None:
+                encoded = module.crop(payload, edges, CROP_JPEG_QUALITY)
+                if encoded is not None:
+                    return encoded
+            with Image.open(io.BytesIO(payload)) as opened:
+                width, height = opened.size
+                if not (0 <= left < right <= width and 0 <= top < bottom <= height):
+                    return None
+                return _encode_like(opened.crop(edges), opened.format)
+    except (TypeError, ValueError, OverflowError, OSError, Image.DecompressionBombError):
         return None
 
 

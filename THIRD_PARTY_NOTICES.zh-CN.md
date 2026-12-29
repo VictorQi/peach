@@ -12,6 +12,8 @@ Peach 按 GNU Affero 通用公共许可证 3.0 或更新版本发布（[LICENSE]
 
 播放扩展使用 [PyO3](https://crates.io/crates/pyo3) 和 [pyo3-build-config](https://crates.io/crates/pyo3-build-config)（MIT 或 Apache-2.0）、[cap-std](https://crates.io/crates/cap-std)（Apache-2.0 附 LLVM 例外、Apache-2.0 或 MIT）和 Windows 上的 [winapi-util](https://crates.io/crates/winapi-util)（Unlicense 或 MIT）。
 
+图片扩展使用 [webpx](https://crates.io/crates/webpx)（MIT 或 Apache-2.0）与 [libwebp-sys](https://crates.io/crates/libwebp-sys)（MIT）。随包提供的原生声明包含 [libwebp](https://chromium.googlesource.com/webm/libwebp/) 的 BSD 许可与专利授权。版本限定的许可副本位于 [图片模块](native/picture/notices/)。
+
 ## Python 运行依赖
 
 `pyproject.toml` 中 `[project.dependencies]` 的直接依赖。

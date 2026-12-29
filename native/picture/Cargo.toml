@@ -1,0 +1,10 @@
+[package]
+name = "peach-picture"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+image = { version = "=0.25.9", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+webpx = { version = "=0.5.1", default-features = false, features = ["std", "encode"] }
