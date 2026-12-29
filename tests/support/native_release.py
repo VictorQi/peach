@@ -77,6 +77,14 @@ def install_discovery(port):
     meta.official_movie = unexpected
 
 
+def install_detail(port):
+    from peach import jav_official_preview as preview
+    install_discovery(port)
+    preview.dmm_preview = lambda *_: ''
+    preview.javdb_preview = lambda *_: ''
+    preview.prestige_preview = lambda *_: ''
+
+
 def install_catalog(port):
     from peach import library_processing
     from peach.http import HttpResponse

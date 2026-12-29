@@ -21,6 +21,17 @@ pub mod stats;
 pub mod taste;
 pub mod versions;
 pub mod wants;
+pub mod work;
+
+pub(crate) fn digest_hex(payload: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let mut encoded = String::with_capacity(64);
+    for byte in Sha256::digest(payload) {
+        write!(&mut encoded, "{byte:02x}").expect("writing to a String");
+    }
+    encoded
+}
 
 pub const FIRST_SEEN: &str = "CASE WHEN a.first_seen GLOB '????-??-?? ??:??:??' THEN strftime('%Y-%m-%dT%H:%M:%SZ',a.first_seen,'utc') ELSE a.first_seen END";
 

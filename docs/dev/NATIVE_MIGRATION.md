@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:03080ca8c97a -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:770427de3802 -->
 
 # Peach Native migration matrix
 
@@ -38,7 +38,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Original UI verified |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
-| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Want list, releases, discovery and online catalog verified in the original UI (9/16) |
+| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Want list, releases, discovery, catalog, details and reviews verified in the original UI (11/16) |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Pending analysis |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
@@ -247,3 +247,9 @@ Switch to the online catalog list, filter the current page by `MXDLP-0343` and c
 The library detail page displays the same samples in the same order after restart. `peach-scrape` checks the product behind DMM, r18.dev and MGS images before deduplicating originals. Missing samples may be requested from the next source. Existing galleries retain their batch ownership. See [sample images](SCRAPING_INTERNALS.md#sample-images).
 
 `tests/test_native_sample_identity.py` covers identifiers, short serial numbers, suffixes, conflicting directories, fallback order and previously saved galleries. `tests/test_native_scrape.py` checks two different image sizes, thumbnails and restart in the original UI. Python retains transport, snapshot reads, special codes, file caching and write transactions. Restoring the previous application requires no schema changes. The existing batch operation can revert new samples. Historic galleries are not rewritten.
+
+## Online work details and reviews
+
+The original page looks up the full catalog number locally, searches using the provider's spelling and verifies both the returned number and the provider's work ID. A search for `LUXU-891` can identify `259LUXU-891`. Reviews and retries use the confirmed ID. Conflicts prevent reuse of old previews and reviews. Transient failures can reuse comments for the same identity.
+
+`peach-catalog` validates input and preview evidence, selects the latest matching row and want state, and projects headings and paginated reviews. For reviews without IDs, the body, author, timestamp, score and occurrence on the page form a stable key. `tests/test_native_work_detail.py` compares two temporary ledgers, loopback responses and authenticated original pages across stale entries, pagination and reloads. Python retains requests, provider ID resolution, official alternatives, portraits, tags, caches and read connections. Restore the previous frontend, service and extension together to roll back without a migration.

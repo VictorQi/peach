@@ -1,20 +1,21 @@
 """库外 JAV 作品详情的只读投影，来源资料不构成 ledger 断言。"""
 from __future__ import annotations
 
+import hashlib
 import re
 import json
 import base64
 from datetime import datetime, timezone
 from functools import wraps
 
-from . import entities, interface_text, wants, web_catalog
+from . import entities, interface_text, native_stream, web_catalog
 from .catalog_rules import normalise_code_key, tag_cat
 from .genre_decisions import load_genre_decisions
 from .genre_taxonomy import resolve_genre
 from .javdb_public import (MAX_REVIEW_PAGES, PAGE_SIZE, PUBLIC_API, PublicSourceUnavailable,
                           PublicIdentityAmbiguous, actor_gender, preview_video_url, public_image_url,
-                          public_cache_scope, cache_checked_at, cache_error, cache_failure)
-from .jav_discovery_metadata import discovery_metadata
+                          public_cache_scope, cache_checked_at, cache_error, cache_failure, valid_movie_id)
+from .jav_discovery_metadata import discovery_metadata, verified_movie
 from .metadata import relay_args
 from .profiles import read_settings
 from .sources.javdb import maker_writing, page_reader
@@ -25,7 +26,9 @@ from .user_messages import UserValueError, message_fields
 
 def detail_code(args) -> str:
     raw = str(args.get("code") or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{2,64}", raw):
+    module = native_stream.extension()
+    valid = module.work_input(raw, False) if module else re.fullmatch(r'[A-Za-z0-9_-]{2,64}', raw)
+    if not valid:
         raise UserValueError("api.javDetail.invalidCode")
     return normalise_code_key(raw)
 
@@ -39,14 +42,25 @@ def discovery_cover_url(item, source) -> str:
     return ''
 
 
+def _work_local(connection, code):
+    if module := native_stream.extension():
+        return module.work_local(connection, code)
+    match = re.match(r'([A-Z]+)-([0-9]+)', code)
+    digits, prefix = (match[2].lstrip('0'), match[1]) if match else ('', '')
+    return connection.execute("SELECT title,studio,release_date,performers,cover_url,link"
+                              " FROM feed_discovery WHERE instr(code,?2)>0 AND instr(upper(code),?3)>0"
+                              " AND normalise_code_key(code)=?1"
+                              " ORDER BY coalesce(nullif(release_date,''),discovered_at) DESC,id DESC LIMIT 1",
+                              (code, digits, prefix)).fetchone()
+
+
 def stored_cover_url(contract, code) -> str:
     """`/cover-image` 按番号取的上游地址；只读账本与已缓存的来源资料，不联网。
     官方只回占位图的那几部没有地址：代理缓存里存着的那张占位图也就不再给出去。"""
     from .feed_followup import awaiting_official_cover
     from .web_jav_discovery import _cached_movie
     with contract.database.read_connection() as connection:
-        row = connection.execute("SELECT cover_url,release_date FROM feed_discovery WHERE code=? COLLATE NOCASE LIMIT 1",
-                                 (code,)).fetchone()
+        row = _work_local(connection, code)
     if row and awaiting_official_cover(contract, code, row["release_date"]):
         return ''
     return discovery_cover_url(dict(row) if row else {}, _cached_movie(code, contract))
@@ -99,16 +113,52 @@ def _source_cache(handler):
     return read
 
 
+def _preview_source(contract, code):
+    stored, _ = discovery_metadata(contract).peek(code)
+    identities = PUBLIC_API.observed_identities(code)
+    source = PUBLIC_API.peek_movie(code) or stored or {}
+    if not verified_movie(code, source):
+        return None
+    saved = source.get('id')
+    if saved is not None and not valid_movie_id(saved):
+        return None
+    if module := native_stream.extension():
+        evidence = module.work_evidence(identities, saved)
+    elif identities is not None and len(identities) != 1:
+        evidence = 'ambiguous'
+    else:
+        evidence = 'changed' if identities and saved and identities[0] != saved else 'compatible'
+    if evidence == 'ambiguous':
+        return None
+    return {} if evidence == 'changed' else source
+
+
+def _header(item, code, source):
+    def text(row, key):
+        value = row.get(key)
+        return value if isinstance(value, str) else None
+
+    saved = text(item, 'title'), text(item, 'release_date'), text(item, 'studio')
+    remote = text(source, 'title'), text(source, 'release_date'), text(source, 'maker_name')
+    original = text(source, 'origin_title')
+    if module := native_stream.extension():
+        title, day, studio = module.work_header(code, saved, remote, original)
+    else:
+        title, day, studio = original or remote[0] or saved[0] or code, remote[1] or saved[1], remote[2] or saved[2]
+    item.update(title=title, release_date=day, studio=studio)
+
+
 @_source_cache
 def q_jav_detail(contract, args) -> dict:
     code = detail_code(args)
     part = args.get("part", "")
     if part == "preview":
-        stored, _ = discovery_metadata(contract).peek(code)
-        source = PUBLIC_API.peek_movie(code) or stored or {}
+        source = _preview_source(contract, code)
+        if source is None:
+            return {'preview_video_url': '', 'preview_state': 'unavailable', 'identity_ambiguous': True}
         return _preview_fields(contract, code, source, refresh=True)
     with contract.database.read_connection() as connection:
-        row = connection.execute("SELECT * FROM feed_discovery WHERE code=? COLLATE NOCASE LIMIT 1", (code,)).fetchone()
+        row = _work_local(connection, code)
         item = dict(row) if row else {}
     source = None
     message = ""
@@ -122,14 +172,11 @@ def q_jav_detail(contract, args) -> dict:
             discovery_metadata(contract).remember(code, error=cache_error('movie:' + code))
     except PublicSourceUnavailable as error:
         message = str(error)
-        ambiguous = isinstance(error, PublicIdentityAmbiguous)
+        ambiguous = isinstance(error, PublicIdentityAmbiguous) or error.code == 'errors.javdbPublic.identityMismatch'
         discovery_metadata(contract).remember(code, error=message)
         if not ambiguous:
             source = _stand_in(contract, code, stored)
-    if source:
-        item.update(title=source.get("origin_title") or source.get("title") or item.get("title"),
-                    release_date=source.get("release_date") or item.get("release_date"),
-                    studio=source.get("maker_name") or item.get("studio"))
+    _header(item, code, source or {})
     payload = {"ok": True, "state": "ready" if source and not source.get("fallback_source") else "partial",
                "message": message,
                "code": code, "title": item.get("title") or code,
@@ -140,6 +187,7 @@ def q_jav_detail(contract, args) -> dict:
     payload.update(_source_fields(source or {}, decisions, original_tags=original_tags))
     # 官方目录退路没有 JavDB 作品 id：样张、预告与来源链接只按 JavDB 那份算，退路只补标题、厂牌、类别与演员。
     javdb = source if source and source.get("id") else {}
+    payload['source_id'] = javdb.get('id')
     payload.update(_artwork_fields(contract, code, item, javdb, refresh=args.get('refresh') == '1',
                                    ambiguous=ambiguous, include_preview=part != 'metadata'))
     payload.update(_identity_fields(contract, code, item, source or {}))
@@ -181,11 +229,15 @@ def _identity_fields(contract, code, item, source):
             ref["has_logo"] = contract.has_logo(ref["name"])
             ref["logo_version"] = contract.logo_version(ref["name"])
         series_refs = _refs(contract, connection, "series", [(source or {}).get("series_name")])
-        wanted = code in wants.wanted_keys(connection, [code])
-        want = connection.execute("SELECT id FROM want_item WHERE code_key=? AND state<>'acquired' LIMIT 1", (code,)).fetchone()
+        if module := native_stream.extension():
+            want_id = module.work_wanted(connection, code)
+        else:
+            want = connection.execute("SELECT id FROM want_item WHERE code_key=? AND state<>'acquired' LIMIT 1",
+                                      (code,)).fetchone()
+            want_id = int(want[0]) if want else None
     return {"performers": "、".join(ref["name"] for ref in performer_refs),
             "performer_refs": performer_refs, "studio_refs": studio_refs, "series_refs": series_refs,
-            "wanted": wanted, "want_id": int(want[0]) if want else None}
+            "wanted": want_id is not None, "want_id": want_id}
 
 
 def source_performer_refs(contract, connection, actors):
@@ -286,24 +338,62 @@ def _username(name) -> dict:
     return {"username": interface_text.text(f"server:{ANONYMOUS_CODE}"), "username_code": ANONYMOUS_CODE}
 
 
+def _review_rows(rows, page):
+    numbered = []
+    for index, row in enumerate(rows[:PAGE_SIZE]):
+        if not isinstance(row, dict):
+            continue
+        key = str(row['id']) if row.get('id') is not None else ''
+        fingerprint = '' if key else json.dumps([row.get(name) for name in ('username', 'content', 'created_at', 'score')],
+                                                 ensure_ascii=False, separators=(',', ':'))
+        numbered.append((index, key, not row.get('username'), fingerprint))
+    if module := native_stream.extension():
+        return module.work_review(numbered, page, PAGE_SIZE, MAX_REVIEW_PAGES)
+    selected, counts = [], {}
+    for index, key, anonymous, fingerprint in numbered:
+        if not key:
+            digest = hashlib.sha256(fingerprint.encode('utf-8')).hexdigest()
+            counts[digest] = counts.get(digest, 0) + 1
+            key = f'local-{digest}-{counts[digest]}'
+        selected.append((index, key, anonymous))
+    return selected, len(selected) == PAGE_SIZE and page < MAX_REVIEW_PAGES
+
+
+def _review_request(args):
+    raw = str(args.get('page', 1)).strip() or '1'
+    if not raw.isdecimal() or len(raw) > 9 or not 1 <= int(raw) <= MAX_REVIEW_PAGES:
+        raise UserValueError('errors.javdbPublic.reviewPageOutOfRange')
+    identity = args.get('source_id') or ''
+    if identity and not valid_movie_id(identity):
+        raise UserValueError('errors.javdbPublic.identityMismatch')
+    return int(raw), identity, args.get('refresh') == '1'
+
+
 @_source_cache
 def q_jav_reviews(contract, args) -> dict:
     code = detail_code(args)
-    page = int(args.get("page") or 1)
+    page, identity, refresh = _review_request(args)
     try:
-        if args.get('refresh') == '1':
-            movie = PUBLIC_API.movie(code, refresh=True)
-            rows = PUBLIC_API.reviews(code, page, refresh=True, movie=movie)
+        if refresh or identity:
+            movie = PUBLIC_API.movie(code, refresh=True) if refresh else PUBLIC_API.movie(code)
+            if identity and movie.get('id') != identity:
+                return {'ok': False, 'items': [], 'more': False, 'identity_changed': True,
+                        'message': interface_text.text('server:errors.javdbPublic.identityMismatch')}
+            rows = PUBLIC_API.reviews(code, page, refresh=refresh, movie=movie)
         else:
             rows = PUBLIC_API.reviews(code, page)
     except PublicSourceUnavailable as error:
-        return {"ok": False, "items": [], "more": False, "message": str(error)}
-    items = [{"id": str(row.get("id")), **_username(row.get("username")),
-              "content": str(row.get("content") or ""), "score": row.get("score"),
-              "created_at": str(row.get("created_at") or "")} for row in rows[:PAGE_SIZE] if isinstance(row, dict)]
-    return {"ok": True, "items": items, "page": page,
-            "more": len(items) == PAGE_SIZE and page < MAX_REVIEW_PAGES,
-            "message": ""}
+        changed = isinstance(error, PublicIdentityAmbiguous) or error.code == 'errors.javdbPublic.identityMismatch'
+        return {"ok": False, "items": [], "more": False, "message": str(error),
+                **({'identity_changed': True} if changed else {})}
+    selection, more = _review_rows(rows, page)
+    items = []
+    for index, key, anonymous in selection:
+        row = rows[index]
+        items.append({"id": key, **_username(None if anonymous else row.get('username')),
+                      "content": str(row.get("content") or ""), "score": row.get("score"),
+                      "created_at": str(row.get("created_at") or "")})
+    return {"ok": True, "items": items, "page": page, "more": more, "message": ""}
 
 
 def w_jav_cover(contract, body) -> dict:

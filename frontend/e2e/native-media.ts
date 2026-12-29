@@ -16,6 +16,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'share-preview' ? '/performers/73'
   : action === 'resource-clean' ? '/data-cleanup/resource-sync'
+  : action === 'jav-work' ? '/works/259LUXU-891'
   : action === 'dmm-catalog' ? '/jav?tab=online'
   : action === 'discoveries' ? '/jav?tab=discover'
   : action === 'new-releases' ? '/jav?tab=releases'
@@ -71,6 +72,8 @@ try {
     await sharePreview();
   } else if (action === 'resource-clean') {
     await checkResources();
+  } else if (action === 'jav-work') {
+    await verifyDetail();
   } else if (action === 'dmm-catalog') {
     await verifyCatalog();
   } else if (action === 'discoveries') {
@@ -228,6 +231,36 @@ try {
   secondSegment.resolve();
   await opened.close();
   await browser.close();
+}
+
+async function verifyDetail() {
+  const title = page.locator('[data-jav-info] h1');
+  await title.waitFor();
+  assert.equal((await title.innerText()).trim(),'259LUXU-891 湖畔纪行');
+  await page.evaluate(() => {
+    const result = {ok:true, page:1, more:false, items:[{id:'old',content:'旧作品的短评',username:'样本',created_at:'2026-12-01'}]};
+    localStorage.setItem('peach.jav-reviews.v2', JSON.stringify([{code:'259LUXU-891',saved:Date.now(),result}]));
+  });
+  await page.reload();
+  await title.waitFor();
+  const toggle = page.locator('[data-jav-reviews] summary');
+  const request = page.waitForResponse(r => new URL(r.url()).pathname === '/api/jav/reviews');
+  await toggle.click();
+  const response = await request;
+  assert.equal(response.status(), 200);
+  const reviews = page.locator('[data-jav-review]');
+  await reviews.nth(1).waitFor();
+  assert.equal(new URL(response.url()).searchParams.get('source_id'), 'Sample1');
+  assert.ok((await reviews.first().innerText()).includes('匿名用户'));
+  assert.ok((await reviews.nth(1).innerText()).includes('样本评论 1'));
+  assert.equal(await page.getByText('旧作品的短评').count(),0);
+  await page.screenshot({path:join(artifacts,'work-reviews.png')});
+  await page.reload();
+  await title.waitFor();
+  await toggle.click();
+  await reviews.nth(1).waitFor();
+  assert.equal(await reviews.count(), 2);
+  await page.screenshot({path:join(artifacts,'work-reload.png')});
 }
 
 async function verifyCatalog() {

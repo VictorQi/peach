@@ -24,6 +24,17 @@ it('成熟作品固定保存满月后取得的快照，发行期快照仍须补�
   expect(publicationFresh(date('2026-10-02'), '2026-09-01', date('2036-10-13'))).toBe(true);
 });
 
+it('已确认作品变更后清除同一来源的各页，保留同号其他来源', () => {
+  vi.useFakeTimers(); vi.setSystemTime(date('2026-10-13'));
+  rememberReviews('EXM-001@Old', { ...page, more: true });
+  rememberReviews('EXM-001@Old', { ...page, page: 2 });
+  rememberReviews('EXM-001@Current', page);
+  expect(cachedReviews('EXM-001@Old')?.pages).toHaveLength(2);
+  rememberReviews('EXM-001@Old', { ...page, ok: false, items: [], identity_changed: true });
+  expect(cachedReviews('EXM-001@Old')).toBeUndefined();
+  expect(cachedReviews('EXM-001@Current')?.pages).toEqual([page]);
+});
+
 it('浏览器重建分页评论时保留来源时间，失败不覆盖完整评论', () => {
   vi.useFakeTimers(); vi.setSystemTime(date('2026-10-13'));
   rememberReviews('EXM-001', page);
