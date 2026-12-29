@@ -452,9 +452,12 @@ def source_health(request: Request, args: dict[str, str] = Depends(require_auth)
 
 @router.get("/api/libraries")
 def media_library_list(request: Request, args: dict[str, str] = Depends(require_auth)):
-    from . import media_libraries, settings_file
+    from . import media_libraries, native_stream, settings_file
     from .media_sources import cost_for
     config = settings_file.active()
+    if module := native_stream.extension():
+        return {"libraries": module.library_index(
+            media_libraries.libraries(config), lambda loc, root: cost_for(loc, root, config) == "metered")}
     return {"libraries": [{"id": row["id"], "name": row["name"], "icon": row["icon"], "folders": len(row["roots"]),
                            "color": row["color"], "policy": row["policy"], "stages": row["stages"],
                            "roots": [{"root_id": root["root_id"], "location": root["location"]} for root in row["roots"]],

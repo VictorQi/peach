@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from . import (company_profiles, entity_profile_corrections, entry_links, feeds, interface_text, link_status, performer_header, web_feeds,
+from . import (native_stream, company_profiles, entity_profile_corrections, entry_links, feeds, interface_text, link_status, performer_header, web_feeds,
                web_follow)
 from .catalog_rules import (LENGTH_TAGS, dir_expr, photo_set_title, solo_performer_clause, tag_cat)
 from .coded_text import Said, coded
@@ -1346,6 +1346,24 @@ def suggest_kinds(raw: str) -> tuple[str, ...]:
     return tuple(kind for kind, _ in SUGGEST_GROUPS if kind in asked)
 
 
+def _suggest_matches(contract, connection, query, wanted, per_group):
+    """同一快照内取得命中的实体、作品及去重作品数。"""
+    work_key = video_work_key(contract, connection)
+    if module := native_stream.extension():
+        tags = (tag_is_not_a_performer_name("e.normalized_name") + " AND "
+                + tag_not_hidden("ae.asset_id", "e.normalized_name"))
+        rules = (work_key, VISIBLE_CATALOG_ASSET, tags, scope_predicate("agency", "ae.entity_id", "e.id"),
+                 JAV_ASSET_PREDICATE)
+        return module.suggest(connection, query, per_group, sorted(wanted), rules,
+                              sorted(LENGTH_TAGS), sorted(ARCHIVE_HOSTS))
+    params = _suggest_patterns(query)
+    entities = _suggest_entity_rows(connection, params, work_key)
+    if "agency" in wanted:
+        entities += _suggest_agency_rows(connection, params, work_key)
+    assets = _suggest_asset_rows(connection, params, per_group) if "asset" in wanted else []
+    return entities, assets, _suggest_asset_total(connection, params) if assets else 0
+
+
 def q_suggest(contract: WebContract, q: str, limit: int = SUGGEST_GROUP_LIMIT,
               kinds: tuple[str, ...] = ()):
     """搜索栏下拉的补全：给一段输入，返回馆藏里点得开的身份与作品。
@@ -1363,15 +1381,11 @@ def q_suggest(contract: WebContract, q: str, limit: int = SUGGEST_GROUP_LIMIT,
         return {"q": "", "groups": []}
     wanted = set(kinds or (kind for kind, _ in SUGGEST_GROUPS))
     per_group = max(1, min(int(limit), SUGGEST_KIND_LIMIT))
-    params = _suggest_patterns(query)
     buckets: dict[str, list[dict]] = {}
     totals: dict[str, int] = {}
-    assets: list[dict] = []
-    with contract.read_connection() as connection:
-        work_key = video_work_key(contract, connection)
-        entities = [dict(row) for row in _suggest_entity_rows(connection, params, work_key)]
-        if "agency" in wanted:
-            entities += [dict(row) for row in _suggest_agency_rows(connection, params, work_key)]
+    with contract.catalog_snapshot() as connection:
+        entities, matches, totals["asset"] = _suggest_matches(contract, connection, query, wanted, per_group)
+        assets = [dict(row) for row in matches]
         for row in entities:
             if row["kind"] not in wanted:
                 continue
@@ -1385,9 +1399,6 @@ def q_suggest(contract: WebContract, q: str, limit: int = SUGGEST_GROUP_LIMIT,
                 bucket.append(item)
         for kind in SUGGEST_PEOPLE:
             _suggest_faces(contract, connection, kind, buckets.get(kind, []))
-        if "asset" in wanted:
-            assets = [dict(row) for row in _suggest_asset_rows(connection, params, per_group)]
-            totals["asset"] = _suggest_asset_total(connection, params) if assets else 0
     if assets:
         buckets["asset"] = _suggest_works(contract, assets)
     people = [item for kind in SUGGEST_PEOPLE for item in buckets.get(kind, [])]

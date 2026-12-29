@@ -43,6 +43,8 @@ try {
     assert.equal(response.request().postDataJSON().action, 'resume');
   } else if (action === 'portraits') {
     await portraits();
+  } else if (action === 'catalog') {
+    await catalogBrowse();
   } else if (action === 'external') {
     await page.goto(new URL('/assets/1', page.url()).href);
     await openExternal();
@@ -531,4 +533,66 @@ async function openExternal() {
   assert.ok((await playlist.text()).trimEnd().endsWith(url.href));
   await page.locator('#closeStage').click();
   await page.locator('#stage[open]').waitFor({ state: 'detached' });
+}
+
+async function catalogBrowse() {
+  const grid = page.locator('#grid [data-media-card][data-id]');
+  await grid.first().waitFor();
+  const sorted = (offset: boolean) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    const query = url.searchParams;
+    return url.pathname === '/api/items' && query.get('sort') === 'new' && query.get('dir') === 'asc'
+      && query.has('offset') && (Number(query.get('offset')) > 0) === offset && !query.get('q')
+      && !query.get('orient') && Number(query.get('limit')) > 1;
+  });
+  await page.locator('#catalogFilter [data-entity-sort="new"]').click();
+  const summary = (term: string) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    const params = url.searchParams;
+    return url.pathname === '/api/items' && params.get('summary_only') === '1'
+      && (params.get('q') || '') === term && (!!term || (params.get('sort') === 'new' && params.get('dir') === 'asc'));
+  });
+  const overall = summary('');
+  const start = sorted(false);
+  const more = sorted(true);
+  await page.locator('[data-sort-direction-menu] [data-filter-option="asc"]').click();
+  const first = await (await start).json();
+  assert.equal((await (await overall).json()).total, 131);
+  assert.equal(first.total, null);
+  assert.equal(first.has_more, true);
+  assert.equal(first.items[0].id, 1);
+  await page.locator('#grid [data-media-card][data-id="1"]').waitFor();
+  await grid.last().scrollIntoViewIfNeeded();
+  const next = await more;
+  const continuation = await next.json();
+  assert.equal(continuation.total, null);
+  assert.equal(new URL(next.url()).searchParams.get('count'), '0');
+  const ids = [...first.items, ...continuation.items].map(item => item.id);
+  assert.deepEqual(ids, Array.from({ length: ids.length }, (_, index) => index + 1));
+  await page.locator(`#grid [data-media-card][data-id="${ids.at(-1)}"]`).waitFor({ state: 'attached' });
+  await page.screenshot({ path: join(artifacts, 'catalog-sorted.png') });
+  const field = page.locator('#q');
+  await field.fill('小米');
+  await page.locator('[data-search-group][data-kind="performer"] [data-search-option]').filter({ hasText: 'Mira Example' }).first().waitFor();
+  await page.screenshot({ path: join(artifacts, 'catalog-alias.png') });
+  const found = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/items' && url.searchParams.get('q') === '小米' && url.searchParams.has('offset')
+      && !url.searchParams.get('orient');
+  });
+  const filtered = summary('小米');
+  await field.press('Enter');
+  const result = await (await found).json();
+  assert.equal((await (await filtered).json()).total, 1);
+  assert.equal(result.total, null);
+  assert.equal(result.has_more, false);
+  assert.deepEqual(result.items.map((item: { id: number }) => item.id), [1]);
+  const target = grid.filter({ hasText: /fourthmovie/i });
+  await target.waitFor();
+  assert.equal(await grid.count(), 1);
+  await page.reload();
+  await target.waitFor();
+  assert.equal(await field.inputValue(), '小米');
+  assert.equal(await grid.count(), 1);
+  await page.screenshot({ path: join(artifacts, 'catalog-filter.png') });
 }

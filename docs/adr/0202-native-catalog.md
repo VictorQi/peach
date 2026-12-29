@@ -1,0 +1,21 @@
+<!-- translated-from: docs/zh-CN/adr/0202-native-catalog.md sha256:ffe60eb96362 -->
+
+# ADR-0202 Share one read snapshot for a catalog page and its totals
+
+**English** · [简体中文](../zh-CN/adr/0202-native-catalog.md)
+
+- Accepted on 2026-12-29
+
+## Problem
+
+A scan can publish between the list and aggregate reads. A single request returned 28 entries and a total of 29. Similar folder prefixes and multiple copies of a work also make it easy to miscount libraries and completions.
+
+## Decision
+
+Rust queries the original ledger connection. Sorting takes declared fields only. Search terms, paths and page limits use bindings. Each synchronous read keeps its transaction and matching revision, scoped to its ledger and thread. Nested reads reuse it. Closing the request releases the connection. Separate HTTP requests have independent snapshots. The progressive grid requests totals separately and reads one extra row for pagination.
+
+Folder counts use ledger paths and the longest declared root for that source. Keep the existing Windows identity and spelling rules. Public library roots expose only their ID and source. Work suggestions group by canonical code, preview or file ID.
+
+## Verification and rollback
+
+[Catalog contracts](../dev/TESTING.md) compare two temporary ledgers and an isolated original page, including a concurrent commit and release after failure. Revert this batch for the old queries. No migration, media write or directory move is required.

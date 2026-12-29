@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+peach-catalog = { path = "../catalog" }
 peach-playback = { path = "../playback" }
 peach-read = { path = "../read" }
 peach-picture = { path = "../picture" }

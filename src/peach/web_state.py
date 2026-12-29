@@ -19,7 +19,7 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 
 from collections import OrderedDict
@@ -284,6 +284,7 @@ class WebContract:
             "PeachResourceScanJob", "resource-scan", id_key="scan_id")
         self.link_check = self._job("PeachLinkCheckJob", "link-check", id_key="check_id")
         self._fts_available: bool | None = None
+        self._catalog_read = threading.local()
         self.database.after_commit = self.cache_bust
 
     def _job(self, name: str, task_key: str, *, id_key: str = "job_id") -> BackgroundJob:
@@ -555,7 +556,25 @@ class WebContract:
                 self.foreground_generation = self.cache_generation
 
     def read_connection(self):
-        return self.database.read_connection()
+        current = getattr(self._catalog_read, "connection", None)
+        return nullcontext(current) if current is not None else self.database.read_connection()
+
+    @contextmanager
+    def catalog_snapshot(self):
+        """一个同步馆藏请求复用只读快照，避免后台入库使列表与总数错位。"""
+        current = getattr(self._catalog_read, "connection", None)
+        if current is not None:
+            yield current
+            return
+        with self.database.read_connection() as connection, revision_snapshot():
+            connection.execute("BEGIN")
+            self._catalog_read.connection = connection
+            token = _FRESH_AGGREGATES.set(True)
+            try:
+                yield connection
+            finally:
+                _FRESH_AGGREGATES.reset(token)
+                del self._catalog_read.connection
 
     def write_transaction(self, *, notify: bool = True):
         """`notify=False` 的写入不清缓存，给只改观看进度的播放心跳用（`LedgerDatabase.write_transaction`）。"""

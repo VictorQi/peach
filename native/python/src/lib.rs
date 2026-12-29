@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
+mod catalog;
 mod player;
 mod resume;
+mod search;
 mod timeline;
 use peach_read::reader::{Layout, Reader, Stamp};
 use peach_read::{Form, RangeError, parse};
@@ -301,6 +303,20 @@ mod _peach_native {
     #[pymodule_export]
     use super::CaptionRules;
     #[pymodule_export]
+    use super::catalog::CatalogPage;
+    #[pymodule_export]
+    use super::catalog::catalog_choices;
+    #[pymodule_export]
+    use super::catalog::catalog_content;
+    #[pymodule_export]
+    use super::catalog::folder_index;
+    #[pymodule_export]
+    use super::catalog::folder_scope;
+    #[pymodule_export]
+    use super::catalog::library_groups;
+    #[pymodule_export]
+    use super::catalog::library_index;
+    #[pymodule_export]
     use super::player::PlayerProgress;
     #[pymodule_export]
     use super::player::external_issue;
@@ -324,6 +340,20 @@ mod _peach_native {
     use super::resume::playback_event;
     #[pymodule_export]
     use super::resume::recent_playback;
+    #[pymodule_export]
+    use super::search::catalog_tops;
+    #[pymodule_export]
+    use super::search::facet_column;
+    #[pymodule_export]
+    use super::search::facet_groups;
+    #[pymodule_export]
+    use super::search::recent_searches;
+    #[pymodule_export]
+    use super::search::recommend_words;
+    #[pymodule_export]
+    use super::search::shortcut_filters;
+    #[pymodule_export]
+    use super::search::suggest;
     #[pymodule_export]
     use super::timeline::bif_index;
     #[pymodule_export]

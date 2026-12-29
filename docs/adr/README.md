@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/README.md sha256:0b1c93b6c671 -->
+<!-- translated-from: docs/zh-CN/adr/README.md sha256:4edd5b47f4ea -->
 
 # Architecture decision records (ADR)
 
@@ -368,3 +368,4 @@ Each ADR belongs to exactly one group. The "Relations" column only lists superse
 | [0199](0199-native-direct-playback.md) | Open and read local files inside the existing streaming request | Accepted | Read one file under the authorized directory and preserve per-source ranges, disconnects and cancellation. | — |
 | [0200](0200-native-picture-cache.md) | Generate and publish derived images within the existing media request | Accepted | Protect manual framing and cached images across replacements and share one download per sample. | — |
 | [0201](0201-native-playback.md) | Keep conversion choices and cancellation in the player session | Accepted | Keep seeks and fallbacks, reap processes on exit and reject stale slices. | — |
+| [0202](0202-native-catalog.md) | Share one read snapshot for a catalog page and its totals | Accepted | Preserve folder and search identities across concurrent imports. | — |

@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import random
 
-from . import web_entity, web_feeds, web_follow, web_jav_discovery
+from . import native_stream, web_entity, web_feeds, web_follow, web_jav_discovery
 from .web_catalog import q_items
 
 LOGGER = logging.getLogger(__name__)
@@ -37,19 +37,15 @@ def _part(name, read):
 def _words(items: list[dict], jav: list[dict]) -> list[str]:
     """占位里轮换的推荐词：番号、女优与创作者名，都是馆藏搜索认得的词。关注作者的名字不在馆藏
     搜索里，不收。聚焦时页面另按当前筛选取一份核过命中的词池，这一份只管还没聚焦的那段时间。"""
-    seen: list[str] = []
+    terms = []
     for row in items:
         performers = row.get("performers") or []
-        for value in (row.get("code"), performers[0] if performers else "", row.get("creator")):
-            text = str(value or "").strip()
-            if len(text) > 1 and text not in seen:
-                seen.append(text)
-    for row in jav:
-        for ref in row.get("performer_refs") or []:
-            text = str(ref.get("name") or "").strip()
-            if len(text) > 1 and text not in seen:
-                seen.append(text)
-    return seen[:POOL]
+        terms.extend((row.get("code"), performers[0] if performers else "", row.get("creator")))
+    terms.extend(ref.get("name") for row in jav for ref in row.get("performer_refs") or [])
+    values = [str(value or "") for value in terms]
+    if module := native_stream.extension():
+        return module.recommend_words(values)
+    return list(dict.fromkeys(word for value in values if len(word := value.strip()) > 1))[:POOL]
 
 
 def q_search_recommendations(contract, args) -> dict:

@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 
 from .catalog_rules import tag_cat
 from .catalog_vocabulary import LENGTH_BANDS, QUALITY_BANDS
-from . import media_libraries, settings_file
+from . import media_libraries, native_stream, settings_file
 from .config import LOCATION_ROOT_DECLARATIONS
 from .fsutil import atomic_write_text
 from .media_io import volume_usage
@@ -51,6 +51,8 @@ from .taste_bookmarks import refresh_bookmarks
 
 def q_search_history(contract: WebContract, limit: int = 10):
     with contract.read_connection() as connection:
+        if module := native_stream.extension():
+            return {"items": module.recent_searches(connection, limit)}
         rows = connection.execute(
             "SELECT query FROM search_history ORDER BY last_used_at DESC, query LIMIT ?",
             (max(1, min(limit, 50)),),

@@ -6,7 +6,7 @@ import time
 import uuid
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from . import interface_text
+from . import interface_text, native_stream
 from .catalog_rules import solo_performer_clause
 from .library_favorites import KEY, favorite_entry, favorite_entries, favorite_entities
 from .profiles import DEFAULT_PROFILE_ID, read_settings
@@ -24,8 +24,12 @@ def _snapshot(c, settings):
     stored = stored if isinstance(stored, dict) else {}
     favorites = favorite_entries(c, settings)
     raw_filters = stored.get("filters", [])
+    if not isinstance(raw_filters, list):
+        raw_filters = []
+    if module := native_stream.extension():
+        return {"favorites": favorites, "filters": module.shortcut_filters(raw_filters, clean_href)}
     filters = []
-    for item in (raw_filters if isinstance(raw_filters, list) else [])[:100]:
+    for item in raw_filters[:100]:
         if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("id", "name", "href")):
             continue
         try:
@@ -57,6 +61,11 @@ def q_library_shortcuts(contract, _args=None):
 
 
 def q_filter_queue(contract, args):
+    with contract.catalog_snapshot():
+        return _filter_queue(contract, args)
+
+
+def _filter_queue(contract, args):
     from .web_playlists import MAX_PLAYLIST_ITEMS
 
     with contract.read_connection() as connection:

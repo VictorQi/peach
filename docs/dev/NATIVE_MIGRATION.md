@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:1bb6456e0edc -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:18187496c8f7 -->
 
 # Peach Native migration matrix
 
@@ -21,7 +21,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 2 | `timeline` | Preview the timeline and hover cards | 1 / 4 | picture, hls | Original UI verified |
 | 2 | `resume` | Restore playback, volume and watch history | 7 / 0 | captions, timeline | Original UI verified |
 | 2 | `players` | Launch an external player and locate the file | 4 / 3 | read, resume | Original UI verified |
-| 3 | `catalog` | Browse and search within a library | 9 / 1 | players | Pending analysis |
+| 3 | `catalog` | Browse and search within a library | 9 / 1 | players | Original UI verified |
 | 3 | `detail` | Inspect editions, parts and related titles | 7 / 0 | catalog | Pending analysis |
 | 3 | `index` | Browse people, tags and organization membership | 2 / 2 | detail | Pending analysis |
 | 3 | `lists` | Read favorites, queues and playlists | 2 / 0 | catalog | Pending analysis |
@@ -105,3 +105,7 @@ The original player enables loudness compensation and records one start. After s
 ## External playback and file location
 
 The original detail page offers a network playback address. Its playlist, HEAD and partial read identify the same movie. Rust handles the expiring grant, launch arguments, mpv and VLC responses, progress and data-root resolution. Python retains authorization, discovery, desktop activation, process launch, IPC transport, ledger transactions and the source fallback. Loopback and simulated desktop boundaries leave installed players and file managers for device verification.
+
+## Home, search and directories
+
+[Catalog reads](../adr/0202-native-catalog.md) keep the original React application and ledger. Rust owns page order, content filters, completion queries, facets, history reads, folder counts and saved queue filters. Python retains SQLite connections, revision caching, configuration identities, vocabulary, entity resolution, card assembly, recommendation providers and the source fallback. The original page handled 131 records and an alias search. Predecessor batches and remote delivery are still pending.
