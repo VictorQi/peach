@@ -8,11 +8,36 @@ from urllib.parse import urljoin, urlsplit
 
 import m3u8
 
+from . import native_stream
 from .fsutil import atomic_write_text
 from .http import public_https_url
 from .user_messages import UserValueError
 
 PLAYLIST_REFRESH_SECONDS = 300
+
+
+def _identifier(value: str) -> str:
+    if module := native_stream.extension():
+        return module.preview_ref(value)
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def media_key(code: str, ref: str, url: str) -> str:
+    """按 URL 计算的对象保留旧键。复用稳定引用时另按来源版本分开。"""
+    key = f'preview:{code}:{ref}'
+    version = _identifier(url)
+    return key if ref == version else f'{key}:{version}'
+
+
+def _valid_manifest(body):
+    if module := native_stream.extension():
+        return module.preview_playlist_valid(body)
+    if len(body) > 1024 * 1024:
+        return False
+    try:
+        return body.decode('utf-8-sig').lstrip().partition('\n')[0].rstrip() == '#EXTM3U'
+    except UnicodeDecodeError:
+        return False
 
 
 def rewrite_hls(body: bytes, url: str, register) -> bytes:
@@ -47,8 +72,17 @@ class PreviewCache:
         旧布局是两段 64 位十六进制（番号目录与对象 ID），再加原子写入的临时名，装在 Windows
         较深的安装或数据目录下会超过 MAX_PATH。对外的对象 ID 保持完整，只把私有目录缩短。
         """
-        name = ref + ".source.json"
-        compact = self.cache.root / "p" / hashlib.sha256(code.encode()).hexdigest()[:16] / name
+        if module := native_stream.extension():
+            parts = module.preview_source(code, ref)
+            if parts is None:
+                raise UserValueError("errors.previewCache.objectMissing")
+            prefix, name = parts
+        else:
+            ref = ref.removesuffix('.m3u8')
+            if len(ref) != 64 or any(char not in "0123456789abcdef" for char in ref):
+                raise UserValueError("errors.previewCache.objectMissing")
+            prefix, name = _identifier(code)[:16], ref + '.source.json'
+        compact = self.cache.root / "p" / prefix / name
         legacy = self.cache.folder("preview:" + code) / name
         return compact, legacy
 
@@ -56,7 +90,7 @@ class PreviewCache:
                  media_type: str = "") -> str:
         if not public_https_url(url):
             raise UserValueError("errors.previewCache.sourceUnavailable")
-        ref = hashlib.sha256((identity or url).encode()).hexdigest()
+        ref = _identifier(identity or url)
         path, _legacy = self._source_paths(code, ref)
         value = {"url": url, "playlist": playlist if playlist is not None else urlsplit(url).path.lower().endswith(".m3u8")}
         if media_type == 'video/mp4':
@@ -70,26 +104,31 @@ class PreviewCache:
         return ref
 
     def source(self, code: str, ref: str) -> dict:
-        ref = ref.removesuffix(".m3u8")
-        if len(ref) != 64 or any(char not in "0123456789abcdef" for char in ref):
-            raise UserValueError("errors.previewCache.objectMissing")
         # 升级前登记的来源还在旧布局里，先读新布局，没有再读旧的；新登记一律写新布局。
         compact, legacy = self._source_paths(code, ref)
         try:
-            return json.loads(compact.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return json.loads(legacy.read_text(encoding="utf-8"))
+            raw = compact.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raw = legacy.read_text(encoding="utf-8")
+        source = json.loads(raw)
+        if (not isinstance(source, dict) or type(source.get('playlist')) is not bool
+                or not isinstance(source.get('url'), str) or not public_https_url(source['url'])
+                or source.get('media_type', '') not in ('', 'video/mp4')):
+            raise UserValueError('errors.previewCache.objectMissing')
+        return source
 
     def playlist(self, code: str, ref: str, fetch) -> bytes:
         url = self.source(code, ref)["url"]
         def download():
             body = fetch(url)
-            if not body.decode("utf-8").removeprefix(chr(0xFEFF)).lstrip().startswith("#EXTM3U"):
+            if not _valid_manifest(body):
                 raise UserValueError("errors.previewCache.manifestNotFetched")
             return body
-        generation = hashlib.sha256(url.encode()).hexdigest()
+        generation = _identifier(url)
         body = self.cache.bytes(f"preview:{code}:{ref}:playlist:{generation}", download,
                                 ttl=PLAYLIST_REFRESH_SECONDS)
+        if not _valid_manifest(body):
+            raise UserValueError("errors.previewCache.manifestNotFetched")
         def register(source, nested):
             item = self.register(code, source, playlist=nested)
             return f"/jav-preview/{code}/{item}{'.m3u8' if nested else ''}"

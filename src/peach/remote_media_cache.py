@@ -12,6 +12,7 @@ from filelock import FileLock, Timeout
 from starlette.background import BackgroundTask
 from starlette.responses import Response, StreamingResponse
 
+from . import native_stream
 from .fsutil import atomic_path, atomic_write_text
 from .streaming import BufferedFileResponse
 from .user_messages import UserFacingError, UserOSError, nested_message
@@ -57,6 +58,14 @@ def cache_for(contract):
                             capacity_guard=getattr(contract, 'capacity_guard', None))
 
 
+class _StoredRange(BufferedFileResponse):
+    """原请求的字节范围已经选定缓存片段，文件的第一个字节就是该段的起点。"""
+
+    async def __call__(self, scope, receive, send):
+        headers = [(name, value) for name, value in scope['headers'] if name.lower() not in (b'range', b'if-range')]
+        await super().__call__({**scope, 'headers': headers}, receive, send)
+
+
 class RemoteMediaCache:
     """身份键不含签名 URL；磁盘命中无需重新解析来源。"""
 
@@ -99,18 +108,19 @@ class RemoteMediaCache:
         path, metadata = found
         response_headers = {**metadata["headers"], "cache-control": "private, no-cache",
                             **(headers or {}), **MEDIA_SECURITY_HEADERS}
-        if metadata["status"] == 200:
-            response_headers.pop("content-length", None)
-            # 落盘的关注条目照本地片子送：读块走送流自己的线程，断开就停读。
-            return BufferedFileResponse(path, media_type=response_headers.pop("content-type", None),
-                                        headers=response_headers)
-        if request.method == "HEAD":
-            return Response(status_code=206, headers=response_headers)
-        def body():
-            with path.open("rb") as handle:
-                while chunk := handle.read(1024 * 1024):
-                    yield chunk
-        return StreamingResponse(body(), status_code=206, headers=response_headers)
+        try:
+            known = path.stat()
+        except OSError:
+            return None
+        if known.st_size != metadata['size'] or metadata.get('status') not in (200, 206):
+            return None
+        source = native_stream.source(path, known, 0, self.root)
+        state = getattr(getattr(request, 'scope', {}).get('app'), 'state', None)
+        response_headers.pop('content-length', None)
+        body = _StoredRange if metadata['status'] == 206 else BufferedFileResponse
+        return body(path, media_type=response_headers.pop('content-type', None), status_code=metadata['status'],
+                    headers=response_headers, stat_result=known, native_source=source,
+                    registry=getattr(state, 'stream_sessions', None))
 
     def stream(self, key: str, request, fetch, *, headers=None, on_complete=None):
         """流式写入不等待整片下载；中断、长度不符与错误页不成为缓存命中。"""
@@ -246,7 +256,7 @@ class RemoteMediaCache:
     def stored_bytes(self, key: str) -> bytes | None:
         """读取已完整安装的图片字节，未命中时由调用方决定来源读取。"""
         path = self._slot(key).with_suffix('.data')
-        return path.read_bytes() if path.is_file() and path.stat().st_size > 0 else None
+        return native_stream.read_local_artifact(path) if path.is_file() and path.stat().st_size > 0 else None
 
     def bytes(self, key: str, fetch, *, ttl: int | None = None, on_stale=None) -> bytes:
         """图片与清单复用原子文件及跨进程锁；on_stale 登记过期副本的后续刷新。"""
@@ -255,17 +265,17 @@ class RemoteMediaCache:
         def fresh():
             return path.is_file() and path.stat().st_size > 0 and (ttl is None or time.time() - path.stat().st_mtime < ttl)
         if fresh():
-            return path.read_bytes()
+            return native_stream.read_local_artifact(path)
         if on_stale is not None and path.is_file() and path.stat().st_size > 0:
             on_stale()
-            return path.read_bytes()
+            return native_stream.read_local_artifact(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(path.with_suffix(".lock")):
             if fresh():
-                return path.read_bytes()
+                return native_stream.read_local_artifact(path)
             if failed.is_file() and time.time() - failed.stat().st_mtime < 3600:
                 if path.is_file():
-                    return path.read_bytes()
+                    return native_stream.read_local_artifact(path)
                 raise RemoteMediaUnavailable("errors.remoteMediaCache.unavailable")
             self._check_capacity()
             try:
@@ -275,7 +285,7 @@ class RemoteMediaCache:
             except Exception:
                 failed.write_bytes(b"")
                 if path.is_file():
-                    return path.read_bytes()
+                    return native_stream.read_local_artifact(path)
                 raise
             self._check_capacity()
             with atomic_path(path) as temporary:

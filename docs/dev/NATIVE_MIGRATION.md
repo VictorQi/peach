@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:770427de3802 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:5b7c4d50f12c -->
 
 # Peach Native migration matrix
 
@@ -38,7 +38,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Original UI verified |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
-| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Want list, releases, discovery, catalog, details and reviews verified in the original UI (11/16) |
+| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Details, images, previews and earlier paths verified in the original UI (15/16) |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Pending analysis |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
@@ -253,3 +253,9 @@ The library detail page displays the same samples in the same order after restar
 The original page looks up the full catalog number locally, searches using the provider's spelling and verifies both the returned number and the provider's work ID. A search for `LUXU-891` can identify `259LUXU-891`. Reviews and retries use the confirmed ID. Conflicts prevent reuse of old previews and reviews. Transient failures can reuse comments for the same identity.
 
 `peach-catalog` validates input and preview evidence, selects the latest matching row and want state, and projects headings and paginated reviews. For reviews without IDs, the body, author, timestamp, score and occurrence on the page form a stable key. `tests/test_native_work_detail.py` compares two temporary ledgers, loopback responses and authenticated original pages across stale entries, pagination and reloads. Python retains requests, provider ID resolution, official alternatives, portraits, tags, caches and read connections. Restore the previous frontend, service and extension together to roll back without a migration.
+
+## Remote stills and preview playback
+
+In the original detail page, select a still, open a synthetic 12-second trailer, play, pause, seek to about 7.2 seconds and close it. GET and HEAD agree on object sizes. Images use complete validators, while preview ranges match the source bytes. A stable reference with a new source URL cannot reuse the previous video.
+
+`peach-catalog` checks image formats, source references, preview types and playlists. Full files and individual ranges use the Rust reader on cache hits. Each saved range starts at its own first byte and retains the original content range. `tests/test_native_work_media.py` compares two isolated data sets, byte ranges, reloads, invalid manifests, damaged source records and 512 version combinations. Python retains authorization, provider requests, streaming capture, playlist rewriting and cache publication. The earlier URL keys and directory layout remain readable. Restore the previous service and extension to roll back without a schema change.

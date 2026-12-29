@@ -1510,12 +1510,21 @@ def jav_image(request: Request, code: str, image: str = "cover", args: dict[str,
         body, max_age = source_image(request.app.state.web_contract, {"code": code, "image": image}, **options)
     except (ValueError, OSError):
         return Response(status_code=404, headers={"cache-control": "no-store"})
-    media_type = sniff(body)
-    if media_type not in _JAV_IMAGE_TYPES:
-        return Response(status_code=404, headers={"cache-control": "no-store"})
-    headers = {"etag": f'"{hashlib.sha256(body).hexdigest()[:32]}"',
-               "cache-control": f"private, max-age={max_age}"}
-    if headers["etag"] in request.headers.get("if-none-match", ""):
+    condition = request.headers.get('if-none-match', '')
+    if module := native_stream.extension():
+        info = module.preview_image(body, condition)
+        if info is None:
+            return Response(status_code=404, headers={"cache-control": "no-store"})
+        media_type, tag, matched = info
+    else:
+        media_type = sniff(body)
+        if media_type not in _JAV_IMAGE_TYPES:
+            return Response(status_code=404, headers={"cache-control": "no-store"})
+        tag = f'"{hashlib.sha256(body).hexdigest()[:32]}"'
+        matched = any(part.strip() == '*' or part.strip().removeprefix('W/') == tag
+                      for part in condition.split(','))
+    headers = {"etag": tag, "cache-control": f"private, max-age={max_age}"}
+    if matched:
         return Response(status_code=304, headers=headers, background=background)
     return Response(b"" if request.method == "HEAD" else body, media_type=media_type,
                     headers={**headers, "content-length": str(len(body))}, background=background)
@@ -1529,6 +1538,7 @@ def _jav_preview_target(url: str) -> ResolvedFollowMedia:
 
 @router.api_route("/jav-preview/{code}/{ref}", methods=["GET", "HEAD"])
 def jav_preview(request: Request, code: str, ref: str, args: dict[str, str] = Depends(require_auth)):
+    from .preview_cache import media_key
     from .web_jav_detail import detail_code
     from .preview_transport import open_preview_upstream
     cache = cache_for(request.app.state.web_contract)
@@ -1561,13 +1571,16 @@ def jav_preview(request: Request, code: str, ref: str, args: dict[str, str] = De
         def media():
             response = upstream(request.method, target, request.headers)
             if source.get('media_type') == 'video/mp4':
-                kind = response.headers.get('content-type', '').split(';')[0].lower()
-                if kind not in {'video/mp4', 'application/octet-stream', 'binary/octet-stream'}:
+                value = response.headers.get('content-type', '')
+                module = native_stream.extension()
+                valid = (module.preview_mp4(value) if module is not None else
+                         value.partition(';')[0].strip().lower() in {'video/mp4', 'application/octet-stream', 'binary/octet-stream'})
+                if not valid:
                     response.close()
                     raise FollowProxyError('video preview response is not a video')
                 response.headers['content-type'] = 'video/mp4'
             return response
-        return cache.stream(f"preview:{code}:{ref}", request, media)
+        return cache.stream(media_key(code, ref, url), request, media)
     except (ValueError, OSError, FollowProxyError, httpx.HTTPError):
         return Response(status_code=404, headers={"cache-control": "no-store"})
 

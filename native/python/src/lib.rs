@@ -12,6 +12,7 @@ mod lists;
 mod organize;
 mod personal;
 mod player;
+mod preview;
 mod relations;
 mod release;
 mod releases;
@@ -565,6 +566,16 @@ mod _peach_native {
     use super::player::reveal_target;
     #[pymodule_export]
     use super::player::vlc_snapshot;
+    #[pymodule_export]
+    use super::preview::preview_image;
+    #[pymodule_export]
+    use super::preview::preview_mp4;
+    #[pymodule_export]
+    use super::preview::preview_playlist_valid;
+    #[pymodule_export]
+    use super::preview::preview_ref;
+    #[pymodule_export]
+    use super::preview::preview_source;
     #[pymodule_export]
     use super::relations::edit_disposal;
     #[pymodule_export]
