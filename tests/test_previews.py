@@ -664,14 +664,14 @@ class ImageSourceGenerationTests(unittest.TestCase):
         replacement = self.root / 'replacement.png'
         Image.new('RGB', (24, 24), 'blue').save(replacement)
         replacement_bytes = replacement.read_bytes()
-        save = Image.Image.save
+        save = previews.picture.write_thumbnail
         for kind in ('photo', 'derived'):
             with self.subTest(kind=kind):
                 Image.new('RGB', (24, 24), 'red').save(self.source)
                 def changing_save(image, target, *args, **kwargs):
                     save(image, target, *args, **kwargs)
                     self.source.write_bytes(replacement_bytes)
-                with mock.patch.object(Image.Image, 'save', changing_save):
+                with mock.patch.object(previews.picture, 'write_thumbnail', changing_save):
                     if kind == 'photo':
                         service = previews.PhotoThumbnailService(self.root / 'photos')
                         with self.assertRaises(PreviewUnavailable):

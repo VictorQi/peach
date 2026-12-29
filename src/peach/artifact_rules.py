@@ -18,11 +18,12 @@ def fingerprint(source) -> dict:
 
 
 def current(path: Path, rule: str = PREVIEWS, *, source=None, source_required: bool = False,
-            allow_unavailable_source: bool = False, check_source: bool = True) -> bool:
+            allow_unavailable_source: bool = False, check_source: bool = True,
+            rule_path: Path | None = None) -> bool:
     try:
         if not path.is_file():
             return False
-        saved = Path(str(path) + '.rule').read_text(encoding='utf-8')
+        saved = (rule_path or Path(str(path) + '.rule')).read_text(encoding='utf-8')
         if source is None and saved == rule:
             return not source_required
         record = json.loads(saved)
@@ -51,14 +52,16 @@ def current(path: Path, rule: str = PREVIEWS, *, source=None, source_required: b
         return False
 
 
-def remember(path: Path, rule: str = PREVIEWS, *, source=None, source_fingerprint=None) -> bool:
+def remember(path: Path, rule: str = PREVIEWS, *, source=None, source_fingerprint=None,
+             rule_path: Path | None = None) -> bool:
     """来源代际仍匹配生成前的记录才登记，不将旧图认作新源产物。"""
+    rule_path = rule_path or Path(str(path) + '.rule')
     if source is None:
-        atomic_write_text(Path(str(path) + '.rule'), rule)
+        atomic_write_text(rule_path, rule)
         return True
     expected = source_fingerprint if source_fingerprint is not None else fingerprint(source)
     if expected != fingerprint(source):
         return False
-    atomic_write_text(Path(str(path) + '.rule'), json.dumps(
+    atomic_write_text(rule_path, json.dumps(
         {'rule': rule, 'source': expected, 'artifact': fingerprint(path)}, ensure_ascii=False))
     return True

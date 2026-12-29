@@ -1,5 +1,5 @@
 """媒体库按持久身份分组，来源与挂载归存储根目录。"""
-from . import media_identity
+from . import media_identity, native_stream
 
 LIBRARY_ICONS = frozenset({"hard-drive", "database", "heart", "star", "tags", "115", "pikpak",
                          "heart-hand", "flame", "cherry", "gem", "crown", "shirt", "footprints",
@@ -11,6 +11,12 @@ LIBRARY_ICONS = frozenset({"hard-drive", "database", "heart", "star", "tags", "1
 
 def libraries(config):
     catalog, stored = media_identity.catalog(config)
+    if module := native_stream.extension():
+        groups = module.library_groups(catalog, stored, LIBRARY_ICONS)
+        for group in groups:
+            stages = media_identity.library_stages(catalog[group["id"]])
+            group["stages"] = sorted(stages, key=media_identity.STAGES.index)
+        return groups
     groups = {}
     for root_id, root in stored.items():
         groups.setdefault(root["library_id"], []).append({**root, "root_id": root_id})

@@ -55,7 +55,18 @@ describe('首次运行页', { skip: origin && media && dataRoot ? false : '只�
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
 
       // 加载：题目到齐后表单出现，等待态结束，页面不横向溢出。
-      await page.getByRole('button', { name: '添加文件夹', exact: true }).waitFor();
+      if (process.platform === 'win32') {
+        await page.getByRole('button', { name: '添加文件夹', exact: true }).waitFor();
+      } else {
+        // 源码服务没有桌面目录选择器，先显示手工输入。
+        const path = page.getByRole('textbox', { name: '文件夹路径', exact: true });
+        const add = page.getByRole('button', { name: '添加并开始', exact: true });
+        await path.waitFor();
+        assert.equal(await path.inputValue(), '');
+        assert.equal(await add.isEnabled(), false);
+        await path.fill(media);
+        assert.equal(await add.isEnabled(), true);
+      }
       const screenshots = resolve('..', 'build', 'agent-verification', 'library-import');
       await mkdir(screenshots, { recursive: true });
       for (const size of VIEWPORTS) {

@@ -1,0 +1,32 @@
+[package]
+name = "peach-python"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "_peach_native"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+peach-avatarpick = { path = "../avatarpick" }
+peach-scrape = { path = "../scrape" }
+peach-sidecar = { path = "../sidecar" }
+peach-repair = { path = "../repair" }
+peach-organize = { path = "../organize" }
+peach-cleanup = { path = "../cleanup" }
+peach-edit = { path = "../edit" }
+peach-personal = { path = "../personal" }
+peach-scan = { path = "../scan" }
+peach-jobs = { path = "../jobs" }
+peach-catalog = { path = "../catalog" }
+peach-playback = { path = "../playback" }
+peach-read = { path = "../read" }
+peach-picture = { path = "../picture" }
+pyo3 = { version = "=0.30.1", features = ["abi3-py314", "generate-import-lib"] }
+
+[build-dependencies]
+pyo3-build-config = "=0.30.1"

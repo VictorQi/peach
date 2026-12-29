@@ -166,16 +166,18 @@ export function OrganizeCard(
       title: t('cleanup:tools.organize'), body: APPLY_BODY(name, sent.path), confirmLabel: t('cleanup:tools.organize'),
       /* 确认执行时保存该来源的模板。 */
       onConfirm: async () => {
-        await job.start.mutateAsync({ kind: 'apply', request: sent });
+        await job.start.mutateAsync({ kind: 'apply', request: sent, token: plan.token });
         void rememberTemplates({
           ...(data?.templates ?? {}), [sent.location]: { file: sent.file_template, dir: sent.dir_template },
         });
       },
     });
   };
+  // Older servers can supply a display label instead of a journal file name.
+  const batch = data?.last_batch && /^organize-[^/\\]+\.json$/.test(data.last_batch) ? data.last_batch : undefined;
   const runRollback = () => void confirmModal({
     title: t('cleanup:organize.rollbackTitle'), body: ROLLBACK_BODY, confirmLabel: t('cleanup:organize.rollbackConfirm'),
-    onConfirm: () => job.start.mutateAsync({ kind: 'rollback' }),
+    onConfirm: () => job.start.mutateAsync({ kind: 'rollback', batch }),
   });
 
   /* 这张卡上的结论只有一句：跑着的那一趟、这次跟完的那一趟、刚出的预览，按新旧取最新。 */

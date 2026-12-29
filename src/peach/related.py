@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import interface_text
+from . import interface_text, native_stream
 
 
 KINDS = ("creator", "performer", "series", "studio", "tag")
@@ -98,6 +98,25 @@ class _Entry:
     redundancy: float = 0.0
 
 
+def _native_ranking(module, source, pool, want, seed, diversity):
+    def feature(row):
+        groups = row.get("entities") or {}
+        return (int(row["id"]), int(row["year"]) if row.get("year") else None,
+                float(row["duration"]) if row.get("duration") else None,
+                [list(groups.get(kind) or ()) for kind in KINDS])
+
+    reasons = dict(REASON_CODES)
+    selected = module.rank_related(feature(source), [feature(row) for row in pool], want, seed, diversity)
+    result = []
+    for index, score, rank, why, shared in selected:
+        item = pool[index]
+        codes = [reasons[KINDS[kind]] for kind in why]
+        item.update(why=" · ".join(map(reason_text, codes)), why_codes=codes, shared_tags=shared,
+                    related_score=round(score, 4), ranking_score=round(rank, 4))
+        result.append(item)
+    return result
+
+
 def rank_related(source: Mapping, candidates: Iterable[Mapping], limit: int,
                  *, seed: str | None = None, diversity: float = 0.22,
                  order_by: str | None = None, descending: bool = True,
@@ -114,6 +133,8 @@ def rank_related(source: Mapping, candidates: Iterable[Mapping], limit: int,
     source_id = int(source["id"])
     pool = [dict(candidate) for candidate in candidates
             if int(candidate["id"]) != source_id]
+    if not order_by and relevance_for is None and (module := native_stream.extension()):
+        return _native_ranking(module, source, pool, want, seed or str(source_id), diversity)
     weights = _idf([source, *pool])
     source_feature = _feature(source)
     stable_seed = seed or str(source_id)

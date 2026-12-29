@@ -1,4 +1,4 @@
-<!-- translated-from: THIRD_PARTY_NOTICES.zh-CN.md sha256:17696a568acf -->
+<!-- translated-from: THIRD_PARTY_NOTICES.zh-CN.md sha256:812c4f56f071 -->
 
 # Third-party notices
 
@@ -8,9 +8,19 @@ Peach is licensed under the GNU Affero General Public License v3.0 or later ([LI
 
 This file lists names, licenses and purposes only. Exact versions are pinned in the manifests and lock files: [pyproject.toml](pyproject.toml) and [uv.lock](uv.lock), [frontend/package.json](frontend/package.json) and its lock file, the root [package.json](package.json) and its lock file, [tools/amane-bridge/pyproject.toml](tools/amane-bridge/pyproject.toml), [resources/ocr/environment/pyproject.toml](resources/ocr/environment/pyproject.toml), and the tool manifests under [scripts/](scripts/) (`ffmpeg-sources.json`, `untrunc-sources.json`, `cloudflared-windows.json`, `sparkle-macos.json`). Source code copied verbatim into this repository is identified by the commit or hashes in its `ORIGIN.md`. Where the license texts live is listed in the [last section](#license-texts). 简体中文: [THIRD_PARTY_NOTICES.zh-CN.md](THIRD_PARTY_NOTICES.zh-CN.md)
 
-## Rust media worker
+## Rust media worker and playback extension
 
-Direct dependencies are [Tokio](https://crates.io/crates/tokio) under MIT, and [Serde](https://crates.io/crates/serde), [serde_json](https://crates.io/crates/serde_json), [image](https://crates.io/crates/image) and [regex-automata](https://crates.io/crates/regex-automata) under MIT or Apache-2.0. [Cargo.lock](Cargo.lock) records versions and sources. The Windows build collects the target packages' license and copyright texts in `tools/native/THIRD_PARTY_NATIVE.txt` alongside the worker, including transitive dependencies and Unicode notices.
+Direct dependencies are [Tokio](https://crates.io/crates/tokio) under MIT, and [Serde](https://crates.io/crates/serde), [serde_json](https://crates.io/crates/serde_json), [image](https://crates.io/crates/image) and [regex-automata](https://crates.io/crates/regex-automata) under MIT or Apache-2.0. [Cargo.lock](Cargo.lock) records versions and sources. The Windows build collects the target packages' license and copyright texts in `tools/native/THIRD_PARTY_NATIVE.txt` alongside the native components, including transitive dependencies and Unicode notices.
+
+The playback extension uses [PyO3](https://crates.io/crates/pyo3) and [pyo3-build-config](https://crates.io/crates/pyo3-build-config) under MIT or Apache-2.0, [cap-std](https://crates.io/crates/cap-std) under Apache-2.0 with the LLVM exception, Apache-2.0 or MIT, and [winapi-util](https://crates.io/crates/winapi-util) on Windows under the Unlicense or MIT.
+
+The image extension uses [webpx](https://crates.io/crates/webpx) under MIT or Apache-2.0 and [libwebp-sys](https://crates.io/crates/libwebp-sys) under MIT. Bundled notices include the BSD license and patent grant for [libwebp](https://chromium.googlesource.com/webm/libwebp/). Version-specific license copies are in the [picture module](native/picture/notices/).
+
+Subtitles use [encoding_rs](https://crates.io/crates/encoding_rs) under MIT or Apache-2.0 together with the BSD-3-Clause license for WHATWG data, and [regex-automata](https://crates.io/crates/regex-automata) under MIT or Apache-2.0. Their license files are included in `THIRD_PARTY_NATIVE.txt`.
+
+Local DASH previews use [roxmltree](https://crates.io/crates/roxmltree) under MIT or Apache-2.0.
+
+External playback uses [hmac](https://crates.io/crates/hmac) and [sha2](https://crates.io/crates/sha2) under MIT or Apache-2.0.
 
 ## Python runtime dependencies
 

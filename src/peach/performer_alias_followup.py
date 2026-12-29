@@ -753,6 +753,44 @@ def _owners(connection: sqlite3.Connection, *, allow_creator: bool = False) -> d
     return owners
 
 
+def _alias_plan(module, have, candidates):
+    checks = [(key, bool(reason), bool(others)) for _, key, reason, others in candidates]
+    if module is not None:
+        return module.alias_plan(have, checks)
+    actions = []
+    for key, rejected, taken in checks:
+        if rejected:
+            actions.append("skip")
+        elif key in have:
+            actions.append("have")
+        elif taken:
+            actions.append("taken")
+        else:
+            have.add(key)
+            actions.append("write")
+    return actions
+
+
+def _write_aliases(module, connection, entity_id, batch, writes):
+    # Never commit unrelated caller work. FAIL triggers can interrupt even a single statement.
+    encoded = json.dumps(writes, ensure_ascii=False)
+    connection.execute("SAVEPOINT picker_aliases")
+    try:
+        if module is not None:
+            module.alias_write(connection, entity_id, batch, encoded)
+        else:
+            connection.execute(
+                "INSERT OR IGNORE INTO entity_alias(entity_id,alias,normalized_alias,source,confidence) "
+                "SELECT ?1,json_extract(value,'$[0]'),json_extract(value,'$[1]'),?2,1.0 FROM json_each(?3)",
+                (entity_id, batch, encoded))
+    except BaseException:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK TO picker_aliases")
+            connection.execute("RELEASE picker_aliases")
+        raise
+    connection.execute("RELEASE picker_aliases")
+
+
 def land(connection: sqlite3.Connection, entity_id: int, expected_name: str, site: str,
          url: str, names: list[str], batch: str, *, allow_latin: bool = False,
          allow_creator: bool = False) -> list[dict]:
@@ -763,6 +801,11 @@ def land(connection: sqlite3.Connection, entity_id: int, expected_name: str, sit
     """
     base = {"entity_id": entity_id, "canonical_name": expected_name, "site": site,
             "page": url, "batch": ""}
+    from . import native_stream
+
+    module = native_stream.extension()
+    if not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")
     current = _names(connection, entity_id, allow_creator=allow_creator)
     if current is None:
         return [{**base, "alias": name, "action": GONE, "detail": _said("detail.gone")}
@@ -772,16 +815,20 @@ def land(connection: sqlite3.Connection, entity_id: int, expected_name: str, sit
                  "detail": _said("detail.renamed", name=current[0])} for name in names]
     have = {normalize_entity_name(name) for name in [current[0], *current[1]]}
     owners, rows = _owners(connection, allow_creator=allow_creator), []
+    candidates, writes = [], []
     for name in dict.fromkeys(names):
         reason = rejection(name)
         if allow_latin and reason == ROMAJI:
             reason = latin_rejection(name, names[0])
         others = sorted(owners.get(match_key(name), set()) - {entity_id})
-        if reason:
+        candidates.append((name, normalize_entity_name(name), reason, others))
+    actions = _alias_plan(module, have, candidates)
+    for (name, key, reason, others), action in zip(candidates, actions, strict=True):
+        if action == "skip":
             rows.append({**base, "alias": name, "action": SKIP, "detail": reason})
-        elif normalize_entity_name(name) in have:
+        elif action == "have":
             rows.append({**base, "alias": name, "action": HAVE, "detail": _said("detail.have")})
-        elif others:
+        elif action == "taken":
             owner = connection.execute("SELECT canonical_name FROM entity WHERE id=?",
                                        (others[0],)).fetchone()
             # `owner` 与 `listed` 给合并判定看，不进复核产物：占用者恰好一条才算得清是哪一对，
@@ -790,15 +837,14 @@ def land(connection: sqlite3.Connection, entity_id: int, expected_name: str, sit
                          "detail": _said("detail.taken", owner=owner[0] if owner else "", entity=others[0]),
                          "owner": others[0] if len(others) == 1 else 0,
                          "listed": names.index(name)})
-        else:
-            connection.execute(
-                "INSERT OR IGNORE INTO entity_alias(entity_id,alias,normalized_alias,source,"
-                "confidence) VALUES(?,?,?,?,1.0)",
-                (entity_id, name, normalize_entity_name(name), batch))
-            have.add(normalize_entity_name(name))
-            owners.setdefault(match_key(name), set()).add(entity_id)
+        elif action == "write":
+            writes.append((name, key))
             rows.append({**base, "alias": name, "action": WRITE, "batch": batch,
                          "detail": _said("detail.listed", site=site)})
+        else:
+            raise ValueError("unknown alias verdict")
+    if writes:
+        _write_aliases(module, connection, entity_id, batch, writes)
     return rows
 
 

@@ -96,15 +96,20 @@ def status(runs) -> dict:
 
     详细原因只在任务卡上写，这里的 `error` 供「需要处理」判断与排查，不另起一套说法。
     """
-    from . import face_match
+    from . import face_match, native_stream
 
     latest = runs.query(task_key=TASK_KEY, limit=1)
     last = latest[0] if latest else None
     present = all(face_detect.bundled_model(module.MODEL_PATH.name, module.MODEL_SHA256) is not None
                   or module.MODEL_PATH.is_file() for module in (face_detect, face_match))
-    if last is not None and last.active:
+    module = native_stream.extension()
+    active = last is not None and last.active
+    failed = last is not None and last.status == "failed"
+    if module is not None:
+        state = module.avatar_model(active, failed, present)
+    elif active:
         state = "downloading"
-    elif last is not None and last.status == "failed":
+    elif failed:
         state = "failed"
     else:
         state = "ready" if present else "missing"

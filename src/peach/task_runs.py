@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
-from . import interface_text, task_outcomes, task_stages
+from . import interface_text, native_stream, task_outcomes, task_stages
 from .jobs import TaskRunConflict, process_alive, process_matches
 from .repository import LedgerDatabase
 
@@ -319,6 +319,45 @@ def _row(row: sqlite3.Row) -> TaskRun:
     )
 
 
+def _queue(keys, depth):
+    if module := native_stream.extension():
+        return module.task_queue(keys, depth, MAX_FOLLOWUP_DEPTH, MAX_FOLLOWUPS)
+    if depth > MAX_FOLLOWUP_DEPTH:
+        return [], 0, 0, len(keys)
+    selected = {}
+    for index, key in enumerate(keys):
+        if key:
+            selected.setdefault(key, index)
+    return (list(selected.values())[:MAX_FOLLOWUPS], len(keys) - len(selected),
+            max(0, len(selected) - MAX_FOLLOWUPS), 0)
+
+
+_IF_AVAILABLE = (" ON CONFLICT(mutex_key) WHERE mutex_key IS NOT NULL AND status IN ('pending','running')"
+                 " DO NOTHING RETURNING id")
+
+
+def _open_run(connection, values):
+    if module := native_stream.extension():
+        return module.task_insert(connection, values)
+    row = connection.execute(
+        "INSERT INTO task_run(task_key,trigger,status,mutex_key,pid,host,"
+        "started_at,heartbeat_at,progress_current,progress_total,"
+        "progress_label,progress_code,progress_params,result_summary) "
+        "VALUES(?,?,'running',?,?,?,?,?,0,?,?,?,?,?)" + _IF_AVAILABLE, values).fetchone()
+    return int(row[0]) if row else None
+
+
+def _enqueue(connection, values):
+    if module := native_stream.extension():
+        return module.task_followup(connection, values)
+    row = connection.execute(
+        "INSERT INTO task_run(task_key,trigger,status,mutex_key,pid,host,"
+        "heartbeat_at,progress_label,progress_code,progress_params,result_summary,"
+        "parent_run_id,root_run_id,followup_key,followup_depth) "
+        "VALUES(?,?,'pending',?,?,?,?,?,?,?,'{}',?,?,?,?)" + _IF_AVAILABLE, values).fetchone()
+    return int(row[0]) if row else None
+
+
 class TaskRunStore:
     """`task_run` 的唯一写入口。
 
@@ -339,6 +378,23 @@ class TaskRunStore:
         #: 进度正写不进去的那几轮。一段连续失败只记一条 warning，写进去一次就清掉。
         self._progress_failing: set[int] = set()
         self.finish_retry_delays = FINISH_RETRY_DELAYS
+        self._snapshot = threading.local()
+
+    @contextmanager
+    def snapshot(self):
+        """一页的活动、历史、父子关系和总量在同一份 WAL 视图下读取。"""
+        current = getattr(self._snapshot, "connection", None)
+        if current is not None:
+            yield current
+            return
+        with self.database.read_connection() as connection:
+            connection.execute("BEGIN")
+            self._snapshot.connection = connection
+            try:
+                yield connection
+            finally:
+                del self._snapshot.connection
+
 
     def available(self) -> bool:
         """这本账本上有没有 `task_run` 表。
@@ -379,22 +435,28 @@ class TaskRunStore:
             waiting = run_progress("waitingForUpdate")
             label, code, params = waiting["label"], waiting["code"], waiting["params"]
         with self.database.write_transaction(notify=False) as connection:
-            connection.execute(
-                "UPDATE task_run SET status='pending',pid=0,progress_label=?,progress_code=?,"
-                "progress_params=?,result_summary=? WHERE id=? AND status='running'",
-                (_text(label, code), *_coded(code, params),
-                 json.dumps({'paused_for_update': True} if paused_for_update else {}), run_id))
+            values = (_text(label, code), *_coded(code, params),
+                      json.dumps({'paused_for_update': True if paused_for_update else None}), run_id)
+            if module := native_stream.extension():
+                module.task_transition(connection, "suspend", [], values)
+            else:
+                connection.execute(
+                    "UPDATE task_run SET status='pending',pid=0,progress_label=?,progress_code=?,"
+                    "progress_params=?,result_summary=json_patch(result_summary,?) WHERE id=? AND status='running'", values)
 
     def _resume(self, run_id, task_key):
         if run_id is None or not self.enabled:
             return None
         with self.database.write_transaction(notify=False) as connection:
-            cursor = connection.execute(
-                "UPDATE task_run SET status='running',pid=?,host=?,heartbeat_at=?,result_summary='{}' "
-                "WHERE id=? AND task_key=? AND status='pending' "
-                "AND json_extract(result_summary,'$.paused_for_update')=1",
-                (os.getpid(), self.host, stamp(), run_id, task_key))
-        return self.get(run_id) if cursor.rowcount else None
+            values = (os.getpid(), self.host, stamp(), run_id, task_key)
+            if module := native_stream.extension():
+                done = module.task_transition(connection, "resume", [], values)
+            else:
+                done = connection.execute(
+                    "UPDATE task_run SET status='running',pid=?,host=?,heartbeat_at=?,result_summary=json_remove(result_summary,'$.paused_for_update') "
+                    "WHERE id=? AND task_key=? AND status='pending' "
+                    "AND json_extract(result_summary,'$.paused_for_update')=1", values).rowcount
+        return self.get(run_id) if done else None
 
     def _start(self, task_key: str, *, trigger: str, mutex_key: str | None = None,
                conflict: str = "skip", total: int | None = None,
@@ -415,24 +477,15 @@ class TaskRunStore:
         if not self.enabled:
             return None
         moment = stamp()
-        try:
-            with self.database.write_transaction(notify=False) as connection:
-                cursor = connection.execute(
-                    "INSERT INTO task_run(task_key,trigger,status,mutex_key,pid,host,"
-                    "started_at,heartbeat_at,progress_current,progress_total,"
-                    "progress_label,progress_code,progress_params,result_summary) "
-                    "VALUES(?,?,'running',?,?,?,?,?,0,?,?,?,?,?)",
-                    (task_key, trigger, mutex_key, pid if pid is not None else os.getpid(),
-                     self.host, moment, moment, total, _text(label, code), *_coded(code, params),
-                     json.dumps(summary or {}, ensure_ascii=False)))
-                run_id = int(cursor.lastrowid)
+        values = (task_key, trigger, mutex_key, pid if pid is not None else os.getpid(),
+                  self.host, moment, moment, total, _text(label, code), *_coded(code, params),
+                  json.dumps(summary or {}, ensure_ascii=False))
+        with self.database.write_transaction(notify=False) as connection:
+            run_id = _open_run(connection, values)
+            if run_id is not None:
                 from .task_control import initialize_speed
                 initialize_speed(self, run_id, task_key=task_key)
-        except sqlite3.IntegrityError:
-            if mutex_key is None:
-                # 没声明互斥还撞上约束，说明坏的是别的东西（CHECK、列约束），
-                # 把它当成冲突就是把真故障藏起来。
-                raise
+        if run_id is None:
             blocking = self.blocking(mutex_key)
             if conflict == "raise":
                 raise TaskRunConflict(
@@ -535,7 +588,7 @@ class TaskRunStore:
         delays = list(self.finish_retry_delays)
         while True:
             try:
-                done = self._update_active(run_id, assignments, values, cancelled=status == "cancelled")
+                done = self._update_active(run_id, assignments, values, event=status)
                 break
             except sqlite3.OperationalError as failure:
                 if not delays:
@@ -571,22 +624,15 @@ class TaskRunStore:
         if parent is None:
             return result
         depth = parent.followup_depth + 1
-        if depth > MAX_FOLLOWUP_DEPTH:
-            result["depth_exceeded"] = len(items)
+        keys = [str(item[0]).strip() for item in items]
+        indices, duplicates, truncated, exceeded = _queue(keys, depth)
+        result.update(duplicates=duplicates, truncated=truncated, depth_exceeded=exceeded)
+        if exceeded:
             return result
-        seen: set[str] = set()
-        planned: list[tuple[str, str, str | None, str | None, str | None]] = []
-        for item in items:
-            key, task_key, label, code, params = (*item, None, None)[:5]
-            key = str(key).strip()
-            if not key or key in seen:
-                result["duplicates"] += 1
-                continue
-            seen.add(key)
-            planned.append((key, str(task_key), _text(str(label or ""), code), *_coded(code, params)))
-        if len(planned) > MAX_FOLLOWUPS:
-            result["truncated"] = len(planned) - MAX_FOLLOWUPS
-            planned = planned[:MAX_FOLLOWUPS]
+        planned = []
+        for index in indices:
+            _, task_key, label, code, params = (*items[index], None, None)[:5]
+            planned.append((keys[index], str(task_key), _text(str(label or ""), code), *_coded(code, params)))
         root = parent.root_run_id or parent.id
         moment = stamp()
         from .task_control import initialize_speed
@@ -598,19 +644,11 @@ class TaskRunStore:
                 "UPDATE task_run SET root_run_id=id WHERE id=? AND root_run_id IS NULL",
                 (parent.id,))
             for key, task_key, label, code, params in planned:
-                try:
-                    cursor = connection.execute(
-                        "INSERT INTO task_run(task_key,trigger,status,mutex_key,pid,host,"
-                        "heartbeat_at,progress_label,progress_code,progress_params,result_summary,"
-                        "parent_run_id,root_run_id,followup_key,followup_depth) "
-                        "VALUES(?,?,'pending',?,?,?,?,?,?,?,'{}',?,?,?,?)",
-                        (task_key, parent.trigger, key, os.getpid(), self.host,
-                         moment, label, code, params, parent.id, root, key, depth))
-                except sqlite3.IntegrityError:
-                    # 活跃互斥索引拦下的：同一件事已经在排队或在跑，这一条不必再排。
+                run_id = _enqueue(connection, (task_key, parent.trigger, key, os.getpid(), self.host, moment,
+                                               label, code, params, parent.id, root, key, depth))
+                if run_id is None:
                     result["duplicates"] += 1
                     continue
-                run_id = int(cursor.lastrowid)
                 if on_queued is not None:
                     on_queued(connection, run_id)
                 initialize_speed(self, run_id, parent)
@@ -629,21 +667,13 @@ class TaskRunStore:
         from .task_control import initialize_speed
         from .update_tasks import gate, state_for
         with gate(state_for(self.database.db_path)), self.database.write_transaction(notify=False) as connection:
-            try:
-                # 接续的那一行只说任务名：要做的那一件还没领到，上一轮的条目已经做完。
-                waiting = item_progress(run.task_key)
-                cursor = connection.execute(
-                    "INSERT INTO task_run(task_key,trigger,status,mutex_key,pid,host,"
-                    "heartbeat_at,progress_label,progress_code,progress_params,result_summary,"
-                    "parent_run_id,root_run_id,followup_key,followup_depth) "
-                    "VALUES(?,?,'pending',?,?,?,?,?,?,?,'{}',?,?,?,?)",
-                    (run.task_key, run.trigger, run.followup_key, os.getpid(), self.host,
-                     stamp(), None, *_coded(waiting["code"], waiting["params"]),
-                     run.parent_run_id, run.root_run_id, run.followup_key, run.followup_depth))
-            except sqlite3.IntegrityError:
-                return None
-            run_id = int(cursor.lastrowid)
-            initialize_speed(self, run_id, run)
+            waiting = item_progress(run.task_key)
+            run_id = _enqueue(connection, (
+                run.task_key, run.trigger, run.followup_key, os.getpid(), self.host,
+                stamp(), None, *_coded(waiting["code"], waiting["params"]),
+                run.parent_run_id, run.root_run_id, run.followup_key, run.followup_depth))
+            if run_id is not None:
+                initialize_speed(self, run_id, run)
         return run_id
 
     def claim_followup(self, task_keys, first=()) -> TaskRun | None:
@@ -675,7 +705,7 @@ class TaskRunStore:
                 f"SELECT id,parent_run_id,root_run_id FROM task_run WHERE followup_key IS NOT NULL "
                 f"AND status='pending' AND task_key IN ({marks}) "
                 f"ORDER BY task_key IN ({','.join('?' * len(ahead))}) DESC, id",
-                (*keys, *ahead)).fetchall()
+                (*keys, *ahead))
             row = None
             for candidate in rows:
                 action = requested(self.database.db_path, candidate['id'],
@@ -690,11 +720,15 @@ class TaskRunStore:
             if row is None:
                 return None
             run_id = int(row["id"])
-            cursor = connection.execute(
-                "UPDATE task_run SET status='running',pid=?,host=?,started_at=COALESCE(started_at,?),"
-                "heartbeat_at=? WHERE id=? AND status='pending'",
-                (os.getpid(), self.host, moment, moment, run_id))
-        return self.get(run_id) if cursor.rowcount else None
+            values = (os.getpid(), self.host, moment, moment, run_id)
+            if module := native_stream.extension():
+                done = module.task_claim(connection, values)
+            else:
+                done = connection.execute(
+                    "UPDATE task_run SET status='running',pid=?,host=?,started_at=COALESCE(started_at,?),"
+                    "heartbeat_at=?,result_summary=json_remove(result_summary,'$.paused_for_update') "
+                    "WHERE id=? AND status='pending'", values).rowcount
+        return self.get(run_id) if done else None
 
     def requeue_followups(self) -> list[int]:
         """把停在 `running` 的后继改回 `pending`，服务启动时调用一次。
@@ -723,7 +757,7 @@ class TaskRunStore:
         给了 `limit` 只取最近派出的那么多条，正在跑的另外一条不落：后继按 id 顺序认领，在跑的那条
         往往是最早的，按 id 取最近几条只剩排队的。总数看 `followup_counts`。
         """
-        with self.database.read_connection() as connection:
+        with self.snapshot() as connection:
             if limit is None:
                 rows = connection.execute(
                     f"SELECT {_COLUMNS} FROM task_run WHERE parent_run_id=? ORDER BY id",
@@ -745,16 +779,17 @@ class TaskRunStore:
         return True
 
     def _update_active(self, run_id: int, assignments: list[str],
-                       values: list[object], *, timeout: float | None = None, cancelled: bool = False) -> bool:
-        marks = ",".join(f"'{name}'" for name in ACTIVE_STATUSES)
+                       values: list[object], *, timeout: float | None = None, event: str = "progress") -> bool:
         with self.database.write_transaction(notify=False, timeout=timeout) as connection:
-            cursor = connection.execute(
-                f"UPDATE task_run SET {','.join(assignments)} "
-                f"WHERE id=? AND status IN ({marks})",
-                [*values, run_id])
-            if cancelled and cursor.rowcount:
+            if module := native_stream.extension():
+                done = module.task_transition(connection, event, assignments, [*values, run_id])
+            else:
+                guard = "status='running'" if event == "progress" else "status IN ('pending','running')"
+                done = connection.execute(f"UPDATE task_run SET {','.join(assignments)} WHERE id=? AND {guard}",
+                                          [*values, run_id]).rowcount > 0
+            if done and event == "cancelled":
                 _settle_cancelled_followup(connection, run_id)
-        return cursor.rowcount > 0
+        return done
 
     # -- 启动恢复与回收 ----------------------------------------------------
 
@@ -777,30 +812,44 @@ class TaskRunStore:
             return []
         deadline = datetime.now(timezone.utc) - timedelta(seconds=stale_after)
         recovered: list[int] = []
-        for run in self.query(status="active", limit=1000):
-            if run.followup:
-                continue
-            if run.status == 'pending' and run.result_summary.get('paused_for_update'):
-                from .job_recovery import read
-                recovery = read(self.database.db_path, run.task_key)
-                if recovery.get('status') == 'active' and recovery.get('run_id') == run.id:
-                    continue
-            local = run.host == self.host
-            alive = (local and run.pid is not None and run.pid != os.getpid()
-                     and process_matches(run.pid, run.heartbeat_at or run.started_at, alive=process_alive))
-            beat = _parse(run.heartbeat_at) or _parse(run.started_at)
-            expired = beat is None or beat < deadline
-            if alive or (not local and not expired):
-                continue
-            if local:
-                from .job_recovery import read
-                recovery = read(self.database.db_path, run.task_key)
-                if recovery.get('status') == 'active' and recovery.get('run_id') == run.id:
-                    self.suspend(run.id, **run_progress("waitingForService"))
-                    continue
-            if self.finish(run.id, "interrupted", **run_error("interrupted")):
+        for run in self._recovery_candidates():
+            action = self._recovery_action(run, deadline)
+            if action == "suspend":
+                self.suspend(run.id, **run_progress("waitingForService"))
+            elif action == "interrupt" and self.finish(run.id, "interrupted", **run_error("interrupted")):
                 recovered.append(run.id)
         return recovered
+
+    def _recovery_candidates(self):
+        """按主键推进；每批关掉读连接再逐条检查进程和恢复记录。"""
+        before = None
+        while True:
+            earlier = "" if before is None else " AND id<?"
+            with self.snapshot() as connection:
+                page = connection.execute(
+                    f"SELECT {_COLUMNS} FROM task_run WHERE status IN ('pending','running') "
+                    f"AND COALESCE(followup_key,'')=''{earlier} ORDER BY id DESC LIMIT 500",
+                    () if before is None else (before,)).fetchall()
+            if not page:
+                return
+            before = page[-1]["id"]
+            yield from map(_row, page)
+
+    def _recovery_action(self, run, deadline):
+        from .job_recovery import read
+        local = run.host == self.host
+        waiting = run.status == "pending" and bool(run.result_summary.get("paused_for_update"))
+        alive = (local and run.pid is not None and run.pid != os.getpid()
+                 and process_matches(run.pid, run.heartbeat_at or run.started_at, alive=process_alive))
+        beat = _parse(run.heartbeat_at) or _parse(run.started_at)
+        expired = beat is None or beat < deadline
+        recovery = read(self.database.db_path, run.task_key) if waiting or (local and not alive) else {}
+        saved = recovery.get("status") == "active" and recovery.get("run_id") == run.id
+        if module := native_stream.extension():
+            return module.task_recovery(local, alive, expired, waiting, saved)
+        if alive or (not local and not expired) or (waiting and saved):
+            return "keep"
+        return "suspend" if local and saved else "interrupt"
 
     def prune(self, task_key: str, keep: int = DEFAULT_KEEP, *, keep_errors: bool = False,
               failed_days: float | None = FAILED_FOLLOWUP_DAYS) -> int:
@@ -857,7 +906,9 @@ class TaskRunStore:
     # -- 查询 --------------------------------------------------------------
 
     def get(self, run_id: int) -> TaskRun | None:
-        with self.database.read_connection() as connection:
+        if not 1 <= run_id < 2**63:
+            return None
+        with self.snapshot() as connection:
             row = connection.execute(
                 f"SELECT {_COLUMNS} FROM task_run WHERE id=?", (run_id,)).fetchone()
         return _row(row) if row else None
@@ -876,7 +927,7 @@ class TaskRunStore:
         if limit is not None:
             sql += " LIMIT ?"
             params += (limit,)
-        with self.database.read_connection() as connection:
+        with self.snapshot() as connection:
             rows = connection.execute(sql, params).fetchall()
         return [_row(row) for row in rows]
 
@@ -900,7 +951,7 @@ class TaskRunStore:
                      "UNION SELECT f.ancestor, t.id, t.status FROM task_run t JOIN family f ON t.parent_run_id=f.id) "
                      "SELECT ancestor, id, status FROM family WHERE status IN ('pending','running') ORDER BY ancestor, id")
         families: dict[int, list[tuple[int, str]]] = {}
-        with self.database.read_connection() as connection:
+        with self.snapshot() as connection:
             for ancestor, run_id, status in connection.execute(query, run_ids or ()):
                 families.setdefault(int(ancestor), []).append((int(run_id), status))
         return families
@@ -911,7 +962,7 @@ class TaskRunStore:
         任务中心一页两百来条，绝大多数早已结束、后代也都结束了；先一条查询圈出这一份，
         不在里面的就不必逐条再问控制状态与资源占用。
         """
-        with self.database.read_connection() as connection:
+        with self.snapshot() as connection:
             return {int(row[0]) for row in connection.execute(
                 "WITH RECURSIVE live(id) AS (SELECT id FROM task_run WHERE status IN ('pending','running') "
                 "UNION SELECT t.parent_run_id FROM task_run t JOIN live l ON t.id=l.id "
@@ -920,7 +971,7 @@ class TaskRunStore:
     def blocking(self, mutex_key: str) -> TaskRun | None:
         """当前占着这把锁的那一轮。冲突时用它回答「是谁挡的」。"""
         marks = ",".join(f"'{name}'" for name in ACTIVE_STATUSES)
-        with self.database.read_connection() as connection:
+        with self.snapshot() as connection:
             row = connection.execute(
                 f"SELECT {_COLUMNS} FROM task_run WHERE mutex_key=? "
                 f"AND status IN ({marks}) ORDER BY id LIMIT 1", (mutex_key,)).fetchone()
@@ -944,7 +995,7 @@ class TaskRunStore:
             clauses.append("task_key=?")
             values.append(task_key)
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        with self.database.read_connection() as connection:
+        with self.snapshot() as connection:
             rows = connection.execute(
                 f"SELECT {_COLUMNS} FROM task_run{where} ORDER BY id DESC LIMIT ?",
                 [*values, max(1, min(int(limit), 500))]).fetchall()
@@ -984,7 +1035,7 @@ class TaskRunStore:
 
     def finished_count(self, q: str = "") -> int:
         search, values = self._search_condition(q)
-        with self.database.read_connection() as connection:
+        with self.snapshot() as connection:
             return connection.execute(
                 f"SELECT count(*) FROM task_run t WHERE {self._finished_condition()}{search}", values).fetchone()[0]
 
@@ -1011,7 +1062,7 @@ class TaskRunStore:
             where += " AND (t.finished_at<? OR (t.finished_at=? AND t.id<?))"
             values = [*values, before[0], before[0], int(before[1])]
         columns = ",".join(f"t.{name}" for name in _COLUMNS.split(","))
-        with self.database.read_connection() as connection:
+        with self.snapshot() as connection:
             rows = connection.execute(
                 f"SELECT {columns} FROM task_run t WHERE {where} "
                 "ORDER BY t.finished_at DESC, t.id DESC LIMIT ? OFFSET ?",
@@ -1030,7 +1081,7 @@ class TaskRunStore:
             return []
         marks = ",".join(f"'{name}'" for name in TERMINAL_STATUSES)
         holes = ",".join("?" * len(ids))
-        with self.database.read_connection() as connection:
+        with self.snapshot() as connection:
             rows = connection.execute(
                 f"SELECT {_COLUMNS} FROM (SELECT *, ROW_NUMBER() OVER ("
                 "PARTITION BY root_run_id ORDER BY id DESC) AS recent FROM task_run "
@@ -1044,7 +1095,7 @@ class TaskRunStore:
         if not self.enabled:
             return []
         marks = ",".join(f"'{name}'" for name in ACTIVE_STATUSES)
-        with self.database.read_connection() as connection:
+        with self.snapshot() as connection:
             rows = connection.execute(
                 f"SELECT {_COLUMNS} FROM task_run WHERE id IN (SELECT DISTINCT parent_run_id FROM task_run "
                 f"WHERE status IN ({marks}) AND parent_run_id IS NOT NULL) AND status NOT IN ({marks}) "
@@ -1061,7 +1112,7 @@ class TaskRunStore:
         if not self.enabled or not ids:
             return {}
         counts: dict[int, dict[str, int]] = {}
-        with self.database.read_connection() as connection:
+        with self.snapshot() as connection:
             for offset in range(0, len(ids), 900):
                 batch = ids[offset:offset + 900]
                 for parent, status, count in connection.execute(

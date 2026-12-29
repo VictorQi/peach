@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import uuid
+from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -350,6 +351,66 @@ def _prepare_poster(target, prepared, separate_front, dvd_checked):
     prepared[jav_poster_crop.SIDECAR_SUFFIX] = json.dumps(record).encode('utf-8')
 
 
+@contextmanager
+def cover_lock(target: Path):
+    """安装、恢复和手工取景共用同一个发布锁。计算和解码在锁外完成。"""
+    with _INSTALL_LOCK, FileLock(str(target.parent / ".cover-install.lock"), thread_local=False):
+        yield
+
+
+def _checked_member(root: Path, member: Path):
+    current = root
+    for part in member.relative_to(root).parts:
+        current /= part
+        if current.is_symlink() or current.is_junction():
+            raise OSError("cover group member is a link")
+    if current.exists() and not current.is_file():
+        raise OSError("cover member must be a file")
+    return current
+
+
+def _originals(target: Path):
+    root = target.parent
+    return {current: _checked_member(root, root / ".user-cover-originals" / current.relative_to(root))
+            for current in cover_group(target)}
+
+
+def _publish_group(target: Path, staged: dict[Path, Path], *, preserve=False):
+    """调用者持有发布锁。只撤回已经成功的移动，尚未碰过的成员不删不改。"""
+    managed = [_checked_member(target.parent, path) for path in cover_group(target)]
+    originals = _originals(target) if preserve else {}
+    token = uuid.uuid4().hex
+    retired = []
+    with ExitStack() as rollback:
+        def move(old, new):
+            new.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(old, new)
+            rollback.callback(os.replace, new, old)
+
+        # 旧备份和当前文件可能同名，先空出备份位置，撤回时按相反顺序归位。
+        for current in [*originals.values(), *managed]:
+            if not current.exists():
+                continue
+            kept = originals.get(current)
+            if kept is None:
+                kept = current.with_name(f".{current.name}.{token}.bak")
+                retired.append(kept)
+            move(current, kept)
+        for current, prepared in staged.items():
+            move(prepared, current)
+        rollback.pop_all()
+    for old in retired:
+        old.unlink(missing_ok=True)
+
+
+def restore_originals(target: Path) -> bool:
+    """仅在发布锁内恢复，图片与整组来源记录一起移回。"""
+    originals = _originals(target)
+    staged = {current: kept for current, kept in originals.items() if kept.exists()}
+    _publish_group(target, staged)
+    return target in staged
+
+
 def install_cover(target: Path, code: str, payload: bytes, size: tuple[int, int], *,
                   evidence: dict | None = None, detector=None, portrait: bytes | None = None,
                   separate_front: bytes | None = None, expected_image=None, backup: Path | None = None,
@@ -379,21 +440,19 @@ def install_cover(target: Path, code: str, payload: bytes, size: tuple[int, int]
         prepared[".scraping.json"] = json.dumps(evidence, ensure_ascii=False).encode("utf-8")
     _prepare_poster(target, prepared, separate_front, dvd_checked)
     token = uuid.uuid4().hex
-    managed = cover_group(target)
     staged: dict[Path, Path] = {}
-    backups: dict[Path, Path] = {}
     try:
         image_temp = target.with_name(f".{target.name}.{token}.tmp")
-        image_temp.write_bytes(payload)
         staged[target] = image_temp
+        image_temp.write_bytes(payload)
         for key, data in prepared.items():
             member = _group_member(target, key)
+            _checked_member(target.parent, member)
             member.parent.mkdir(parents=True, exist_ok=True)
             temporary = member.with_name(f".{member.name}.{token}.tmp")
-            temporary.write_bytes(data)
             staged[member] = temporary
-        with _INSTALL_LOCK, FileLock(
-                str(target.parent / ".cover-install.lock"), thread_local=False):
+            temporary.write_bytes(data)
+        with cover_lock(target):
             if is_user_cover(target) and (evidence or {}).get('source') != USER_COVER_SOURCE:
                 raise UserCoverKept('errors.coverArtwork.userCoverKept')
             if expected_image is not None:
@@ -404,22 +463,8 @@ def install_cover(target: Path, code: str, payload: bytes, size: tuple[int, int]
             if backup is not None:
                 from .cover_repair import back_up
                 back_up(target, backup)
-            try:
-                for current in managed:
-                    if current.exists():
-                        backup = current.with_name(f".{current.name}.{token}.bak")
-                        os.replace(current, backup)
-                        backups[current] = backup
-                for current, temporary in staged.items():
-                    os.replace(temporary, current)
-            except Exception:
-                for current in managed:
-                    current.unlink(missing_ok=True)
-                for current, backup in backups.items():
-                    os.replace(backup, current)
-                raise
-            for backup in backups.values():
-                backup.unlink(missing_ok=True)
+            manual = (evidence or {}).get("source") == USER_COVER_SOURCE
+            _publish_group(target, staged, preserve=manual and target.is_file() and not is_user_cover(target))
     finally:
         for temporary in staged.values():
             temporary.unlink(missing_ok=True)

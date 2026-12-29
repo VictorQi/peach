@@ -193,7 +193,8 @@ def _ledger_migrating(request: Request) -> bool:
     return bool(migration is not None and migration.running)
 
 
-def asset_response(request: Request, path: Path, media: str, *, immutable: bool = False) -> Response:
+def asset_response(request: Request, path: Path, media: str, *, immutable: bool = False,
+                   image_root: Path | None = None) -> Response:
     """页面资产与图标用 ETag 复验，`/board.css`、`/dist/`、图标共用。
 
     `/app.css` 拼多份分区，ETag 口径见 `stylesheet_response()`，其余照这里。
@@ -223,6 +224,9 @@ def asset_response(request: Request, path: Path, media: str, *, immutable: bool 
         response = Response(b"" if request.method == "HEAD" else body, media_type=media_type,
                             headers={"Content-Encoding": "gzip"})
         response.headers["Content-Length"] = str(len(body))
+    elif image_root is not None:
+        from .streaming import image_file
+        response = image_file(request.app.state, path, media_type, image_root, known=stat)
     else:
         response = FileResponse(path, media_type=media_type)
     if media.startswith(_COMPRESSIBLE_MEDIA):
@@ -908,7 +912,7 @@ def bundled_browser_icon(request: Request, key: str,
     if target is None:
         return PlainTextResponse('missing',status_code=404)
     path, content_type = target
-    return asset_response(request,path,content_type)
+    return asset_response(request, path, content_type, image_root=path.parent)
 
 
 @router.api_route("/robots.txt", methods=["GET", "HEAD"])

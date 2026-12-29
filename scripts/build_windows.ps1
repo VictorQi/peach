@@ -140,10 +140,12 @@ if ($Standalone) {
 }
 $ResourceArguments = @()
 $NativeTarget = Join-Path $BuildPath 'native'
-& (Join-Path $PSScriptRoot 'build_native_media.ps1') -TargetDirectory $NativeTarget
+& (Join-Path $PSScriptRoot 'build_native_media.ps1') -TargetDirectory $NativeTarget -Python $Python
 $MediaWorker = Join-Path $NativeTarget 'release\peach-media.exe'
+$PlaybackLibrary = Join-Path $NativeTarget 'release\_peach_native.dll'
 $NativeNotices = Join-Path $NativeTarget 'release\THIRD_PARTY_NATIVE.txt'
 $ResourceArguments += @('--add-binary', "${MediaWorker};tools/native")
+$ResourceArguments += @('--add-binary', "${PlaybackLibrary};tools/native")
 $ResourceArguments += @('--add-data', "${NativeNotices};tools/native")
 & (Join-Path $PSScriptRoot 'build_windows_webview.ps1')
 $WebViewRuntime = Join-Path $ProjectRoot 'build/windows-webview'

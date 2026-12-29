@@ -1,13 +1,14 @@
 """Profile activity and preference writes for the stable web contract."""
 from __future__ import annotations
 
+import math
 import time
 from typing import Protocol
 
+from . import native_stream
 from .personal_records import VANISHED, being_purged
+from .profiles import DEFAULT_PROFILE_ID, begin_profile_edit, personal_id
 from .user_messages import UserValueError
-
-DEFAULT_PROFILE_ID = "local-default"
 
 
 class ActivityContract(Protocol):
@@ -15,28 +16,35 @@ class ActivityContract(Protocol):
     def write_transaction(self, *, notify: bool = True): ...
 
 
-def w_activity(contract: ActivityContract, body):
+def _write_progress(connection, body):
     aid = int(body["id"])
     pos = float(body.get("position", 0))
     dur = float(body.get("duration", 0))
     add = float(body.get("delta", 0))
     ended = bool(body.get("ended"))
     seeks = int(body.get("seeks", 0))
-    # 十秒一次的心跳只改观看进度：不清缓存，触发器也不推 asset 版本（migration 0054），
-    # 否则看片期间首页、统计与背景网格每十秒整份重算一轮。
-    with contract.write_transaction(notify=False) as connection:
-        row = connection.execute(
-            "SELECT play_seconds,max_reached,seek_count FROM asset WHERE id=?", (aid,),
-        ).fetchone()
-        secs = (row["play_seconds"] or 0) + max(add, 0)
-        ratio = 1.0 if ended else (min(pos / dur, 1.0) if dur > 0 else None)
-        maximum = max(row["max_reached"] or 0, ratio or 0)
-        seek_count = (row["seek_count"] or 0) + max(seeks, 0)
-        connection.execute(
-            "UPDATE asset SET play_seconds=?, leave_ratio=COALESCE(?,leave_ratio), "
-            "max_reached=?, seek_count=?, last_played=? WHERE id=?",
-            (secs, ratio, maximum, seek_count, time.time(), aid),
-        )
+    if (not 0 < aid < 2**63 or not -(2**63) <= seeks < 2**63 or pos < 0 or dur < 0
+            or not all(math.isfinite(n) for n in (pos, dur, add))):
+        raise ValueError("invalid playback progress")
+    if (module := native_stream.extension()) is not None:
+        result = module.playback_event(connection, aid, time.time(), (pos, dur, add, ended, seeks))
+        if result is None:
+            raise UserValueError("api.subtitles.videoMissing", status_code=404)
+        return result
+    row = connection.execute(
+        "SELECT play_seconds,max_reached,seek_count FROM asset WHERE id=?", (aid,),
+    ).fetchone()
+    if row is None:
+        raise UserValueError("api.subtitles.videoMissing", status_code=404)
+    secs = (row["play_seconds"] or 0) + max(add, 0)
+    ratio = 1.0 if ended else (min(pos / dur, 1.0) if dur > 0 else None)
+    maximum = max(row["max_reached"] or 0, ratio or 0)
+    seek_count = (row["seek_count"] or 0) + max(seeks, 0)
+    connection.execute(
+        "UPDATE asset SET play_seconds=?, leave_ratio=COALESCE(?,leave_ratio), "
+        "max_reached=?, seek_count=?, last_played=? WHERE id=?",
+        (secs, ratio, maximum, seek_count, time.time(), aid),
+    )
     real = (secs / dur) if dur > 0 else None
     return {
         "ok": True, "play_seconds": secs, "leave_ratio": ratio,
@@ -44,17 +52,37 @@ def w_activity(contract: ActivityContract, body):
     }
 
 
-def w_play(contract: ActivityContract, body):
-    contract.cache_bust()
-    aid = int(body["id"])
-    with contract.write_transaction() as connection:
-        changed = connection.execute(
-            "UPDATE asset SET play_count=COALESCE(play_count,0)+1, last_played=? WHERE id=?",
-            (time.time(), aid),
-        ).rowcount
+def _write_start(connection, aid):
+    if (module := native_stream.extension()) is not None:
+        return module.play_start(connection, aid, time.time())
+    return connection.execute(
+        "UPDATE asset SET play_count=COALESCE(play_count,0)+1, last_played=? WHERE id=?",
+        (time.time(), aid),
+    ).rowcount
+
+
+def _started(contract):
     from .capacity_history import record_playback
+    contract.cache_bust()
+    record_playback(contract)
+
+
+def w_activity(contract: ActivityContract, body, *, started=False):
+    # 网页心跳只动进度列。外部播放器首次有效回执才将开播与进度一起提交，失败重报不会多算。
+    with contract.write_transaction(notify=started) as connection:
+        if started:
+            _write_start(connection, int(body["id"]))
+        result = _write_progress(connection, body)
+    if started:
+        _started(contract)
+    return result
+
+
+def w_play(contract: ActivityContract, body):
+    with contract.write_transaction() as connection:
+        changed = _write_start(connection, int(body["id"]))
     if changed:
-        record_playback(contract)
+        _started(contract)
     return {"ok": True}
 
 
@@ -108,9 +136,11 @@ def w_feedback(contract: ActivityContract, body):
 
 
 def w_watch_later(contract: ActivityContract, body):
-    contract.cache_bust()
-    aid = int(body["id"])
+    aid = personal_id(body["id"])
     with contract.write_transaction() as connection:
+        begin_profile_edit(connection)
+        if module := native_stream.extension():
+            return {"ok": True, "watch_later": module.write_later(connection, DEFAULT_PROFILE_ID, aid)}
         if not connection.execute("SELECT 1 FROM asset WHERE id=?", (aid,)).fetchone():
             raise ValueError("asset not found")
         exists = connection.execute(
@@ -134,8 +164,7 @@ def w_watch_later(contract: ActivityContract, body):
 
 
 def w_preference(contract: ActivityContract, body):
-    contract.cache_bust()
-    aid = int(body["id"])
+    aid = personal_id(body["id"])
     liked = 1 if bool(body.get("liked")) else 0
     reason = body.get("reason", "")
     if not isinstance(reason, str):
@@ -143,6 +172,10 @@ def w_preference(contract: ActivityContract, body):
     if len(reason) > 2000:
         raise ValueError("reason is limited to 2000 characters")
     with contract.write_transaction() as connection:
+        begin_profile_edit(connection)
+        if module := native_stream.extension():
+            saved, note = module.write_preference(connection, DEFAULT_PROFILE_ID, aid, bool(liked), reason)
+            return {"ok": True, "liked": saved, "like_reason": note}
         if not connection.execute("SELECT 1 FROM asset WHERE id=?", (aid,)).fetchone():
             raise ValueError("asset not found")
         if not liked and not reason:
@@ -171,7 +204,7 @@ def w_preference(contract: ActivityContract, body):
 
 def w_quality_goal(contract: ActivityContract, body):
     contract.cache_bust()
-    aid = int(body["id"])
+    aid = personal_id(body["id"])
     wanted = 1 if bool(body.get("wanted")) else 0
     reason = body.get("reason", "")
     if not isinstance(reason, str):
@@ -179,9 +212,12 @@ def w_quality_goal(contract: ActivityContract, body):
     if len(reason) > 500:
         raise ValueError("reason is limited to 500 characters")
     with contract.write_transaction() as connection:
+        begin_profile_edit(connection)
         if not connection.execute("SELECT 1 FROM asset WHERE id=?", (aid,)).fetchone():
             raise ValueError("asset not found")
-        if not wanted:
+        if module := native_stream.extension():
+            module.edit_quality(connection, DEFAULT_PROFILE_ID, aid, bool(wanted), reason)
+        elif not wanted:
             connection.execute(
                 "DELETE FROM asset_quality_goal WHERE profile_id=? AND asset_id=?",
                 (DEFAULT_PROFILE_ID, aid),

@@ -47,6 +47,13 @@ class LibraryShortcutsTests(unittest.TestCase):
         self.assertEqual([row['name'] for row in self.read()['favorites']], ['规范厂牌'])
         self.assertEqual(self.write(action="favorite", entity_id=1, on=False)['favorites'], [])
 
+    def test_invalid_persisted_ids_leave_valid_favorites_visible(self):
+        favorites = [{"entity_id": value} for value in [2**63, -1, True, "2", 1, 2**80, 1]]
+        with closing(sqlite3.connect(self.path)) as c, c:
+            c.execute("UPDATE profile SET settings_json=? WHERE id='local-default'",
+                      (json.dumps({"libraryShortcuts": {"favorites": favorites}}),))
+        self.assertEqual([entry["entity_id"] for entry in self.read()["favorites"]], [1])
+
     def test_saved_filters_reorder_atomically_and_reject_stale_members(self):
         self.write(action="save_filter", name="筛选一", href="/?q=one")
         before = self.write(action="save_filter", name="筛选二", href="/?q=two")['filters']

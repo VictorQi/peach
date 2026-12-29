@@ -37,14 +37,14 @@ from starlette.requests import ClientDisconnect
 from . import (
     avatar_face, avatar_online, avatar_picker, avatar_provider, cover_artwork, error_reporting,
     follow_assets, follow_providers, images, interface_text,
-    jav_poster_crop, link_marks, link_status, peach_proxy, public_http, scraping_access, site_icons,
+    jav_poster_crop, link_marks, link_status, native_stream, peach_proxy, public_http, scraping_access, site_icons,
     social_links, subtitles,
     taste_history, timeline_sheets, web_follow, web_timeline_thumbnails,
 )
 from .playback_loudness import cached_video, local_video
-from .config import GENERATED_DIR, PROJECT_ROOT
+from .config import PROJECT_ROOT
 from .entities import resolve_entity_id
-from .fsutil import atomic_path
+from .fsutil import atomic_path, cache_paths_safe
 from .follow import FollowSourceError
 from .follow_avatar import profile_avatar_tiers, profile_identities, resolve_official_avatar
 from .follow_covers import (
@@ -55,14 +55,14 @@ from .follow_stream import (
     FollowMediaUnavailable, FollowProxyError, ResolvedFollowMedia, open_upstream,
 )
 from .media import MediaOffline, MediaUnavailable
-from .previews import ENTITY_IMAGE_KINDS, ENTITY_THUMB_TYPE, PreviewUnavailable, entity_image_key
+from .previews import ENTITY_IMAGE_KINDS, ENTITY_THUMB_TYPE, PreviewUnavailable, _generate_lock, entity_image_key
 from .remote_media_cache import AVATAR_REFRESH_SECONDS, FAVICON_REFRESH_SECONDS, cache_for
 from .preview_cache import PreviewCache
 from .routes_auth import require_auth
 from .segments import SegmentCancelled, SegmentUnavailable, build_hls_playlist
 from .streaming import (
     _cancel_and_wait, _wait_for_disconnect,
-    BufferedFileResponse, CancellableFileResponse, SplicedMp4Response, run_until_disconnect,
+    BufferedFileResponse, CancellableFileResponse, SplicedMp4Response, image_file, run_until_disconnect,
 )
 from .remote_media_cache import MEDIA_SECURITY_HEADERS
 from .transcodes import TranscodeCancelled, TranscodeNeedsSession, TranscodeUnavailable, parse_decode
@@ -111,7 +111,8 @@ def _asset_response(request: Request, path: Path | None, *, placeholder: bool = 
         return Response(PLACEHOLDER_IMAGE, status_code=404,
                         media_type=PLACEHOLDER_CONTENT_TYPE,
                         headers={"cache-control": "no-store"})
-    return _image_response(request, path, media_type=follow_assets.content_type(path))
+    return _image_response(request, path, media_type=follow_assets.content_type(path),
+                           root=_asset_root(request.app.state))
 
 #: 文件名里不能出现的字符，按 Windows 的最严口径取——落盘的那台多半是它。
 _UNSAFE_FILENAME = re.compile('[\\/:*?"<>|]+|[\x00-\x1f]+')
@@ -122,13 +123,14 @@ _FANBOX_IDENTITY_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")
 LOGGER = logging.getLogger(__name__)
 
 
-def _image_response(request: Request, path: Path, media_type: str | None = None):
+def _image_response(request: Request, path: Path, media_type: str | None = None, *,
+                    root: Path | None = None, known=None, asset_id: int = 0):
     """固定图片 URL 使用私有缓存，并按文件 ETag 复验。"""
     from .smb_media import SmbResource
     if isinstance(path, SmbResource):
         from .smb_response import SmbResponse
         return SmbResponse(path, media_type=media_type)
-    response = FileResponse(path, media_type=media_type, stat_result=path.stat())
+    response = image_file(request.app.state, path, media_type, root, known=known, asset_id=asset_id)
     response.headers.update(MEDIA_SECURITY_HEADERS)
     response.headers["Cache-Control"] = "private, no-cache"
     if StaticFiles().is_not_modified(response.headers, request.headers):
@@ -210,9 +212,10 @@ def _hls_plan(state, asset_id: int, session: str = "", conversion: bool | None =
     """
     if located is None:
         asset = state.media_engine.asset(asset_id)
-        source, source_stat = state.media_engine.filesystem.located(asset)
+        source, source_stat, local = _playback_source(state, asset)
     else:
-        asset, source, source_stat = located
+        asset, source, source_stat, local = located
+    planned = local if local is not None else source
     duration = asset.duration if asset.duration and asset.duration > 0 else 0.0
     needs_conversion = (conversion if conversion is not None else state.transcode_service.requires_conversion(
         source, session=session, registry=state.stream_sessions, stat=source_stat))
@@ -224,14 +227,14 @@ def _hls_plan(state, asset_id: int, session: str = "", conversion: bool | None =
         if mode != "transcode" and duration > 0:
             plan = state.hls_service.plan(source, duration, stat=source_stat)
             if plan:
-                return asset, source, plan, mode
+                return asset, planned, plan, mode
         plan = state.hls_service.conversion_plan(duration) if duration > 0 else []
-        return (asset, source, plan, "transcode") if plan else None
+        return (asset, planned, plan, "transcode") if plan else None
     # 播放列表和分片端点显式请求 HLS，不受默认播放方式影响。
     if state.media_engine.plan_for(asset, mode="hls").protocol != "hls" or duration <= 0:
         return None
     plan = state.hls_service.plan(source, duration, stat=source_stat)
-    return None if not plan else (asset, source, plan, "copy")
+    return None if not plan else (asset, planned, plan, "copy")
 
 
 def _session_plan(state, asset_id: int, session: str, force_transcode: bool = False):
@@ -241,12 +244,10 @@ def _session_plan(state, asset_id: int, session: str, force_transcode: bool = Fa
     """
     plans = getattr(state, "hls_session_plans", None)
     variant = "transcode" if force_transcode else ""
-    if plans is not None and (known := plans.get(session, asset_id, variant)) is not None:
-        return known
-    resolved = _hls_plan(state, asset_id, session, force_transcode=force_transcode)
-    if plans is not None and resolved is not None:
-        plans.put(session, asset_id, resolved, variant)
-    return resolved
+    load = partial(_hls_plan, state, asset_id, session, force_transcode=force_transcode)
+    if plans is None:
+        return load()
+    return plans.resolve(session, asset_id, variant, state.stream_sessions, load)
 
 
 @router.post("/api/external-playback")
@@ -345,17 +346,21 @@ def _local_playback(request: Request, id: int, player: str):
 def _playback_tracker(state, asset_id: int):
     """外部播放器回报的进度按网页播放器同一口径写：首次前进计一次播放，其余进活动记录。"""
     from .playback_tracking import Session
-    from .web_activity import w_activity, w_play
+    from .web_activity import w_activity
     trackers, contract = state.playback_trackers, state.web_contract
     if not trackers.has_room():
         return None
 
     def report(body: dict, first: bool) -> None:
-        if first:
-            w_play(contract, {'id': asset_id})
-        w_activity(contract, body)
+        w_activity(contract, body, started=first)
 
     return lambda connect, alive: trackers.start(Session(asset_id, connect, alive, report))
+
+
+def _playback_source(state, asset):
+    path, known, root = state.media_engine.filesystem.scoped(asset)
+    local = native_stream.source(path, known, asset.id, root) if asset.location == 'local' else None
+    return path, known, local
 
 
 def _external_asset(request: Request, asset_id: int, ticket: str, origin: str):
@@ -365,20 +370,21 @@ def _external_asset(request: Request, asset_id: int, ticket: str, origin: str):
     if not origin or not valid(state.external_playback_key, asset_id, ticket, origin=origin):
         raise HTTPException(401, message_fields("api.media.playbackLinkExpired"))
     asset = state.media_engine.asset(asset_id)
-    return state.media_engine.filesystem.file_for(asset, thumbnail=False)
+    return _playback_source(state, asset)
 
 
 @router.api_route("/external-stream/{id}", methods=["GET", "HEAD"])
 def external_stream(request: Request, id: int, ticket: str, origin: str = ''):
-    path = _external_asset(request, id, ticket, origin)
+    path, known, local = _external_asset(request, id, ticket, origin)
     from . import strm, strm_stream
     if strm.is_pointer(path):
-        return strm_stream.proxy(request, id, path)
+        return strm_stream.proxy(request, id, path, native_source=local)
     from .smb_media import SmbResource
     if isinstance(path, SmbResource):
         from .smb_response import SmbResponse
         return SmbResponse(path)
-    return BufferedFileResponse(path, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    return BufferedFileResponse(path, stat_result=known, native_source=local, registry=request.app.state.stream_sessions,
+                                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @router.get("/external-playlist/{id}.m3u")
@@ -388,6 +394,16 @@ def external_playlist(request: Request, id: int, ticket: str, origin: str = ''):
     return PlainTextResponse(f"#EXTM3U\n#EXTINF:-1,Peach {id}\n{url}\n", media_type="audio/x-mpegurl",
                              headers={"Content-Disposition": f'attachment; filename="peach-{id}.m3u"',
                                       "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+def _cached_playback_file(path: Path, asset_id: int):
+    try:
+        if not cache_paths_safe(path):
+            raise MediaUnavailable(asset_id)
+        known = path.stat()
+    except OSError as error:
+        raise MediaUnavailable(asset_id) from error
+    return known, native_stream.source(path, known, asset_id, path.parent)
 
 
 @router.api_route("/stream", methods=["GET", "HEAD"])
@@ -404,17 +420,17 @@ def stream(request: Request, id: int, session: str = "", decode: str = "", origi
     request.scope['peach.media_source'] = asset.location
     # 拖一次进度条就是一串 Range 请求，片源在网盘上时每次 stat 都是一趟网络往返：确认存在时
     # 取到的那一次 stat 一路传给头修复查询、画像缓存和文件响应，一个请求只问一次。
-    path, source_stat = state.media_engine.filesystem.located(asset)
+    path, source_stat, local = _playback_source(state, asset)
     located = time.monotonic()
     from . import strm, strm_stream
     if strm.is_pointer(path):
-        return strm_stream.proxy(request, id, path, session)
+        return strm_stream.proxy(request, id, path, session, native_source=local)
     if path.suffix.lower() in strm.DISC_SUFFIXES:
         return JSONResponse(message_fields('api.media.discNeedsExternalPlayer', key='error'), status_code=415)
     header = _repaired_header(state, id, path, source_stat)
     if header is not None:
         return SplicedMp4Response(
-            path, header, session=session, registry=state.stream_sessions,
+            path, header, session=session, registry=state.stream_sessions, native_source=local,
         )
     try:
         # `original=1` 是起播计划给的原文件试播地址：浏览器自己判断能不能放，放不了再走兼容路径。
@@ -431,23 +447,29 @@ def stream(request: Request, id: int, session: str = "", decode: str = "", origi
     except TranscodeUnavailable:
         LOGGER.exception("browser transcode failed for asset %s", id)
         return JSONResponse({"error": "transcode unavailable"}, status_code=503)
+    if transcoded:
+        source_stat, local = _cached_playback_file(path, id)
+    elif local is not None and local.path != path:
+        local = None
     if not transcoded and (store := getattr(state, 'header_repairs', None)) is not None:
         header = store.optimized_layout(id, path, stat=source_stat)
         if header is not None:
-            return SplicedMp4Response(path, header, session=session, registry=state.stream_sessions)
+            return SplicedMp4Response(path, header, session=session, registry=state.stream_sessions,
+                                      native_source=local)
     media_type = ("video/mp4" if transcoded else
                   "video/x-matroska" if original and path.suffix.lower() == ".mkv" else None)
     from .smb_media import SmbResource
     if isinstance(path, SmbResource):
         from .smb_response import SmbResponse
         return SmbResponse(path, session=session, registry=state.stream_sessions, media_type=media_type)
-    known = None if transcoded else source_stat
+    known = source_stat
     response = (
         CancellableFileResponse(
             path, session=session, registry=state.stream_sessions, media_type=media_type,
-            stat_result=known,
+            stat_result=known, native_source=local,
         )
-        if session else BufferedFileResponse(path, media_type=media_type, stat_result=known)
+        if session else BufferedFileResponse(path, media_type=media_type, stat_result=known,
+                                             native_source=local, registry=state.stream_sessions)
     )
     if transcoded:
         response.headers["X-Peach-Transcoded"] = "1"
@@ -474,12 +496,12 @@ def stream_plan(request: Request, id: int, session: str = "", mode: str = "", de
     asset = state.media_engine.asset(id)
     plan = state.media_engine.plan_for(asset, mode=mode or "auto")
     # 只有真的能读出关键帧才宣告 HLS，否则客户端会拿到一个必然 404 的播放列表。
-    source_path, source_stat = state.media_engine.filesystem.located(asset)
+    source_path, source_stat, local = _playback_source(state, asset)
     located = time.monotonic()
     from . import strm, strm_stream
     if strm.is_pointer(source_path):
         try:
-            target = strm.read_target(source_path)
+            target = strm.read_target(source_path, local)
         except ValueError as error:
             return JSONResponse(error_fields(error), status_code=400)
         mime = strm_stream.mime_type(target)
@@ -499,28 +521,46 @@ def stream_plan(request: Request, id: int, session: str = "", mode: str = "", de
     original_trial = conversion and state.transcode_service.original_playable(
         source_path, session=session, registry=state.stream_sessions, decode=capabilities, stat=source_stat)
     original_mime = "video/x-matroska" if source_path.suffix.lower() == ".mkv" else "video/mp4"
-    resolved = (_hls_plan(state, id, session, conversion, located=(asset, source_path, source_stat))
-                if reason != "remux" and (conversion or plan.protocol == "hls") else None)
-    if resolved and session:
-        state.hls_session_plans.put(session, id, resolved)
-        result = {
-            "id": id,
-            "protocol": "hls",
-            "mime_type": "application/vnd.apple.mpegurl",
-            "duration": round(sum(length for _, length in resolved[2]), 3),
-            "segment_seconds": plan.segment_seconds,
-            "segments": len(resolved[2]),
-            "src": f"/stream/hls/{id}/index.m3u8?session={quote(session, safe='')}",
-            "reason": plan.reason,
-            "processing": resolved[3],
-        }
-        if original_trial:
-            result["original_src"] = f"/stream?id={id}&original=1&session={quote(session, safe='')}"
-            result["original_mime_type"] = original_mime
-        if resolved[3] != "transcode":
-            result["fallback_src"] = f"/stream/hls/{id}/index.m3u8?session={quote(session, safe='')}&transcode=1"
-            result["fallback_mime_type"] = "application/vnd.apple.mpegurl"
-        return _record_stream_plan(state, id, source_path, result, started, located, capabilities)
+    if session and state.stream_sessions.is_cancelled(session):
+        return JSONResponse({"error": "stream cancelled"}, status_code=410)
+    resolved = None
+    if session and reason != "remux" and (conversion or plan.protocol == "hls"):
+        load = partial(_hls_plan, state, id, session, conversion, located=(asset, source_path, source_stat, local))
+        try:
+            resolved = state.hls_session_plans.resolve(session, id, "", state.stream_sessions, load)
+        except SegmentCancelled:
+            return JSONResponse({"error": "stream cancelled"}, status_code=410)
+        except SegmentUnavailable:
+            return JSONResponse({"error": "hls unavailable"}, status_code=503)
+    if resolved:
+        result = _playlist_plan(id, session, plan, resolved, original_mime if original_trial else None)
+    else:
+        result = _range_plan(id, session, plan, asset, reason, capabilities, original_mime if original_trial else None)
+    return _record_stream_plan(state, id, source_path, result, started, located, capabilities)
+
+
+def _playlist_plan(id, session, plan, resolved, original_mime):
+    result = {
+        "id": id,
+        "protocol": "hls",
+        "mime_type": "application/vnd.apple.mpegurl",
+        "duration": round(sum(length for _, length in resolved[2]), 3),
+        "segment_seconds": plan.segment_seconds,
+        "segments": len(resolved[2]),
+        "src": f"/stream/hls/{id}/index.m3u8?session={quote(session, safe='')}",
+        "reason": plan.reason,
+        "processing": resolved[3],
+    }
+    if original_mime:
+        result["original_src"] = f"/stream?id={id}&original=1&session={quote(session, safe='')}"
+        result["original_mime_type"] = original_mime
+    if resolved[3] != "transcode":
+        result["fallback_src"] = f"/stream/hls/{id}/index.m3u8?session={quote(session, safe='')}&transcode=1"
+        result["fallback_mime_type"] = "application/vnd.apple.mpegurl"
+    return result
+
+
+def _range_plan(id, session, plan, asset, reason, capabilities, original_mime):
     source = f"/stream?id={id}"
     if session:
         source += f"&session={quote(session, safe='')}"
@@ -534,11 +574,11 @@ def stream_plan(request: Request, id: int, session: str = "", mode: str = "", de
         "src": source,
         "reason": reason,
     }
-    if original_trial and session:
+    if original_mime and session:
         # 切不了分片（时长或关键帧都拿不到）时先试原文件，浏览器放不了再要整片转换的那条。
         result.update(src=f"/stream?id={id}&original=1&session={quote(session, safe='')}",
                       mime_type=original_mime, fallback_src=source, fallback_mime_type="video/mp4")
-    return _record_stream_plan(state, id, source_path, result, started, located, capabilities)
+    return result
 
 
 def _follow_cache_key(item_id: int, media: int | None = None, quality: int | None = None) -> str:
@@ -592,13 +632,13 @@ def strm_resource(request: Request, id: int, key: str, session: str = '',
                   ticket: str = '', origin: str = ''):
     from . import strm, strm_stream
     if ticket:
-        path = _external_asset(request, id, ticket, origin)
+        path, _, local = _external_asset(request, id, ticket, origin)
     else:
         require_auth(request)
-        path = request.app.state.media_engine.file_for(id)
+        path, _, local = _playback_source(request.app.state, request.app.state.media_engine.asset(id))
     if not strm.is_pointer(path):
         return Response(status_code=404)
-    return strm_stream.proxy(request, id, path, session, key)
+    return strm_stream.proxy(request, id, path, session, key, native_source=local)
 
 
 @router.get("/stream/hls/{id}/index.m3u8")
@@ -613,6 +653,10 @@ def hls_playlist(request: Request, id: int, session: str = "", transcode: bool =
         return PlainTextResponse("stream cancelled", status_code=410)
     try:
         resolved = _session_plan(state, id, session, transcode)
+    except SegmentCancelled:
+        return PlainTextResponse("stream cancelled", status_code=410)
+    except SegmentUnavailable:
+        return PlainTextResponse("hls unavailable", status_code=503)
     except (MediaUnavailable, TranscodeUnavailable):
         return PlainTextResponse("hls unavailable", status_code=404)
     if resolved is None:
@@ -696,7 +740,9 @@ async def _hls_segment(request: Request, id: int, index: int, session: str, tran
         return JSONResponse({"error": "segment unavailable"}, status_code=503)
     # 片段现在留在缓存里而不是随响应删除：回放、重连和多设备都会重复请求同一段，
     # 每次重跑 FFmpeg 等于让 CloudDrive 再预取一次块。
-    response = FileResponse(path, media_type="video/mp2t")
+    known, local = await asyncio.to_thread(_cached_playback_file, path, id)
+    response = CancellableFileResponse(path, session=session, registry=state.stream_sessions,
+                                       media_type="video/mp2t", stat_result=known, native_source=local)
     response.headers["Cache-Control"] = f"private, max-age={MEDIA_CACHE_SECONDS}"
     response.headers["X-Peach-HLS-Segment"] = "1"
     return response
@@ -750,15 +796,18 @@ def asset_subtitle_track(request: Request, id: int, index: int,
 
 @router.api_route("/thumb", methods=["GET", "HEAD"])
 def thumbnail(request: Request, id: int, args: dict[str, str] = Depends(require_auth)):
-    path = request.app.state.media_engine.file_for(id, thumbnail=True)
-    return _image_response(request, path)
+    engine = request.app.state.media_engine
+    path, known, root = engine.filesystem.scoped(engine.asset(id), thumbnail=True)
+    return _image_response(request, path, root=root, known=known, asset_id=id)
 
 
 @router.api_route("/photo", methods=["GET", "HEAD"])
 def photo(request: Request, id: int, args: dict[str, str] = Depends(require_auth)):
     """图片资产原图。灯箱看大图用这条，图片墙一律走 `/photo-thumb`。"""
-    path = request.app.state.media_engine.file_for(id)
-    return _image_response(request, path)
+    engine = request.app.state.media_engine
+    asset = engine.asset(id)
+    path, known, root = engine.filesystem.scoped(asset)
+    return _image_response(request, path, root=root if asset.location == 'local' else None, known=known, asset_id=id)
 
 
 @router.api_route("/photo-thumb", methods=["GET", "HEAD"])
@@ -778,7 +827,7 @@ def photo_thumb(request: Request, id: int, args: dict[str, str] = Depends(requir
                 raise
         except PreviewUnavailable:
             return JSONResponse({"error": "unavailable"}, status_code=404)
-    return _image_response(request, path, media_type="image/jpeg")
+    return _image_response(request, path, media_type="image/jpeg", root=state.photo_service.root, asset_id=id)
 
 
 def _sample_response(request: Request, code: str, n: int, *, thumb: bool):
@@ -801,7 +850,7 @@ def _sample_response(request: Request, code: str, n: int, *, thumb: bool):
                                thumb=thumb)
     if path is None:
         return JSONResponse({"error": "unavailable"}, status_code=404)
-    return _image_response(request, path, media_type="image/jpeg")
+    return _image_response(request, path, media_type="image/jpeg", root=cache.root)
 
 
 @router.api_route("/sample-thumb", methods=["GET", "HEAD"])
@@ -827,7 +876,8 @@ def poster(request: Request, id: int, c: int = 4, args: dict[str, str] = Depends
     except PreviewUnavailable as exc:
         return JSONResponse({"error": "unavailable", "reason": exc.reason, "reason_code": exc.code,
                              "reason_params": exc.params}, status_code=404)
-    return _image_response(request, path, media_type="image/jpeg")
+    return _image_response(request, path, media_type="image/jpeg",
+                           root=request.app.state.preview_service.poster_root, asset_id=id)
 
 
 @router.api_route("/timeline", methods=["GET", "HEAD"])
@@ -856,9 +906,9 @@ def timeline(request: Request, id: int, s: int = 0, source: str = '', args: dict
             return Response(status_code=304, headers=headers)
         return response
     path = timeline_sheets.sheet_path(contract.timeline_root, id, s)
-    if id <= 0 or s < 0 or not path.is_file():
+    if not cache_paths_safe(path.absolute()) or not path.is_file():
         return JSONResponse({"error": "unavailable"}, status_code=404)
-    return _image_response(request, path, media_type="image/jpeg")
+    return _image_response(request, path, media_type="image/jpeg", root=contract.timeline_root, asset_id=id)
 
 
 @router.api_route("/cover", methods=["GET", "HEAD"])
@@ -887,8 +937,8 @@ def cover(request: Request, code: str = "", thumb: int = 0, front: int = 0,
         service = state.cover_small_thumb_service if thumb == 2 else state.cover_thumb_service
         derived = service.thumbnail(key, path)
         if derived is not None:
-            return _image_response(request, derived, media_type=ENTITY_THUMB_TYPE)
-    return _image_response(request, path, media_type="image/jpeg")
+            return _image_response(request, derived, media_type=ENTITY_THUMB_TYPE, root=service.root)
+    return _image_response(request, path, media_type="image/jpeg", root=request.app.state.settings.cover_root)
 
 
 @router.post("/api/cover-crop")
@@ -897,7 +947,7 @@ async def cover_crop(request: Request, args: dict[str, str] = Depends(require_au
 
     写的是封面旁边的 `.poster.json`，不生成第二张图片：正封本来就不是一张新图，
     而是一组坐标（`jav_poster_crop` 的约定）。所以封面原图一个字节都不动，撤掉
-    手工框就是删掉这份 sidecar，下一次取景重新按折痕判据算。
+    手工框会立即重算默认取景并更新同一份记录。
 
     `box` 是源图像素的 `{x0,y0,x1,y1}`，右下开区间；`box` 为 null 表示恢复默认。
     读图、算折痕与写 sidecar 都在线程里做：这是异步端点，同步读写会停住整个服务的送流。
@@ -907,47 +957,75 @@ async def cover_crop(request: Request, args: dict[str, str] = Depends(require_au
     return await asyncio.to_thread(_apply_cover_crop, request.app.state.web_contract, payload)
 
 
+def _cover_generation(path: Path):
+    from .artifact_rules import fingerprint
+    try:
+        crop = fingerprint(jav_poster_crop.sidecar_path(path))
+    except FileNotFoundError:
+        crop = None
+    return fingerprint(path), crop
+
+
 def _apply_cover_crop(state, payload: dict):
     code = str(payload.get("code") or "")
     path = state.cover_path(code)
     if path is None:
         return JSONResponse(message_fields("api.media.coverMissing", key="error"), status_code=404)
-    size = images.measure_image_size(path.read_bytes())
+    if "box" not in payload:
+        return JSONResponse(message_fields("api.media.invalidCropBox", key="error"), status_code=400)
+    try:
+        original = _cover_generation(path)
+        size = images.measure_image_size(path.read_bytes())
+    except FileNotFoundError:
+        return JSONResponse(message_fields("api.media.coverMissing", key="error"), status_code=404)
     if size is None:
         return JSONResponse(message_fields("api.media.coverUnreadable", key="error"), status_code=422)
-    if payload.get("box") is None:
-        # 恢复默认是当场按折痕判据重算一遍，不是删掉 sidecar：删掉之后没有人会
-        # 再来算，页面拿到的是「这张图不该裁」，正封从此再也回不来。
-        def read_evidence(suffix):
-            try:
-                value = json.loads(path.with_suffix(suffix).read_text(encoding='utf-8'))
-                return value if isinstance(value, dict) else {}
-            except (OSError, ValueError):
-                return {}
-        face = read_evidence('.face.json')
-        current_face = face.get('px') == list(size)
-        saved = jav_poster_crop.read_sidecar(path) or {}
-        title = saved.get('title') or read_evidence('.scraping.json').get('title', '')
-        # 竖版图的比对结论与装好的竖版正封描述的是这张图本身，换框、撤框都不作废它们。
-        same_image = saved.get('px') == list(size)
-        portrait = jav_poster_crop.portrait_of(saved) if same_image else None
-        front = (jav_poster_crop.front_size(saved)
-                 if same_image and jav_poster_crop.front_path(path).is_file() else None)
-        record = jav_poster_crop.crop_record(
-            code, size[0], size[1], jav_poster_crop.file_gradient(path), title=title,
-            face=face.get('face') if current_face else None, portrait=portrait, front=front,
-            spine=jav_poster_crop.spine_of(saved) if same_image else None,
-            templates=cover_artwork.cover_templates(path.parent), text_across=cover_artwork.text_across_file(path))
-        if portrait is None and current_face and face.get('layout') == 'still':
-            record['box'] = dict(x0=0, y0=0, x1=size[0], y1=size[1], method=jav_poster_crop.NONE)
-    else:
-        record = jav_poster_crop.manual_record(size[0], size[1], payload.get("box"))
+    box = payload["box"]
+    record = (_automatic_cover_crop(code, path, size) if box is None
+              else jav_poster_crop.manual_record(*size, box))
     if record is None:
         return JSONResponse(message_fields("api.media.invalidCropBox", key="error"), status_code=400)
-    jav_poster_crop.write_sidecar(path, record)
+    # 只串行核验和发布。取景计算期间，另一请求可能已保存了新的手工框。
+    from .cover_artwork import cover_lock
+    with _generate_lock(jav_poster_crop.sidecar_path(path)), cover_lock(path):
+        try:
+            current = _cover_generation(path)
+        except FileNotFoundError:
+            current = None
+        if current != original:
+            return JSONResponse(message_fields("api.media.coverChanged", key="error"), status_code=409)
+        jav_poster_crop.write_sidecar(path, record)
     state.cache_bust()
     return JSONResponse({"ok": True, "code": code,
                          "poster_box": jav_poster_crop.projection(record)})
+
+
+def _automatic_cover_crop(code, path, size):
+    # 恢复默认是当场按折痕判据重算一遍，不是删掉 sidecar：删掉之后没有人会
+    # 再来算，页面拿到的是「这张图不该裁」，正封从此再也回不来。
+    def read_evidence(suffix):
+        try:
+            value = json.loads(path.with_suffix(suffix).read_text(encoding='utf-8'))
+            return value if isinstance(value, dict) else {}
+        except (OSError, ValueError):
+            return {}
+    face = read_evidence('.face.json')
+    current_face = face.get('px') == list(size)
+    saved = jav_poster_crop.read_sidecar(path) or {}
+    title = saved.get('title') or read_evidence('.scraping.json').get('title', '')
+    # 竖版图的比对结论与装好的竖版正封描述的是这张图本身，换框、撤框都不作废它们。
+    same_image = saved.get('px') == list(size)
+    portrait = jav_poster_crop.portrait_of(saved) if same_image else None
+    front = (jav_poster_crop.front_size(saved)
+             if same_image and jav_poster_crop.front_path(path).is_file() else None)
+    record = jav_poster_crop.crop_record(
+        code, size[0], size[1], jav_poster_crop.file_gradient(path), title=title,
+        face=face.get('face') if current_face else None, portrait=portrait, front=front,
+        spine=jav_poster_crop.spine_of(saved) if same_image else None,
+        templates=cover_artwork.cover_templates(path.parent), text_across=cover_artwork.text_across_file(path))
+    if portrait is None and current_face and face.get('layout') == 'still':
+        record['box'] = dict(x0=0, y0=0, x1=size[0], y1=size[1], method=jav_poster_crop.NONE)
+    return record
 
 
 @router.api_route("/endcard-frame", methods=["GET", "HEAD"])
@@ -956,12 +1034,11 @@ def endcard_frame(request: Request, id: int, name: str, args: dict[str, str] = D
     if (id <= 0 or not name.endswith(".png") or "/" in name or "\\" in name
             or name.startswith(".")):
         return JSONResponse({"error": "invalid frame"}, status_code=400)
-    root = (request.app.state.settings.candidate_root
-            / "endcard-evidence" / str(id)).resolve()
-    path = (root / name).resolve()
-    if path.parent != root or not path.is_file():
+    root = request.app.state.settings.candidate_root / "endcard-evidence" / str(id)
+    path = root / name
+    if path.parent != root or not cache_paths_safe(path.absolute()) or not path.is_file():
         return JSONResponse({"error": "no frame"}, status_code=404)
-    response = FileResponse(path, media_type="image/png")
+    response = image_file(request.app.state, path, "image/png", root, asset_id=id)
     response.headers["Cache-Control"] = f"private, max-age={MEDIA_CACHE_SECONDS}"
     return response
 
@@ -972,7 +1049,8 @@ def avatar(request: Request, id: int, args: dict[str, str] = Depends(require_aut
         path = request.app.state.preview_service.avatar(id)
     except PreviewUnavailable:
         return JSONResponse({"error": "unavailable"}, status_code=404)
-    return _image_response(request, path, media_type="image/jpeg")
+    return _image_response(request, path, media_type="image/jpeg",
+                           root=request.app.state.preview_service.avatar_root, asset_id=id)
 
 
 @router.api_route("/follow-avatar", methods=["GET", "HEAD"])
@@ -1058,7 +1136,7 @@ def source_icon(request: Request, provider: str = "", args: dict[str, str] = Dep
     if provider in follow_assets.SOURCE_ICON_URLS:
         bundled = PROJECT_ROOT / 'resources' / 'site-marks' / f'{provider}.png'
         if bundled.is_file():
-            return _image_response(request, bundled, media_type='image/png')
+            return _image_response(request, bundled, media_type='image/png', root=bundled.parent)
     target = follow_assets.SOURCE_ICON_URLS.get(provider)
     if target is None:
         path = None
@@ -1526,7 +1604,9 @@ def logo(request: Request, studio: str = "", variant: str = "",
         path, content_type = request.app.state.preview_service.logo(studio, variant)
     except PreviewUnavailable:
         return JSONResponse({"error": "unavailable"}, status_code=404)
-    response = FileResponse(path, media_type=content_type)
+    service = request.app.state.preview_service
+    root = service.logo_root if path.parent == service.logo_root else service.marks_root
+    response = image_file(request.app.state, path, content_type, root)
     # Logo 可以缓存，但文件会在人工批准或重新归一后原地替换。固定 URL 若缓存
     # 一整天，浏览器会继续显示旧图；no-cache 会复用本地副本并用 ETag 重验。
     response.headers["Cache-Control"] = "public, no-cache"
@@ -1551,23 +1631,34 @@ def _site_mark_response(state, url: str, root: Path, *, allow_fetch: bool = True
     # 存档链接按快照保存的原站找图标，缓存也按原站存：缓存键只看主机，按存档地址存，
     # 所有存档链接就共用 web.archive.org 那一枚。
     page, locate = social_links.archive_view(url)
+    base = Path(state.settings.candidate_root).resolve()
+    if root.parent.resolve() != base or root.name not in {'link-marks', 'site-marks'}:
+        raise MediaUnavailable(0)
+    root = base / root.name
     cached = link_marks.cached_path(root, page)
-    if cached is None:
+    if cached is None or not cache_paths_safe(cached):
         return JSONResponse({"error": "unavailable"}, status_code=404)
-    for folder in (root, GENERATED_DIR / 'link-marks', GENERATED_DIR / 'site-marks'):
+    for folder in dict.fromkeys((root, base / 'link-marks', base / 'site-marks')):
         local = link_marks.cached_path(folder, page)
-        if local is not None and local.is_file():
+        if local is not None and cache_paths_safe(local) and local.is_file():
             cached = local
             break
     marker = cached.with_suffix(".failed")
+    lock = cached.with_suffix('.lock')
+    if not cache_paths_safe(marker, lock):
+        raise MediaUnavailable(0)
 
     def refresh():
+        if not cache_paths_safe(cached, marker, lock):
+            return
         cached.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock(cached.with_suffix('.lock')):
+        with FileLock(lock):
             if (link_marks.is_fresh(cached, ttl=FAVICON_REFRESH_SECONDS)
                     or follow_assets.is_fresh(marker, follow_assets.RETRY_SECONDS)):
                 return
             made = make_mark()
+            if not cache_paths_safe(cached, marker, lock):
+                return
             if made:
                 with atomic_path(cached) as partial:
                     partial.write_bytes(made)
@@ -1608,7 +1699,7 @@ def _site_mark_response(state, url: str, root: Path, *, allow_fetch: bool = True
     if not cached.exists():
         # 取不到就让前端露出下面的地球图标，不要留一个空白圆。
         return JSONResponse({"error": "unavailable"}, status_code=404)
-    result = FileResponse(cached, media_type="image/png", background=background)
+    result = image_file(state, cached, "image/png", base, background=background)
     result.headers["Cache-Control"] = "public, no-cache"
     return result
 
@@ -1629,7 +1720,8 @@ def link_mark(request: Request, id: int = 0, args: dict[str, str] = Depends(requ
             "SELECT url, metadata_json FROM entity_link WHERE id=?", (id,)).fetchone()
     if row is None:
         return JSONResponse({"error": "no such link"}, status_code=404)
-    return _site_mark_response(state, row["url"], GENERATED_DIR / "link-marks",
+    root = state.settings.candidate_root / "link-marks"
+    return _site_mark_response(state, row["url"], root,
                                allow_fetch=link_status.gone_mark(row["metadata_json"]) is None)
 
 
@@ -1657,7 +1749,7 @@ def site_mark(request: Request, source: str = "", domain: str = "",
         # 来源身份使用已核对的原图，保留站点 favicon 的颜色和画布。
         icon = PROJECT_ROOT / "resources" / "site-marks" / f"{source}.png"
         if icon.is_file():
-            result = FileResponse(icon, media_type="image/png")
+            result = image_file(request.app.state, icon, "image/png", icon.parent)
             result.headers["Cache-Control"] = "public, no-cache"
             return result
         target = spec["login"]
@@ -1666,7 +1758,8 @@ def site_mark(request: Request, source: str = "", domain: str = "",
         if host not in taste_history.TASTE_DOMAIN_SUFFIXES:
             return JSONResponse({"error": "no such site"}, status_code=404)
         target = f"https://{host}/"
-    return _site_mark_response(request.app.state, target, GENERATED_DIR / "site-marks")
+    state = request.app.state
+    return _site_mark_response(state, target, state.settings.candidate_root / "site-marks")
 
 
 @router.api_route("/entity-image", methods=["GET", "HEAD"])
@@ -1689,11 +1782,13 @@ def entity_image(request: Request, kind: str, id: int, thumb: int = 0,
             moved = request.url.include_query_params(id=target)
             return RedirectResponse(f"{moved.path}?{moved.query}", status_code=307)
         return JSONResponse({"error": "unavailable"}, status_code=404)
+    root = state.preview_service.avatar_root
     if thumb:
         derived = state.entity_thumb_service.thumbnail(entity_image_key(kind, id), path)
         if derived is not None:
             path, content_type = derived, ENTITY_THUMB_TYPE
-    return _image_response(request, path, media_type=content_type)
+            root = state.entity_thumb_service.root
+    return _image_response(request, path, media_type=content_type, root=root)
 
 
 def current_entity_id(contract, entity_id: int) -> int:
@@ -1913,7 +2008,7 @@ def _picker_entity(state, payload: dict) -> int:
     except (TypeError, ValueError):
         return 0
     # 页面开着时实体被并入别人，换上的图要落到现在那一条名下，不留成孤立文件。
-    return current_entity_id(state, entity_id) if entity_id > 0 else 0
+    return current_entity_id(state, entity_id) if 0 < entity_id < 2**63 else 0
 
 
 def _picker_crop(raw: object) -> object:
@@ -1993,18 +2088,21 @@ async def avatar_pick(request: Request, args: dict[str, str] = Depends(require_a
     state = request.app.state.web_contract
     providers_root, avatar_root = _picker_roots(state)
     payload, body = await _picker_request(request)
-    kind = _picker_kind(str(payload.get("kind") or "performer"))
+    kind = str(payload.get("kind") or "performer")
     ref = str(payload.get("ref") or "")
     version = payload.get("version")
     box = _picker_crop(payload.get("crop"))
+
+    def check_target(entity_id: int) -> None:
+        if kind not in ENTITY_IMAGE_KINDS or entity_id <= 0:
+            raise avatar_picker.PickerError("errors.routesMedia.missingEntityId")
+        with state.read_connection() as connection:
+            if not connection.execute("SELECT 1 FROM entity WHERE id=? AND kind=?", (entity_id, kind)).fetchone():
+                raise avatar_picker.PickerError("errors.routesMedia.missingEntityId")
+
     def confirm():
         entity_id = _picker_entity(state, payload)
-        if entity_id <= 0:
-            raise avatar_picker.PickerError("errors.routesMedia.missingEntityId")
-        if kind in {"studio", "series", "agency"}:
-            with state.read_connection() as connection:
-                if not connection.execute("SELECT 1 FROM entity WHERE id=? AND kind=?", (entity_id, kind)).fetchone():
-                    raise avatar_picker.PickerError("errors.routesMedia.missingEntityId")
+        check_target(entity_id)
         selected = body
         if ref:
             with state.read_connection() as connection:
@@ -2025,6 +2123,7 @@ async def avatar_pick(request: Request, args: dict[str, str] = Depends(require_a
             selected, cropped = avatar_picker.crop(selected, box)
             origin = {**origin, **cropped}
         origin = {**origin, "user_selected": True}
+        check_target(entity_id)
         result = avatar_picker.install(providers_root, avatar_root, kind,
                                        entity_id, selected, origin)
         return entity_id, result

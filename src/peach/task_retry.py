@@ -10,6 +10,7 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
+from . import native_stream
 from .user_messages import UserFacingError
 
 RETRY_DELAYS = (60.0, 300.0, 1800.0)
@@ -83,5 +84,11 @@ def transient_delay(error: BaseException) -> float | None:
 
 
 def retry_delay(error: BaseException, completed_retries: int) -> float | None:
+    if type(completed_retries) is not int or not 0 <= completed_retries < len(RETRY_DELAYS):
+        return None
     delay = transient_delay(error)
-    return max(RETRY_DELAYS[completed_retries], delay) if delay is not None and completed_retries < len(RETRY_DELAYS) else None
+    if delay is None:
+        return None
+    if module := native_stream.extension():
+        return module.task_retry(completed_retries, RETRY_DELAYS, delay)
+    return max(RETRY_DELAYS[completed_retries], delay) if math.isfinite(delay) and delay >= 0 else None

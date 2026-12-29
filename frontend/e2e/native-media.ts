@@ -2,14 +2,27 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { Locator } from 'playwright-core';
 import { CONFIGURATION_ROUTE, launch, requiredEnv, visit, VIEWPORTS } from './harness.ts';
 
 const browser = await launch();
 const artifacts = '../build/agent-verification/native-media';
 await mkdir(artifacts, { recursive: true });
 const action = process.argv[2];
-const route = action === 'save' ? '/configuration' : action === 'resume' ? '/tasks' : '/?thumb=0';
-const opened = await visit(browser, route, VIEWPORTS[0]);
+const hls = action === 'hls' || action === 'hls-buffered';
+const secondSegment = Promise.withResolvers<void>();
+const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
+  : action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
+  : action === 'editions' ? '/?thumb=0&sort=new&dir=asc' : '/?thumb=0';
+const opened = await visit(browser, route, VIEWPORTS[0], async page => {
+  const origin = requiredEnv('PEACH_E2E_ORIGIN');
+  assert.equal((await page.request.get(origin + '/api/items')).status(), 401);
+  const response = await page.request.post(origin + '/login', {
+    headers: { Origin: origin }, form: { token: requiredEnv('PEACH_E2E_PASSWORD'), days: '0' },
+  });
+  assert.equal(response.status(), 200);
+  assert.equal((await page.request.get(origin + '/api/items')).status(), 200);
+});
 const { page, problems } = opened;
 try {
   if (action === 'save') {
@@ -27,6 +40,8 @@ try {
     assert.equal(response.status(), 200, await response.text());
     assert.equal(response.request().postDataJSON().scan_now, true);
     assert.equal((await response.json()).saved, true);
+  } else if (action === 'browse-scanning') {
+    await browseDuringScan();
   } else if (action === 'resume') {
     const run = requiredEnv('PEACH_E2E_SCAN_ID');
     const row = page.locator(`[data-task-key="library-processing"][data-run-id="${run}"]`);
@@ -40,8 +55,70 @@ try {
     ]);
     assert.equal(response.status(), 200, await response.text());
     assert.equal(response.request().postDataJSON().action, 'resume');
+  } else if (action === 'pause-job' || action === 'resume-job') {
+    await restartableJob(action === 'pause-job' ? 'pause' : 'resume');
+  } else if (action.startsWith('avatar-')) {
+    await chooseAvatar();
+  } else if (action.startsWith('source-')) {
+    await sourceCollection();
+  } else if (action.startsWith('scan-nfo')) {
+    await collectSidecar();
+  } else if (action.startsWith('scan-')) {
+    await scanFolder();
+  } else if (action === 'personal' || action === 'personal-reopen') {
+    await editPersonal(action === 'personal-reopen');
+  } else if (action.startsWith('repair-')) {
+    await repairMovie();
+  } else if (action.startsWith('organize-')) {
+    await organizeMovie();
+  } else if (action.startsWith('orphan-')) {
+    await recoverActivity();
+  } else if (action === 'merge-profiles') {
+    await mergeProfiles();
+  } else if (action.startsWith('edit-')) {
+    await editMovie();
+  } else if (action === 'rules') {
+    await applyFolderRule();
+  } else if (action === 'taste') {
+    await browseTaste();
+  } else if (action === 'stats') {
+    await browseStatistics();
+  } else if (action === 'lists') {
+    await browsePlaylists();
+  } else if (action === 'portraits') {
+    await portraits();
+  } else if (action === 'editions') {
+    await browseEditions();
+  } else if (action === 'catalog') {
+    await catalogBrowse();
+  } else if (action === 'external') {
+    await page.goto(new URL('/assets/1', page.url()).href);
+    await openExternal();
+  } else if (action === 'continue') {
+    await continueWatching();
+  } else if (action === 'pictures') {
+    await pictures();
   } else {
-    assert.equal(action, 'play');
+    assert.ok(action === 'play' || action === 'play-returned' || action === 'index-reopen' || action === 'seek' || hls || action === 'captions' || action === 'timeline' || action === 'history');
+    if (action === 'history') await startLoudness();
+    const gain = action === 'history' ? page.waitForResponse(async response => {
+      if (new URL(response.url()).pathname !== '/api/playback-loudness' || !response.ok()) return false;
+      return (await response.json()).status === 'ready';
+    }).then(async response => (await response.json()).gain_db as number) : undefined;
+    const slices = new Set<string>();
+    if (hls) {
+      if (action === 'hls') {
+        // 先核对清单时间轴，再放行第二段。48 kHz 的最后一帧 AAC 会让 MSE 多报 16 毫秒。
+        await page.route(url => /^\/stream\/hls\/\d+\/1\.ts$/.test(url.pathname), async route => {
+          await secondSegment.promise;
+          await route.continue();
+        }, { times: 1 });
+      }
+      page.on('response', response => {
+        const path = new URL(response.url()).pathname;
+        if (/^\/stream\/hls\/\d+\/\d+\.ts$/.test(path) && response.ok()) slices.add(path);
+      });
+    }
     const query = page.locator('#q');
     await query.fill('fourthmovie');
     const found = page.waitForResponse(r => {
@@ -49,10 +126,18 @@ try {
       return url.pathname === '/api/items' && url.searchParams.get('q') === 'fourthmovie';
     });
     await query.press('Enter');
-    assert.equal((await (await found).json()).items.length, 1);
-    const card = page.locator('#grid [data-media-card]').filter({ hasText: /fourthmovie/i });
+    const { items } = await (await found).json();
+    assert.equal(items.length, 1);
+    if (action === 'play-returned') assert.equal(items[0].id, 1);
+    const visibleName = action === 'play-returned' ? /renamed\.mp4/ : /fourthmovie/i;
+    const card = page.locator('#grid [data-media-card]').filter({ hasText: visibleName });
     await card.waitFor();
     await page.screenshot({ path: join(artifacts, 'search.png') });
+    if (action === 'timeline') await hoverMovie(card);
+    const manifest = hls ? page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/index.m3u8')) : null;
+    const plan = hls
+      ? page.waitForResponse(response => new URL(response.url()).pathname === '/api/stream-plan')
+      : undefined;
     await card.locator('[data-media-title]').click();
     const video = page.locator('#stage video.vjs-tech');
     await video.waitFor({ state: 'attached' });
@@ -63,12 +148,1375 @@ try {
       return player && player.videoWidth > 0 && player.currentTime > 0.15;
     });
     await page.screenshot({ path: join(artifacts, 'playing.png') });
+    if (action === 'play-returned') await closePlayback();
+    if (plan) {
+      const first = await (await plan).json();
+      assert.equal(first.protocol, 'hls');
+      assert.equal(first.processing, 'transcode');
+      assert.equal(first.segments, 2);
+      assert.ok(manifest);
+      const entries = (await (await manifest).text()).match(/^#EXTINF:.*$/gm);
+      assert.deepEqual(entries, ['#EXTINF:6.000,', '#EXTINF:6.000,']);
+      if (action === 'hls-buffered') {
+        await page.waitForFunction(() => {
+          const player = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+          return player && player.buffered.length > 0 && player.buffered.end(player.buffered.length - 1) >= 12;
+        });
+      }
+      await seekAndResume(card, video, first.src);
+      assert.equal(slices.size, 2);
+    } else if (gain) {
+      await recentPlayback(video, gain);
+    } else if (action === 'timeline') {
+      await timelinePreview(video);
+    } else if (action === 'captions') {
+      await importCaptions(card, video);
+    } else if (action === 'index-reopen') {
+      const duration = Number(requiredEnv('PEACH_E2E_REPAIRED_DURATION'));
+      assert.ok(duration > 10);
+      await seekAndResume(card, video, undefined, duration);
+    } else if (action === 'seek') {
+      await seekAndResume(card, video);
+    }
   }
   assert.deepEqual(problems, []);
 } catch (error) {
-  await page.screenshot({ path: join(artifacts, 'failure.png') });
+  await page.screenshot({ path: join(artifacts, 'failure.png'), mask: [page.locator('[data-local-playback] input')] });
   throw error;
 } finally {
+  secondSegment.resolve();
   await opened.close();
   await browser.close();
+}
+
+async function browseDuringScan() {
+  const run = requiredEnv('PEACH_E2E_SCAN_ID');
+  await page.setViewportSize({ width: 1120, height: 465 });
+  const toggle = page.locator('#toasts [data-processing-toggle]');
+  await toggle.waitFor();
+  const search = page.locator('#q');
+  const result = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/items' && url.searchParams.get('q') === 'fourthmovie'
+      && url.searchParams.has('offset');
+  });
+  await search.fill('fourthmovie');
+  await search.press('Enter');
+  assert.deepEqual((await (await result).json()).items.map((item: { id: number }) => item.id), [1]);
+  await page.locator('#grid [data-media-card][data-id="1"]').waitFor();
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1.1 });
+    await page.evaluate(() => window.scrollTo(0, 120));
+    await page.waitForFunction(() => scrollY > 0 && (visualViewport?.scale ?? 0) > 1);
+    const state = () => page.evaluate(() => ({ top: scrollY, scale: visualViewport?.scale, query: location.search }));
+    const before = await state();
+    assert.equal(new URLSearchParams(before.query).get('q'), 'fourthmovie');
+    const initial = await toggle.getAttribute('aria-expanded');
+    for (const expanded of [initial === 'false', initial === 'true']) {
+      await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-expanded'), String(expanded));
+      assert.deepEqual(await state(), before);
+      assert.equal(await search.inputValue(), 'fourthmovie');
+    }
+    const reply = await page.request.get(requiredEnv('PEACH_E2E_ORIGIN') + '/api/tasks/' + run);
+    assert.equal((await reply.json()).run.control.state, 'paused');
+    await page.screenshot({ path: join(artifacts, 'browse-scanning.png') });
+  } finally {
+    await session.detach();
+  }
+}
+
+async function cropAndRestore() {
+  await page.goto(new URL('/assets/1', page.url()).href);
+  const edit = page.locator('[data-cover-crop]');
+  const modal = page.locator('[data-modal-kind="cover-crop"]');
+  const frame = modal.locator('[data-crop-box]');
+  const position = () => frame.evaluate(node => node.getBoundingClientRect().left);
+  const submit = async (name: string) => {
+    const result = page.waitForResponse(response => new URL(response.url()).pathname === '/api/cover-crop'
+      && response.request().method() === 'POST');
+    await modal.getByRole('button', { name, exact: true }).click();
+    const response = await result;
+    assert.equal(response.status(), 200, await response.text());
+    await modal.waitFor({ state: 'detached' });
+    return { input: response.request().postDataJSON(), saved: await response.json() };
+  };
+  await edit.click({ timeout: 15_000 });
+  const left = await position();
+  await frame.press('ArrowLeft');
+  assert.ok(await position() < left);
+  await page.screenshot({ path: join(artifacts, 'crop.png') });
+  const manual = await submit('用这一块');
+  assert.equal(manual.saved.poster_box.method, 'manual');
+  assert.deepEqual(manual.saved.poster_box.px, [2200, 1485]);
+  assert.equal(manual.saved.poster_box.x0, manual.input.box.x0);
+  await page.reload();
+  await edit.click();
+  assert.ok(await position() < left);
+  const restored = await submit('恢复默认');
+  assert.equal(restored.input.box, null);
+  assert.notEqual(restored.saved.poster_box?.method, 'manual');
+}
+
+async function portraits() {
+  await page.goto(new URL('/performers', page.url()).href);
+  const face = page.locator('img[src^="/entity-image?kind=performer"]').first();
+  await face.waitFor({ timeout: 15_000 });
+  const indexed = new URL(await face.evaluate((img: HTMLImageElement) => img.src));
+  assert.equal(indexed.searchParams.get('thumb'), '1');
+  assert.ok(indexed.searchParams.get('v'));
+  assert.equal(await width(face), 640);
+  await page.screenshot({ path: join(artifacts, 'people.png') });
+  for (const [section, kind, title] of [
+    ['performers', 'performer', 'Mira Demo'], ['creators', 'creator', 'Sample Author'],
+    ['series', 'series', 'Sample Edition'], ['agencies', 'agency', 'Demo Office'],
+    ['studios', 'studio', 'North Sample'],
+  ] as const) {
+    await page.goto(new URL(`/${section}/${encodeURIComponent(title)}`, page.url()).href);
+    const image = page.locator(`[data-entity-portrait][data-entity-kind="${kind}"] img`).first();
+    await image.waitFor({ timeout: 15_000 });
+    const url = new URL(await image.evaluate((img: HTMLImageElement) => img.src));
+    if (kind === 'studio') {
+      assert.equal(url.pathname, '/logo');
+      assert.equal(url.searchParams.get('variant'), 'large');
+      assert.equal(await width(image), 330);
+    } else {
+      assert.equal(url.pathname, '/entity-image');
+      assert.equal(url.searchParams.get('kind'), kind);
+      assert.ok(!url.searchParams.has('thumb'));
+      assert.equal(await width(image), 920);
+    }
+    if (kind === 'performer') {
+      assert.equal(url.searchParams.get('v'), indexed.searchParams.get('v'));
+      assert.equal(url.searchParams.get('id'), indexed.searchParams.get('id'));
+    }
+    const headers = await page.request.head(url.href);
+    assert.equal(headers.status(), 200);
+    assert.equal(headers.headers()['content-type'], 'image/png');
+    assert.ok(headers.headers().etag);
+    await page.screenshot({ path: join(artifacts, `${kind}.png`) });
+  }
+  const target = (kind: string) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/entity' && url.searchParams.get('kind') === kind && response.ok();
+  });
+  const work = page.locator('[data-entity-grid] [data-media-card][data-id="1"]').first();
+  const person = target('performer');
+  await page.goto(new URL('/performers/' + encodeURIComponent('小米'), page.url()).href);
+  const profile = await (await person).json();
+  assert.equal(profile.canonical_name, 'Mira Demo');
+  assert.equal(profile.asset_count, 1);
+  assert.equal(profile.agency.canonical_name, 'Demo Office');
+  assert.deepEqual(profile.tags.map((t: { k: string }) => t.k), ['合成场景']);
+  await work.waitFor();
+  await page.screenshot({ path: join(artifacts, 'index-alias.png') });
+  const agency = target('agency');
+  await page.locator('[data-entity-card] [data-agency="Demo Office"]').click();
+  const company = await (await agency).json();
+  assert.equal(company.member_count, 1);
+  assert.equal(company.related_performers[0].id, profile.id);
+  assert.equal(company.asset_count, 1);
+  const member = page.locator('#index [data-k="Mira Demo"]').first();
+  await member.waitFor();
+  await page.screenshot({ path: join(artifacts, 'index-agency.png') });
+  await member.click();
+  await page.locator('[data-entity-portrait][data-entity-kind="performer"]').waitFor();
+  await work.waitFor();
+  const tag = target('tag');
+  await page.goto(new URL('/tags/' + encodeURIComponent('合成场景'), page.url()).href);
+  assert.equal((await (await tag).json()).asset_count, 1);
+  await work.waitFor();
+  assert.equal(await page.locator('[data-entity-grid] [data-media-card]').count(), 1);
+  await page.screenshot({ path: join(artifacts, 'index-tag.png') });
+}
+
+async function pictures() {
+  const cover = page.locator('#grid [data-media-card] img[src^="/cover?"]').first();
+  await cover.waitFor({ timeout: 15_000 });
+  const source = new URL(await cover.evaluate((img: HTMLImageElement) => img.src));
+  assert.equal(source.searchParams.get('code'), 'SYN-281');
+  const tier = source.searchParams.get('thumb');
+  assert.ok(tier === '2' || tier === '1');
+  assert.equal(await width(cover), tier === '2' ? 800 : 1600);
+  await page.screenshot({ path: join(artifacts, 'cover.png') });
+  const headers = await page.request.head(source.href);
+  assert.equal(headers.status(), 200);
+  assert.equal(headers.headers()['content-type'], 'image/webp');
+  assert.equal(headers.headers()['cache-control'], 'private, no-cache');
+  const etag = headers.headers().etag;
+  assert.ok(etag);
+  assert.equal((await page.request.get(source.href, { headers: { 'If-None-Match': etag } })).status(), 304);
+  await cropAndRestore();
+  await page.goto(new URL('/performers/Studio%20Sample?media=photos', page.url()).href);
+  const cells = page.locator('[data-photo-cell] img[src^="/photo-thumb?"]');
+  await cells.nth(1).waitFor({ timeout: 15_000 });
+  assert.equal(await cells.count(), 2);
+  assert.equal(await width(cells.first()), 640);
+  assert.equal(await width(cells.nth(1)), 640);
+  await page.screenshot({ path: join(artifacts, 'photos.png') });
+  await cells.first().click();
+  const box = page.locator('dialog[data-photo-lightbox][open]');
+  const main = box.locator('[data-photo-main] .swiper-slide-active img');
+  await main.waitFor();
+  assert.equal(await width(main), 960);
+  assert.equal(new URL(await main.evaluate((img: HTMLImageElement) => img.src)).pathname, '/photo');
+  await box.locator('[data-photo-nav="fwd"]').click();
+  await page.waitForFunction(() => document.querySelector<HTMLImageElement>(
+    '[data-photo-main] .swiper-slide-active img')?.naturalWidth === 1280);
+  await page.screenshot({ path: join(artifacts, 'lightbox.png') });
+  await page.keyboard.press('Escape');
+  await box.waitFor({ state: 'detached' });
+  assert.equal(await cells.count(), 2);
+}
+
+async function width(locator: Locator) {
+  return locator.evaluate(async (img: HTMLImageElement) => {
+    await img.decode();
+    return img.naturalWidth;
+  });
+}
+
+async function hoverMovie(card: Locator) {
+  page.setDefaultTimeout(15_000);
+  const picture = card.locator('[data-media-pic]');
+  const preview = card.locator('video.hv[data-playing]');
+  await picture.hover();
+  await preview.waitFor();
+  const playing = await preview.evaluate((v: HTMLVideoElement) => ({
+    path: new URL(v.src).pathname, muted: v.muted, width: v.videoWidth,
+  }));
+  assert.equal(playing.path, '/stream');
+  assert.ok(playing.muted && playing.width > 0);
+  await page.screenshot({ path: join(artifacts, 'hover.png') });
+  await page.locator('#q').hover();
+  await card.locator('video.hv').waitFor({ state: 'detached' });
+}
+
+async function timelinePreview(video: Locator) {
+  await page.locator('#stage media-play-button').click();
+  await page.waitForFunction(() => document.querySelector<HTMLVideoElement>('#stage video.vjs-tech')?.paused);
+  const progress = page.locator('#stage .vjs-progress-control');
+  const preview = progress.locator('[data-player-seek-preview]');
+  const image = preview.locator('img');
+  const box = await progress.boundingBox();
+  assert.ok(box);
+  const point = (ratio: number) => page.mouse.move(box.x + box.width * ratio, box.y + box.height / 2);
+  const first = (url: URL) => url.pathname === '/timeline' && url.searchParams.get('s') === '0';
+  const requested = page.waitForRequest(req => first(new URL(req.url())));
+  const returned = page.waitForResponse(res => first(new URL(res.url())));
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve });
+  await page.route(first, async route => {
+    await held;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await point(0.2);
+    await requested;
+    await video.hover();
+  } finally {
+    release();
+  }
+  assert.equal((await returned).status(), 200);
+  await image.evaluate((node: HTMLImageElement) => node.decode());
+  assert.ok(await preview.isHidden(), '指针已离开，迟到的帧不能再弹出');
+  for (const [slot, ratio] of [0.2, 0.8].entries()) {
+    await point(ratio);
+    await preview.waitFor();
+    await page.waitForFunction(wanted => {
+      const img = document.querySelector<HTMLImageElement>('#stage [data-player-seek-preview] img');
+      return img?.complete && img.naturalWidth > 0 && new URL(img.src).searchParams.get('s') === String(wanted);
+    }, slot);
+    const result = await image.evaluate((node: HTMLImageElement) => {
+      const pixel = document.createElement('canvas').getContext('2d')!;
+      pixel.drawImage(node, 0, 0);
+      const [red, , blue] = pixel.getImageData(75, 50, 1, 1).data;
+      return { source: node.src, width: node.naturalWidth, height: node.naturalHeight, red, blue };
+    });
+    assert.equal(new URL(result.source).searchParams.get('source'), 'webvtt');
+    assert.equal(result.width, 320);
+    assert.equal(result.height, 180);
+    assert.ok(slot === 0 ? result.red! > result.blue! + 100 : result.blue! > result.red! + 100);
+    const head = await page.request.head(result.source);
+    assert.equal(head.status(), 200);
+    const tag = head.headers().etag;
+    assert.ok(tag);
+    assert.equal((await page.request.get(result.source, { headers: { 'If-None-Match': tag } })).status(), 304);
+    await page.screenshot({ path: join(artifacts, slot ? 'timeline-end.png' : 'timeline-start.png') });
+  }
+  await video.hover();
+  await preview.waitFor({ state: 'hidden' });
+  await closePlayback();
+}
+
+async function pauseAndSeek(video: Locator, repairedDuration?: number) {
+  await page.locator('#stage media-play-button').click();
+  await page.waitForFunction(() => document.querySelector<HTMLVideoElement>('#stage video.vjs-tech')?.paused);
+  const info = await video.evaluate((node: HTMLVideoElement & { webkitAudioDecodedByteCount: number }) => ({
+    duration: node.duration, audio: node.webkitAudioDecodedByteCount,
+  }));
+  if (repairedDuration !== undefined) assert.equal(info.duration, repairedDuration);
+  else assert.equal(info.duration, 12);
+  assert.ok(info.audio > 0, '样片没有解码出音轨');
+  if (action === 'hls') secondSegment.resolve();
+  const progress = await page.locator('#stage .vjs-progress-control').boundingBox();
+  assert.ok(progress);
+  const saved = page.waitForResponse(response => {
+    if (new URL(response.url()).pathname !== '/api/player/memory' || response.request().method() !== 'PUT') return false;
+    return Math.abs((response.request().postDataJSON().position?.seconds ?? 0) - 6) < 0.5;
+  });
+  const y = progress.y + 3;
+  await page.mouse.move(progress.x + progress.width * 0.15, y);
+  await page.mouse.down();
+  await page.mouse.move(progress.x + progress.width * 0.5, y, { steps: 6 });
+  await page.mouse.up();
+  const memory = await saved;
+  assert.ok(memory.ok());
+  const seconds = memory.request().postDataJSON().position.seconds;
+  await atPosition(seconds);
+  return seconds;
+}
+
+async function importCaptions(card: Locator, video: Locator) {
+  page.setDefaultTimeout(12_000);
+  const seconds = await pauseAndSeek(video);
+  const menu = page.locator('#stage [data-player-quality]>button');
+  await menu.click();
+  await page.locator('#stage [data-player-subtitles]').click();
+  await page.locator('[data-subtitle-track]').filter({ hasText: '简体中文' }).click();
+  await page.locator('.vjs-peach-captions').filter({ hasText: '本地示例' }).waitFor();
+  const converted = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/subtitles/convert');
+  const saved = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/player/memory' && response.request().method() === 'PUT'
+    && response.request().postDataJSON().track?.name === 'Demo.ass');
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('[data-subtitle-file]').click();
+  const text = '\ufeff[Events]\r\nFormat: Start,End,Text\r\nDialogue: 0:00:00.00,0:00:11.99,新字幕,第二句';
+  await (await chooser).setFiles({ name: 'Demo.ass', mimeType: 'text/plain', buffer: Buffer.from(text, 'utf16le') });
+  const vtt = 'WEBVTT\n\n00:00:00.000 --> 00:00:11.990\n新字幕,第二句\n';
+  const [conversion, selection] = await Promise.all([converted, saved]);
+  assert.equal(conversion.status(), 200);
+  assert.match(conversion.headers()['content-type'] ?? '', /^text\/vtt/);
+  assert.equal(selection.status(), 200);
+  assert.equal(selection.request().postDataJSON().track.text, vtt);
+  const memory = await (await page.request.get(selection.url())).json();
+  assert.equal(memory.tracks.length, 1);
+  const key = memory.tracks[0].key;
+  assert.equal(memory.selected, key);
+  const overlay = page.locator('.vjs-peach-captions').filter({ hasText: '新字幕,第二句' });
+  await overlay.waitFor();
+  await page.screenshot({ path: join(artifacts, 'captions.png') });
+  await page.locator('[data-subtitle-timing]').click();
+  const changed = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/player/memory' && response.request().method() === 'PUT'
+    && response.request().postDataJSON().subtitle_offsets?.[key] === 500);
+  await page.locator('[data-offset-action="later"]').click();
+  const offset = await changed;
+  assert.equal(offset.status(), 200);
+  assert.equal((await (await page.request.get(offset.url())).json()).subtitle_offsets[key], 500);
+  const shifted = () => page.waitForFunction(expected => {
+    const node = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return node && [...node.textTracks].some(t =>
+      t.mode === 'showing' && t.id === expected && t.cues?.[0]?.startTime === 0.5);
+  }, key);
+  await shifted();
+  await page.screenshot({ path: join(artifacts, 'timing.png') });
+  await menu.click();
+  await closePlayback();
+  const restored = page.waitForResponse(response =>
+    new URL(response.url()).pathname.startsWith('/api/subtitles/memory/track/'));
+  await card.locator('[data-media-title]').click();
+  await atPosition(seconds);
+  assert.equal(await (await restored).text(), vtt);
+  await shifted();
+  await overlay.waitFor();
+  await page.screenshot({ path: join(artifacts, 'restored.png') });
+  await closePlayback();
+}
+
+async function seekAndResume(card: Locator, video: Locator, playlist?: string, repairedDuration?: number) {
+  const seconds = await pauseAndSeek(video, repairedDuration);
+  const fullscreen = page.locator('#stage media-fullscreen-button');
+  await fullscreen.click();
+  await page.waitForFunction(() => !!document.fullscreenElement);
+  await page.screenshot({ path: join(artifacts, 'fullscreen.png') });
+  await fullscreen.click();
+  await page.waitForFunction(() => !document.fullscreenElement);
+  const menu = page.locator('#stage [data-player-quality]>button');
+  await menu.click();
+  await page.locator('#stage [data-player-subtitles]').click();
+  for (const [language, line] of [['英语', 'Peach sample'], ['简体中文', '本地示例']] as const) {
+    await page.locator('[data-subtitle-track]').filter({ hasText: language }).click();
+    await page.locator('.vjs-peach-captions').filter({ hasText: line }).waitFor();
+  }
+  await page.screenshot({ path: join(artifacts, 'subtitles.png') });
+  await menu.click();
+  await closePlayback();
+  if (playlist) {
+    const late = await page.request.get(new URL(playlist, page.url()).toString());
+    assert.equal(late.status(), 410);
+  }
+  await card.locator('[data-media-title]').click();
+  await atPosition(seconds);
+  await page.screenshot({ path: join(artifacts, 'reopened.png') });
+  const src = new URL(await video.evaluate((node: HTMLVideoElement) => node.currentSrc));
+  if (playlist) {
+    assert.equal(src.protocol, 'blob:');
+    await closePlayback();
+    return;
+  }
+  assert.equal(src.pathname, '/stream');
+  const request = { headers: { Range: 'bytes=3-19' } };
+  const head = await page.request.head(src.toString(), request);
+  assert.equal(head.status(), 206);
+  assert.equal(head.headers()['content-length'], '17');
+  const part = await page.request.get(src.toString(), request);
+  assert.equal(part.status(), 206);
+  assert.equal((await part.body()).length, 17);
+  if (action === 'seek') assert.equal((await part.body()).toString('hex'), requiredEnv('PEACH_E2E_RANGE'));
+  const outside = await page.request.get(src.toString(), { headers: { Range: 'bytes=999999999999-' } });
+  assert.equal(outside.status(), 416);
+  await closePlayback();
+}
+
+async function atPosition(seconds: number) {
+  await page.waitForFunction(expected => {
+    const player = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return player && !player.seeking && player.readyState >= 2 && Math.abs(player.currentTime - expected) < 0.1;
+  }, seconds);
+}
+
+async function closePlayback() {
+  const cancelled = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/stream-cancel' && response.request().method() === 'POST');
+  await page.locator('#closeStage').click();
+  await page.locator('#stage[open]').waitFor({ state: 'detached' });
+  assert.equal((await cancelled).status(), 200);
+}
+
+async function startLoudness() {
+  await page.locator('#settingsBtn').click();
+  await page.locator('#settingsPanel [data-tab="browsing"]').click();
+  await page.locator('[data-copy-key="settings.preferencesPanel.playbackLoudness"]').click();
+  await page.locator('#settingsClose').click();
+  await page.locator('#settingsPanel').waitFor({ state: 'hidden' });
+}
+
+async function recentPlayback(video: Locator, ready: Promise<number>) {
+  const gain = await ready;
+  assert.ok(Number.isFinite(gain) && gain <= 6);
+  const activity = page.waitForResponse(r => new URL(r.url()).pathname === '/api/activity' && r.ok());
+  const seconds = await pauseAndSeek(video);
+  const receipt = await (await activity).json();
+  assert.ok(receipt.play_seconds > 0);
+  await closePlayback();
+  const recent = page.waitForResponse(r => new URL(r.url()).pathname === '/api/player/recent');
+  await page.locator('#notificationCenter').click();
+  const response = await recent;
+  assert.ok(response.ok());
+  assert.equal(response.headers()['cache-control'], 'no-store');
+  const items = (await response.json()).items;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].key, 'item:1');
+  assert.equal(items[0].position.seconds, seconds);
+  await page.locator('[data-notification-categories] button').filter({ hasText: '观看' }).click();
+  const card = page.locator('[data-notification-presentation="resume"]');
+  await card.filter({ hasText: /fourthmovie/i }).waitFor();
+  await page.screenshot({ path: join(artifacts, 'history.png') });
+}
+
+async function continueWatching() {
+  const recent = page.waitForResponse(r => new URL(r.url()).pathname === '/api/player/recent');
+  await page.locator('#notificationCenter').click();
+  const items = (await (await recent).json()).items;
+  assert.equal(items.length, 1);
+  const seconds = items[0].position.seconds;
+  assert.ok(Math.abs(seconds - 6) < 0.5);
+  await page.locator('[data-notification-categories] button').filter({ hasText: '观看' }).click();
+  const card = page.locator('[data-notification-presentation="resume"]').filter({ hasText: /fourthmovie/i });
+  const started = page.waitForResponse(r => new URL(r.url()).pathname === '/api/play' && r.ok());
+  // 自动播放不会停在恢复点。先监听 seeked，在第一帧就绪时记录位置，避免轮询错过它。
+  const restored = await page.evaluateHandle(() => {
+    const sample: { time?: number } = {};
+    const observe = (event: Event) => {
+      const video = event.target;
+      if (video instanceof HTMLVideoElement && video.matches('#stage video.vjs-tech')
+          && !video.seeking && video.readyState >= 2) {
+        sample.time = video.currentTime;
+        document.removeEventListener('seeked', observe, true);
+      }
+    };
+    document.addEventListener('seeked', observe, true);
+    return sample;
+  });
+  await card.getByRole('button', { name: '继续观看' }).click();
+  await page.waitForFunction(sample => sample.time !== undefined, restored);
+  const position = await restored.evaluate(sample => sample.time);
+  assert.ok(position !== undefined && Math.abs(position - seconds) < 0.1, String(position));
+  await restored.dispose();
+  await started;
+  await page.screenshot({ path: join(artifacts, 'continued.png') });
+  await closePlayback();
+}
+
+async function openExternal() {
+  const video = page.locator('#stage video.vjs-tech');
+  await video.waitFor({ state: 'attached' });
+  const selector = page.locator('[data-local-playback] button[aria-haspopup="listbox"]');
+  await selector.click();
+  await page.getByRole('option', { name: '网络播放地址 / VR', exact: true }).click();
+  await page.screenshot({ path: join(artifacts, 'player-choice.png') });
+  const grants = page.waitForResponse(r => new URL(r.url()).pathname === '/api/external-playback');
+  await page.getByRole('button', { name: '使用外部播放器打开', exact: true }).click();
+  const granted = await grants;
+  assert.equal(granted.status(), 200);
+  assert.equal(granted.headers()['cache-control'], 'no-store');
+  const result = await granted.json();
+  assert.equal(result.expires_in, 21600);
+  const field = page.getByRole('textbox', { name: '网络播放地址' });
+  await field.waitFor();
+  const url = new URL(await field.inputValue());
+  assert.equal(url.pathname, '/external-stream/1');
+  assert.ok(url.origin === new URL(page.url()).origin);
+  assert.ok(url.href === new URL(result.url, page.url()).href);
+  await page.screenshot({ path: join(artifacts, 'player-link.png'), mask: [field] });
+  const headers = { Range: 'bytes=4-11' };
+  const head = await page.request.head(url.href, { headers });
+  const read = await page.request.get(url.href, { headers });
+  assert.equal(head.status(), 206);
+  assert.equal(read.status(), 206);
+  assert.equal(head.headers()['content-range'], read.headers()['content-range']);
+  assert.equal((await read.body()).byteLength, 8);
+  const playlist = await page.request.get(new URL(result.playlist, page.url()).href);
+  assert.equal(playlist.status(), 200);
+  assert.equal(playlist.headers()['referrer-policy'], 'no-referrer');
+  assert.ok((await playlist.text()).trimEnd().endsWith(url.href));
+  await page.locator('#closeStage').click();
+  await page.locator('#stage[open]').waitFor({ state: 'detached' });
+}
+
+async function catalogBrowse() {
+  const grid = page.locator('#grid [data-media-card][data-id]');
+  await grid.first().waitFor();
+  const sorted = (offset: boolean) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    const query = url.searchParams;
+    return url.pathname === '/api/items' && query.get('sort') === 'new' && query.get('dir') === 'asc'
+      && query.has('offset') && (Number(query.get('offset')) > 0) === offset && !query.get('q')
+      && !query.get('orient') && Number(query.get('limit')) > 1;
+  });
+  await page.locator('#catalogFilter [data-entity-sort="new"]').click();
+  const summary = (term: string) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    const params = url.searchParams;
+    return url.pathname === '/api/items' && params.get('summary_only') === '1'
+      && (params.get('q') || '') === term && (!!term || (params.get('sort') === 'new' && params.get('dir') === 'asc'));
+  });
+  const overall = summary('');
+  const start = sorted(false);
+  const more = sorted(true);
+  await page.locator('[data-sort-direction-menu] [data-filter-option="asc"]').click();
+  const first = await (await start).json();
+  assert.equal((await (await overall).json()).total, 131);
+  assert.equal(first.total, null);
+  assert.equal(first.has_more, true);
+  assert.equal(first.items[0].id, 1);
+  await page.locator('#grid [data-media-card][data-id="1"]').waitFor();
+  await grid.last().scrollIntoViewIfNeeded();
+  const next = await more;
+  const continuation = await next.json();
+  assert.equal(continuation.total, null);
+  assert.equal(new URL(next.url()).searchParams.get('count'), '0');
+  const ids = [...first.items, ...continuation.items].map(item => item.id);
+  assert.deepEqual(ids, Array.from({ length: ids.length }, (_, index) => index + 1));
+  await page.locator(`#grid [data-media-card][data-id="${ids.at(-1)}"]`).waitFor({ state: 'attached' });
+  await page.screenshot({ path: join(artifacts, 'catalog-sorted.png') });
+  const field = page.locator('#q');
+  await field.fill('小米');
+  await page.locator('[data-search-group][data-kind="performer"] [data-search-option]').filter({ hasText: 'Mira Example' }).first().waitFor();
+  await page.screenshot({ path: join(artifacts, 'catalog-alias.png') });
+  const found = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/items' && url.searchParams.get('q') === '小米' && url.searchParams.has('offset')
+      && !url.searchParams.get('orient');
+  });
+  const filtered = summary('小米');
+  await field.press('Enter');
+  const result = await (await found).json();
+  assert.equal((await (await filtered).json()).total, 1);
+  assert.equal(result.total, null);
+  assert.equal(result.has_more, false);
+  assert.deepEqual(result.items.map((item: { id: number }) => item.id), [1]);
+  const target = grid.filter({ hasText: /fourthmovie/i });
+  await target.waitFor();
+  assert.equal(await grid.count(), 1);
+  await page.reload();
+  await target.waitFor();
+  assert.equal(await field.inputValue(), '小米');
+  assert.equal(await grid.count(), 1);
+  await page.screenshot({ path: join(artifacts, 'catalog-filter.png') });
+}
+
+async function browseEditions() {
+  const card = page.locator('#grid [data-media-card]').filter({ hasText: /DOC-345/ });
+  await card.first().waitFor();
+  assert.equal(await card.count(), 1);
+  assert.deepEqual(await card.locator('[data-media-group]').allTextContents(), ['2 个版本']);
+  // 同组只留排序中的第一张，点击打开的是卡片自身，队列种子并不指定播放项。
+  assert.equal(await card.getAttribute('data-id'), '1');
+  const queue = page.waitForResponse(response => new URL(response.url()).pathname === '/api/editions');
+  await card.locator('[data-media-title]').click();
+  const editions = await (await queue).json();
+  assert.equal(editions.count, 2);
+  assert.deepEqual(editions.items.map((row: { id: number }) => row.id), [1, 2, 3]);
+  const item = (id: number) => page.locator(`#stage [data-queue-item="${id}"]`);
+  const active = (id: number) => page.locator(`#stage [data-queue-item="${id}"][aria-current="true"]`);
+  const decoded = (width: number) => page.waitForFunction(expected => {
+    const v = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return v && v.readyState >= 2 && v.videoWidth === expected;
+  }, width);
+  await active(1).waitFor();
+  await decoded(1280);
+  assert.equal(await page.locator('#stage [data-queue-item]').count(), 3);
+  await page.locator('#stage [data-media-next-row] [data-media-card][data-id="4"]').waitFor({ state: 'attached' });
+  await page.screenshot({ path: join(artifacts, 'detail-parts.png') });
+  await item(3).click();
+  await active(3).waitFor();
+  await decoded(1920);
+  await page.screenshot({ path: join(artifacts, 'detail-version.png') });
+  await item(2).click();
+  await active(2).waitFor();
+  await decoded(1280);
+  await closePlayback();
+  await card.waitFor();
+  const parts = page.waitForResponse(response => new URL(response.url()).pathname === '/api/parts');
+  await page.goto(new URL('/assets/1?parts=1', page.url()).href);
+  const order = await (await parts).json();
+  assert.deepEqual(order.items.map((row: { id: number }) => row.id), [1, 2]);
+  await active(1).waitFor();
+  await item(2).click();
+  await active(2).waitFor();
+  await decoded(1280);
+  assert.equal(await page.locator('#stage [data-queue-item]').count(), 2);
+  await page.screenshot({ path: join(artifacts, 'detail-queue.png') });
+  await closePlayback();
+}
+
+async function browsePlaylists() {
+  const cards = page.waitForResponse(response => new URL(response.url()).pathname === '/api/playlists');
+  await page.goto(new URL('/playlists', page.url()).href);
+  const [card] = (await (await cards).json()).items;
+  assert.equal(card.current_asset_id, 2);
+  assert.equal(card.preview_asset_id, 2);
+  assert.equal(card.item_count, 3);
+  const open = page.locator('[data-playlist-card="1"] [data-mix-open]');
+  const active = (id: number) => page.locator(`#stage [data-queue-item="${id}"][aria-current="true"]`);
+  const frame = () => page.waitForFunction(() => {
+    const player = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return player && player.readyState >= 2 && player.videoWidth > 0;
+  });
+  await open.waitFor();
+  await page.screenshot({ path: join(artifacts, 'lists-card.png') });
+  await open.click();
+  await active(2).waitFor();
+  await frame();
+  const missing = page.locator('#stage [data-queue-item="1"][data-queue-vanished]');
+  await missing.waitFor();
+  assert.ok(await missing.isDisabled());
+  assert.deepEqual(await page.locator('#stage [data-queue-item]').evaluateAll(rows => rows.map(row =>
+    row.getAttribute('data-queue-item'))), ['1', '2', '3']);
+  await page.screenshot({ path: join(artifacts, 'lists-missing.png') });
+  const progress = page.waitForResponse(response => {
+    const req = response.request();
+    return new URL(response.url()).pathname === '/api/playlist' && req.method() === 'POST'
+      && req.postDataJSON().action === 'progress' && req.postDataJSON().asset_id === 3;
+  });
+  await page.locator('#stage [data-queue-item="3"]').click();
+  await active(3).waitFor();
+  await frame();
+  assert.equal((await (await progress).json()).playlist.current_asset_id, 3);
+  await closePlayback();
+  await open.waitFor();
+  const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/playlists');
+  await page.reload();
+  assert.equal((await (await refreshed).json()).items[0].preview_asset_id, 3);
+  await open.click();
+  await active(3).waitFor();
+  await frame();
+  await page.screenshot({ path: join(artifacts, 'lists-return.png') });
+  await closePlayback();
+}
+
+async function browseStatistics() {
+  const overview = page.waitForResponse(response => new URL(response.url()).pathname === '/api/stats');
+  await page.goto(new URL('/stats?tab=coverage', page.url()).href);
+  const totals = (await (await overview).json()).attribution;
+  assert.equal(totals.videos, 2);
+  assert.equal(totals.code, 1);
+  const metric = (state: string) => page.locator(`#stats a[href*="metric=code"][href*="state=${state}"]`);
+  await metric('missing').waitFor();
+  await page.screenshot({ path: join(artifacts, 'stats-coverage.png') });
+  for (const [state, id, title] of [['missing', 2, 'second-movie.mp4'], ['present', 1, 'fourthmovie.mp4']] as const) {
+    const request = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/stats/items' && url.searchParams.get('field') === 'code'
+        && url.searchParams.get('state') === state;
+    });
+    await metric(state).click();
+    const result = await (await request).json();
+    assert.equal(result.total, 1);
+    assert.equal(result.page, 1);
+    assert.deepEqual(result.items.map((item: { id: number }) => item.id), [id]);
+    assert.ok(!('path' in result.items[0]));
+    await page.locator('#stats').getByText(title, { exact: true }).first().waitFor();
+    assert.equal(await page.locator('#stats').getByText('missing.mp4', { exact: true }).count(), 0);
+    await page.screenshot({ path: join(artifacts, `stats-${state}.png`) });
+    await page.locator('#stats [data-copy-key="manage.stats.coverageSummary"]').click();
+    await metric('missing').waitFor();
+  }
+}
+
+async function browseTaste() {
+  const windowResult = (window: string) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/taste' && url.searchParams.get('window') === window;
+  });
+  let submits = 0;
+  page.on('request', req => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/taste/refresh') submits += 1;
+  });
+  const first = windowResult('all');
+  await page.goto(new URL('/taste', page.url()).href);
+  const data = await (await first).json();
+  assert.equal(data.summary.peach_items, 2);
+  assert.equal(data.summary.history_visits, 0);
+  assert.equal(data.browsers.length, 1);
+  assert.ok(data.browsers[0].path.includes('synthetic-home'));
+  await page.getByRole('tab', { name: 'Peach 观看与评价' }).click();
+  const figure = page.locator('#taste-peach-viewing b').first();
+  await figure.filter({ hasText: /^2$/ }).waitFor();
+  await page.screenshot({ path: join(artifacts, 'taste-all.png') });
+  const week = windowResult('7d');
+  await page.locator('[aria-haspopup="listbox"]').filter({ hasText: '全部时间' }).click();
+  await page.getByRole('option', { name: '最近 7 天' }).click();
+  const current = await (await week).json();
+  assert.equal(current.summary.peach_items, 1);
+  assert.equal(current.summary.peach_seconds, 8);
+  await figure.filter({ hasText: /^1$/ }).waitFor();
+  const refresh = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/taste/refresh');
+  const refreshed = page.waitForResponse(async response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/taste' && url.searchParams.get('window') === '7d'
+      && (await response.json()).summary.history_visits === 1;
+  });
+  await page.locator('[data-guide-target="history-import"]').getByRole('button', { name: '读取浏览器记录' }).click();
+  const start = await refresh;
+  assert.equal(start.status(), 200);
+  assert.deepEqual(start.request().postDataJSON(), { window: '7d', background: true });
+  const latest = await (await refreshed).json();
+  assert.equal(latest.summary.peach_items, 1);
+  assert.equal(latest.summary.history_visits, 1);
+  assert.equal(latest.summary.history_sources, 1);
+  assert.ok(!JSON.stringify(latest).includes('Synthetic metadata'));
+  assert.ok(!JSON.stringify(latest).includes('https://example.test/local'));
+  await figure.filter({ hasText: /^1$/ }).waitFor();
+  await page.screenshot({ path: join(artifacts, 'taste-week.png') });
+  assert.equal(submits, 1);
+}
+
+async function applyFolderRule() {
+  await page.goto(new URL('/?browse=folders&loc=local', page.url()).href);
+  const tree = await page.request.get(new URL('/api/folders?loc=local', page.url()).href);
+  assert.ok(tree.ok());
+  const root = (await tree.json()).roots[0];
+  await page.locator('#catalogFolderHeader').getByRole('button', { name: root.name, exact: true }).click();
+  await page.waitForFunction(id => new URLSearchParams(location.search).get('folder') === id, root.id);
+  await page.locator('#grid [data-media-card]').first().waitFor();
+  await page.getByRole('button', { name: '设置目录用途', exact: true }).click();
+  const rule = page.getByRole('dialog', { name: '设置目录用途', exact: true });
+  await rule.locator('[aria-haspopup="listbox"]').click();
+  await page.getByRole('option', { name: '创作者／账号' }).click();
+  await rule.getByRole('textbox', { name: /关联名称/ }).fill('Demo');
+  const planned = page.waitForResponse(r => new URL(r.url()).pathname === '/api/folders/preview');
+  await rule.getByRole('button', { name: '预览影响', exact: true }).click();
+  const preview = await (await planned).json();
+  assert.deepEqual([preview.total, preview.applicable, preview.conflicts.map((row: { id: number }) => row.id)], [2, 1, [2]]);
+  await rule.getByRole('region', { name: '目录用途影响范围' }).waitFor();
+  await page.screenshot({ path: join(artifacts, 'folder-preview.png') });
+  const applied = page.waitForResponse(r => new URL(r.url()).pathname === '/api/folders/rule');
+  await rule.getByRole('button', { name: '保存目录用途', exact: true }).click();
+  const response = await applied;
+  assert.equal(response.request().postDataJSON().plan_version, preview.plan_version);
+  assert.equal(response.request().postDataJSON().expected_revision, 0);
+  assert.deepEqual(await response.json(), { ok: true, applied: 1, conflicts: 1 });
+  await rule.waitFor({ state: 'hidden' });
+  await page.reload();
+  await page.locator('#grid [data-media-card]').first().waitFor();
+  const saved = await page.request.get(new URL('/api/folders?loc=local&folder=' + root.id, page.url()).href);
+  const data = await saved.json();
+  assert.deepEqual([data.rules_revision, data.rule.name, data.conflicts[0].id], [1, 'Demo', 2]);
+  await page.screenshot({ path: join(artifacts, 'folder-saved.png') });
+}
+
+async function restartableJob(action: 'pause' | 'resume') {
+  const id = requiredEnv('PEACH_E2E_SCAN_ID');
+  const row = page.locator('[data-task-key="feed-check"][data-run-id="' + id + '"]');
+  const button = row.locator('[data-copy-key="tasks.control.action.' + action + '"]');
+  await button.waitFor();
+  if (action === 'resume') await page.screenshot({ path: join(artifacts, 'job-reopened.png') });
+  const url = '/api/tasks/' + id;
+  const control = page.waitForResponse(r => new URL(r.url()).pathname === url + '/control');
+  await button.click();
+  const response = await control;
+  assert.equal(response.status(), 200, await response.text());
+  assert.equal(response.request().postDataJSON().action, action);
+  assert.equal(String((await response.json()).run.id), id);
+  await page.waitForFunction(async ({ url, action }) => {
+    const response = await fetch(url, { cache: 'no-store' });
+    if (!response.ok) throw new Error('读取原任务失败');
+    const { run } = await response.json();
+    return action === 'pause' ? run.control?.state === 'paused' : run.status === 'succeeded';
+  }, { url, action }, { polling: 250, timeout: 25_000 });
+  if (action === 'pause') await row.locator('[data-copy-key="tasks.control.action.resume"]').waitFor();
+  else {
+    const done = page.locator('[data-task-key="feed-check"][data-run-id="' + id + '"][data-status="succeeded"]');
+    await done.waitFor();
+    assert.equal(await row.count(), 1);
+    await page.reload();
+    await row.waitFor();
+    assert.equal(await row.getAttribute('data-status'), 'succeeded');
+    assert.equal(await row.count(), 1);
+  }
+  await page.screenshot({ path: join(artifacts, action === 'pause' ? 'job-paused.png' : 'job-done.png') });
+}
+
+async function sourceCollection() {
+  const dashboard = page.waitForResponse(r => new URL(r.url()).pathname === '/api/scraping');
+  await page.goto(new URL('/sources#hd-cover', page.url()).href);
+  const { sources } = await (await dashboard).json();
+  assert.ok(sources.some((row: { source: string }) => row.source === 'dmm'));
+  for (const source of sources) {
+    for (const key of ['cookie', 'cookies_text', 'api_key']) assert.ok(!(key in source));
+  }
+  const form = page.getByRole('form', { name: '高清封面', exact: true });
+  await form.getByRole('textbox', { name: '馆藏番号' }).fill('PCHX-702');
+  const started = page.waitForResponse(r => new URL(r.url()).pathname === '/api/scraping/cover'
+    && r.request().method() === 'POST');
+  await form.getByRole('button', { name: '抓取封面' }).click();
+  const reply = await started;
+  assert.ok(reply.ok(), await reply.text());
+  assert.equal(reply.request().postDataJSON().code, 'PCHX-702');
+  await form.getByText(/复用 24 小时内核验过的本机封面/).waitFor({ timeout: 15000 });
+  const result = await (await page.request.get(new URL('/api/scraping/cover', page.url()).href)).json();
+  assert.equal(result.status, 'complete');
+  assert.equal(result.requests, 0);
+  assert.equal(result.bytes, 0);
+  assert.deepEqual([result.width, result.height], [1600, 1000]);
+  await form.screenshot({ path: join(artifacts, action + '.png') });
+  await page.goto(new URL('/assets/1', page.url()).href);
+  const toggle = page.locator('#stage [data-jav-preview-toggle]');
+  await toggle.waitFor({ timeout: 12000 });
+  if (await toggle.getAttribute('aria-pressed') === 'false') await toggle.click();
+  const strip = page.locator('#stage [data-media-thumbnails]');
+  for (const n of [1, 2]) {
+    const small = strip.locator('img[src^="/sample-thumb"][src$="n=' + n + '"]');
+    await small.waitFor();
+    assert.equal(await width(small), 640);
+    await small.click();
+    const current = page.locator('#stage img[data-catalog-picture][src$="n=' + n + '"]');
+    await current.waitFor();
+    assert.equal(await width(current), n === 1 ? 880 : 1020);
+    assert.ok((await current.getAttribute('src'))!.startsWith('/sample-image?code=PCHX-702&'));
+  }
+  await page.screenshot({ path: join(artifacts, 'source-samples.png') });
+  await strip.locator('[data-media-thumbnail="-2"]').click();
+  await page.waitForFunction(() => {
+    const video = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return video && video.readyState >= 2 && video.videoWidth > 0;
+  });
+  await closePlayback();
+}
+
+async function collectSidecar() {
+  await scanFolder();
+  const home = page.waitForResponse(r => new URL(r.url()).pathname === '/api/items' && !r.url().includes('summary_only=1'));
+  await page.goto(new URL('/?thumb=0', page.url()).href);
+  const { items } = await (await home).json();
+  assert.equal(items.length, 1);
+  assert.equal(items[0].id, 1);
+  if (action === 'scan-nfo-uncoded') {
+    assert.equal(items[0].catalog_title, null);
+    const card = page.locator('#grid [data-media-card]').filter({ hasText: 'fourthmovie.mp4' });
+    await card.waitFor();
+    assert.ok(await width(card.locator('img[src^="/poster"]').first()) > 0);
+    await page.screenshot({ path: join(artifacts, 'nfo-uncoded.png') });
+    return;
+  }
+  const first = action === 'scan-nfo';
+  const expected = first ? '海岸记录 & 片段' : '手工保留的标题';
+  await page.locator('#grid [data-media-card]').waitFor();
+  assert.equal(items[0].catalog_title, expected);
+  const card = page.locator('#grid [data-media-card]').filter({ hasText: expected });
+  await card.waitFor({ timeout: 10_000 });
+  const art = card.locator('img').first();
+  assert.ok(await width(art) > 0);
+  await page.screenshot({ path: join(artifacts, first ? 'nfo-image.png' : 'nfo-kept.png') });
+  await page.goto(new URL('/assets/1', page.url()).href);
+  await page.waitForFunction(() => {
+    const video = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return video && video.readyState >= 2 && video.videoWidth > 0;
+  });
+  await page.locator('#stage [data-item-edit-open]').click();
+  const editor = page.locator('[data-item-edit-dialog]');
+  const field = editor.locator('[data-edit-row="title"]');
+  assert.equal(await field.locator('input').inputValue(), expected);
+  if (first) {
+    await field.locator('input').fill('手工保留的标题');
+    const save = page.waitForResponse(r => new URL(r.url()).pathname === '/api/item-edit' && r.request().method() === 'POST');
+    await editor.locator('[data-modal-confirm]').click();
+    const saved = await save;
+    assert.equal(saved.status(), 200, await saved.text());
+  } else {
+    await field.locator('[data-edit-source][data-owner="user"]').waitFor();
+    await page.screenshot({ path: join(artifacts, 'nfo-done.png') });
+    await page.keyboard.press('Escape');
+  }
+  await editor.waitFor({ state: 'detached' });
+  await closePlayback();
+}
+
+async function scanFolder() {
+  const metadata = action.startsWith('scan-nfo');
+  const incremental = !metadata && action !== 'scan-full';
+  const card = page.getByRole('region', { name: '扫描与采集', exact: true });
+  await card.getByRole('button', { name: '更多同步方式', exact: true }).click();
+  const menu = page.getByRole('menu', { name: '更多同步方式', exact: true });
+  const title = metadata ? '仅补全影片资料' : incremental ? '仅发现新增文件' : '扫描全部文件';
+  const started = page.waitForResponse(r => new URL(r.url()).pathname === '/api/library-processing'
+    && r.request().method() === 'POST');
+  await menu.getByText(title, { exact: true }).click();
+  if (!incremental) {
+    const dialog = page.getByRole('dialog', { name: title, exact: true });
+    await dialog.getByRole('button', { name: title, exact: true }).click();
+  }
+  const response = await started;
+  assert.equal(response.status(), 200, await response.text());
+  const command = response.request().postDataJSON();
+  assert.equal(command.stage, metadata ? 'metadata' : 'scan');
+  assert.equal(command.incremental ?? false, incremental);
+  const { run_id } = await response.json();
+  assert.ok(Number(run_id) > 0);
+  await page.waitForFunction(async id => {
+    const reply = await fetch('/api/tasks/' + id, { cache: 'no-store' });
+    const { run } = await reply.json();
+    if (run.status === 'failed' || run.status === 'cancelled') throw new Error(run.status);
+    return run.status === 'succeeded';
+  }, run_id, { polling: 250, timeout: 30_000 });
+  await page.goto(new URL('/tasks', page.url()).href);
+  const complete = page.locator('[data-task-key="library-processing"][data-run-id="' + run_id + '"][data-status="succeeded"]');
+  await complete.waitFor();
+  assert.equal(await complete.count(), 1);
+  await page.screenshot({ path: join(artifacts, action + '.png') });
+}
+
+async function editPersonal(reopen: boolean) {
+  const goto = async (path: string) => { await page.goto(new URL(path, page.url()).href) };
+  const write = async (path: string, button: Locator, action?: string) => {
+    const reply = page.waitForResponse(r => new URL(r.url()).pathname === path && r.request().method() === 'POST'
+      && (!action || r.request().postDataJSON().action === action));
+    await button.click();
+    const result = await reply;
+    assert.equal(result.status(), 200, await result.text());
+    const body = await result.json();
+    assert.equal(body.ok, true);
+    return body;
+  };
+  await goto('/assets/1');
+  const later = page.locator('#stageLater');
+  if (!reopen) assert.equal((await write('/api/watch-later', later)).watch_later, true);
+  await page.locator('#stageLater[aria-pressed="true"]').waitFor();
+  await page.locator('#preferenceToggle').click();
+  const reason = page.locator('#likeReason');
+  if (!reopen) {
+    await reason.fill('周末再看');
+    const reply = await write('/api/preference', page.locator('#savePreference'));
+    assert.equal(reply.like_reason, '周末再看');
+  }
+  await page.locator('#likeBtn[aria-pressed="true"]').waitFor();
+  assert.equal(await reason.inputValue(), '周末再看');
+  await page.screenshot({ path: join(artifacts, reopen ? 'personal-restored.png' : 'personal-mark.png') });
+  if (!reopen) {
+    for (const [id, operation] of [[1, 'create'], [2, 'add']] as const) {
+      if (id === 2) await goto('/assets/2');
+      await page.locator('#addPlaylist').click();
+      const dialog = page.locator('[data-playlist-dialog="add"]');
+      if (id === 1) await dialog.locator('input[name="name"]').fill('周末播放');
+      else await dialog.locator('[data-pick-playlist="1"]').click();
+      const reply = await write('/api/playlist', dialog.getByRole('button', { name: '保存', exact: true }), operation);
+      assert.equal(reply.playlist.item_count, id);
+      await dialog.waitFor({ state: 'hidden' });
+    }
+  }
+  await goto('/playlists');
+  const card = page.locator('[data-playlist-card="1"]');
+  assert.ok((await card.innerText()).includes('周末播放'));
+  await card.locator('[data-mix-open]').click();
+  await page.locator('#stage [data-queue-item="1"][aria-current="true"]').waitFor();
+  const order = () => page.locator('#stage [data-queue-row]').evaluateAll(nodes =>
+    nodes.map(node => Number(node.getAttribute('data-queue-row'))));
+  if (!reopen) {
+    assert.deepEqual(await order(), [1, 2]);
+    await page.locator('#stage [data-edit-playlist]').click();
+    const sort = page.getByRole('dialog', { name: '调整播放顺序 · 周末播放' });
+    await sort.locator('[data-tab="2"]').getByRole('button', { name: /上移/ }).click();
+    const reply = await write('/api/playlist', sort.getByRole('button', { name: '保存顺序' }), 'reorder');
+    assert.deepEqual(reply.playlist.items.map((row: { id: number }) => row.id), [2, 1]);
+    await sort.waitFor({ state: 'hidden' });
+  }
+  assert.deepEqual(await order(), [2, 1]);
+  await page.waitForFunction(() => {
+    const video = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return video && video.readyState >= 2 && video.videoWidth > 0;
+  });
+  await page.screenshot({ path: join(artifacts, reopen ? 'personal-reopen.png' : 'personal-order.png') });
+  await closePlayback();
+  await goto('/watch-later?thumb=0');
+  await page.locator('#grid [data-media-card]').filter({ hasText: /fourthmovie/ }).waitFor();
+  assert.equal(await page.locator('#grid [data-media-card]').count(), 1);
+  await page.getByRole('button', { name: '我的收藏', exact: true }).click();
+  const saved = page.getByRole('dialog', { name: '我的收藏', exact: true });
+  await saved.getByRole('tab', { name: '保存的筛选', exact: true }).click();
+  if (!reopen) {
+    await saved.getByRole('textbox', { name: '筛选名称' }).fill('我的待看');
+    await write('/api/library-shortcuts', saved.getByRole('button', { name: '保存当前筛选' }), 'save_filter');
+  }
+  const filter = saved.getByRole('link', { name: '我的待看', exact: true });
+  const address = new URL((await filter.getAttribute('href'))!, page.url());
+  assert.equal(address.pathname, '/watch-later');
+  assert.equal(address.searchParams.get('thumb'), '0');
+  await page.screenshot({ path: join(artifacts, reopen ? 'personal-filter.png' : 'personal-save.png') });
+}
+
+async function editMovie() {
+  await page.goto(new URL('/assets/1', page.url()).href);
+  await page.waitForFunction(() => {
+    const video = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return video && video.readyState >= 2 && video.videoWidth > 0;
+  });
+  await page.locator('#stage [data-item-edit-open]').click();
+  const editor = page.locator('[data-item-edit-dialog]');
+  const field = (name: string) => editor.locator('[data-edit-row="' + name + '"]');
+  const title = field('title').locator('input');
+  const tag = editor.locator('[data-detail-tag] [data-tag="合成场景"]');
+  const captured: Array<string> = [];
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname;
+    if (req.method() === 'POST' && ['/api/item-cover', '/api/item-cover/restore', '/api/item-edit'].includes(path))
+      captured.push(path);
+  });
+  if (action === 'edit-film') {
+    await title.fill('手工标题');
+    for (const [role, name] of [['performers', 'Mira Example'], ['studio', 'Peach Studio'], ['series', 'Demo Set']] as const) {
+      const picker = field(role);
+      await picker.getByRole('combobox').fill(name);
+      await picker.locator('[data-entity-option="new"]').click();
+      await picker.locator('[data-entity-name]').filter({ hasText: name }).waitFor();
+    }
+    await editor.locator('#tagPlus').click();
+    await editor.locator('#tagPickSearch').fill('合成场景');
+    await editor.locator('#tagPicker [data-pick="合成场景"]').waitFor();
+    await editor.locator('#tagPickSearch').press('Enter');
+    await tag.waitFor();
+    await editor.locator('[data-cover-frame]').click();
+    await editor.locator('[data-cover-undo]').waitFor();
+  } else {
+    assert.equal(await title.inputValue(), action === 'edit-restore' ? '手工标题' : '自动标题');
+    await field('performers').locator('[data-entity-name]').filter({ hasText: 'Mira Example' }).waitFor();
+    await field('studio').locator('[data-entity-name]').filter({ hasText: 'Peach Studio' }).waitFor();
+    await field('series').locator('[data-entity-name]').filter({ hasText: 'Demo Set' }).waitFor();
+    await tag.waitFor();
+    if (action === 'edit-restore') {
+      await field('title').locator('[data-edit-source][data-owner="user"]').waitFor();
+      await page.screenshot({ path: join(artifacts, 'edit-kept.png') });
+      await field('title').locator('[data-edit-restore]').click();
+      await editor.locator('[data-cover-restore]').click();
+    } else {
+      assert.equal(await editor.locator('[data-cover-restore]').count(), 0);
+      await page.screenshot({ path: join(artifacts, 'edit-collected.png') });
+      await page.keyboard.press('Escape');
+      await editor.waitFor({ state: 'detached' });
+      await closePlayback();
+      return;
+    }
+  }
+  assert.deepEqual(captured, []);
+  await page.screenshot({ path: join(artifacts, action + '.png') });
+  const path = action === 'edit-film' ? '/api/item-cover' : '/api/item-cover/restore';
+  const cover = page.waitForResponse(r => new URL(r.url()).pathname === path);
+  const saved = page.waitForResponse(r => new URL(r.url()).pathname === '/api/item-edit');
+  await editor.locator('[data-modal-confirm]').click();
+  const image = await cover;
+  assert.equal(image.status(), 200, await image.text());
+  assert.equal((await image.json()).item.cover_user, action === 'edit-film');
+  const response = await saved;
+  assert.equal(response.status(), 200, await response.text());
+  assert.equal(response.request().postDataJSON().id, 1);
+  assert.deepEqual(captured, [path, '/api/item-edit']);
+  if (action === 'edit-restore') assert.deepEqual(response.request().postDataJSON().restore, ['title']);
+  else assert.equal((await response.json()).receipt.performers_added[0].created, true);
+  await editor.waitFor({ state: 'detached' });
+  await closePlayback();
+}
+
+async function mergeProfiles() {
+  await page.goto(new URL('/performers/Mira%20Example', page.url()).href);
+  await page.locator('[data-profile-edit-open]').first().click();
+  await page.locator('[data-profile-merge]').click();
+  const dialog = page.locator('[data-entity-merge-dialog]');
+  await dialog.locator('[data-entity-picker] input').fill('Mira Other');
+  const preview = page.waitForResponse(r => new URL(r.url()).pathname === '/api/entity-merge' && r.request().method() === 'GET');
+  await dialog.locator('[data-entity-option]').filter({ hasText: 'Mira Other' }).first().click();
+  const plan = await (await preview).json();
+  assert.equal(plan.current.works, 1);
+  assert.equal(plan.other.works, 1);
+  assert.match(plan.token, /^[a-f0-9]{64}$/);
+  await dialog.locator('[data-entity-merge-summary]').waitFor();
+  await page.screenshot({ path: join(artifacts, 'edit-pair.png') });
+  const submitted = page.waitForResponse(r => new URL(r.url()).pathname === '/api/entity-merge' && r.request().method() === 'POST');
+  await dialog.locator('[data-modal-confirm]').click();
+  const reply = await submitted;
+  assert.equal(reply.status(), 200, await reply.text());
+  const sent = reply.request().postDataJSON();
+  assert.equal(sent.token, plan.token);
+  assert.equal(sent.target_id, plan.current.id);
+  assert.equal(sent.source_id, plan.other.id);
+  assert.equal((await reply.json()).target.canonical_name, 'Mira Example');
+  await dialog.waitFor({ state: 'detached' });
+  await page.locator('[data-entity-card]').first().waitFor();
+  await page.screenshot({ path: join(artifacts, 'edit-merged.png') });
+}
+
+async function recoverActivity() {
+  const path = '/api/orphan-records';
+  const read = () => page.waitForResponse(r => new URL(r.url()).pathname === path);
+  const list = read();
+  await page.goto(new URL('/data-cleanup/orphan-records', page.url()).href);
+  const data = await (await list).json();
+  const table = page.locator('#orphan-records');
+  await table.waitFor();
+  if (action === 'orphan-reopen') {
+    assert.equal(data.total, 0);
+    await table.locator('[data-orphan-target]').waitFor({ state: 'detached' });
+    await page.goto(new URL('/assets/1', page.url()).href);
+    await page.waitForFunction(() => {
+      const video = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+      return video && video.readyState >= 2 && video.videoWidth > 0;
+    });
+    await page.screenshot({ path: join(artifacts, 'cleanup-playing.png') });
+    await closePlayback();
+    return;
+  }
+  assert.equal(data.total, 1);
+  assert.equal(data.items[0].id, 2);
+  assert.equal(data.items[0].records.rating, 4);
+  assert.deepEqual(data.items[0].candidates.map((row: { id: number }) => row.id), [1]);
+  const target = table.locator('[data-orphan-target]');
+  await target.waitFor();
+  assert.match(await target.innerText(), /fourthmovie/);
+  await page.screenshot({ path: join(artifacts, 'cleanup-old.png') });
+  const saved = page.waitForResponse(r => new URL(r.url()).pathname === path + '/attach');
+  const reload = read();
+  await table.locator('[data-orphan-target] + button').click();
+  const post = await saved;
+  assert.equal(post.status(), 200, await post.text());
+  assert.deepEqual(post.request().postDataJSON(), { id: 2, target: 1 });
+  assert.match((await post.json()).batch, /^user:reattach@\d+$/);
+  assert.equal((await (await reload).json()).total, 0);
+  await target.waitFor({ state: 'detached' });
+  await page.screenshot({ path: join(artifacts, 'cleanup-attached.png') });
+}
+
+async function organizeMovie() {
+  const restore = action === 'organize-rollback';
+  const endpoint = '/api/organize';
+  const initial = page.waitForResponse(r => new URL(r.url()).pathname === endpoint);
+  await page.goto(new URL('/data-cleanup/organize', page.url()).href);
+  const previous = (await (await initial).json()).last_batch;
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  let token = '';
+  if (!restore) {
+    assert.equal(previous, '');
+    await page.locator('input[placeholder="{code}[ {title}]"]').fill('Demo-{definition}');
+    const preview = page.waitForResponse(r => new URL(r.url()).pathname === endpoint + '/preview');
+    await button('预览').click();
+    const reply = await preview;
+    assert.equal(reply.status(), 200, await reply.text());
+    const plan = await reply.json();
+    assert.equal(plan.counts.change, 1);
+    assert.equal(plan.rows[0].asset_id, 1);
+    assert.match(plan.rows[0].target_path, /Demo-480p\.mp4$/);
+    assert.match(plan.token, /^[a-f0-9]{64}$/);
+    token = plan.token;
+    await button('执行整理').waitFor();
+    await page.screenshot({ path: join(artifacts, 'organize-preview.png') });
+  } else {
+    assert.match(previous, /^organize-.+\.json$/);
+  }
+  await button(restore ? '回滚上一批' : '执行整理').click();
+  const path = endpoint + (restore ? '/rollback' : '/apply');
+  const sent = page.waitForResponse(r => new URL(r.url()).pathname === path && r.request().method() === 'POST');
+  const finished = page.waitForResponse(async r => {
+    if (new URL(r.url()).pathname !== endpoint || !r.ok()) return false;
+    const job = await r.json();
+    return job.status === 'failed' || (job.status === 'complete' && (restore ? 'restored' : 'moved') in job);
+  });
+  await page.locator('[data-modal-confirm]').click();
+  const response = await sent;
+  assert.equal(response.status(), 200, await response.text());
+  const request = response.request().postDataJSON();
+  assert.equal(request.confirm, true);
+  if (restore) assert.equal(request.batch, previous);
+  else assert.equal(request.token, token);
+  const result = await (await finished).json();
+  assert.equal(result.status, 'complete', result.error);
+  assert.equal(result.failed, 0);
+  assert.equal(restore ? result.restored : result.moved, 1);
+  await button('回滚上一批').waitFor({ state: restore ? 'detached' : 'visible' });
+  await page.screenshot({ path: join(artifacts, restore ? 'organize-restored.png' : 'organize-applied.png') });
+  if (restore) {
+    await page.goto(new URL('/assets/1', page.url()).href);
+    await page.waitForFunction(() => {
+      const video = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+      return video && video.readyState >= 2 && video.videoWidth > 0;
+    });
+    await closePlayback();
+  }
+}
+
+async function repairMovie() {
+  if (action === 'repair-reopen') {
+    await page.goto(new URL('/assets/1', page.url()).href);
+    const video = page.locator('#stage video.vjs-tech');
+    await page.waitForFunction(() => {
+      const el = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+      return el && el.readyState >= 2 && el.videoWidth > 0;
+    });
+    await pauseAndSeek(video);
+    const src = new URL(await video.evaluate((node: HTMLVideoElement) => node.currentSrc));
+    assert.equal(src.origin, new URL(page.url()).origin);
+    assert.equal(src.protocol, 'http:');
+    const head = await page.request.get(src.href, { headers: { Range: 'bytes=0-65535' } });
+    assert.equal(head.status(), 206);
+    assert.ok((await head.body()).includes(Buffer.from('ctts')));
+    await page.screenshot({ path: join(artifacts, 'repair-playing.png') });
+    await closePlayback();
+    return;
+  }
+  const path = '/api/media-repair';
+  await page.goto(new URL('/data-cleanup/media-repair', page.url()).href);
+  await page.getByRole('button', { name: '开始修复', exact: true }).click();
+  const confirm = page.locator('[data-modal-confirm]');
+  await confirm.waitFor();
+  await page.screenshot({ path: join(artifacts, 'repair-library.png') });
+  const post = page.waitForResponse(r => new URL(r.url()).pathname === path && r.request().method() === 'POST');
+  const finished = page.waitForResponse(async r => {
+    if (new URL(r.url()).pathname !== path || !r.ok()) return false;
+    const data = await r.json();
+    return data.status === 'complete' || data.status === 'failed';
+  }, { timeout: 50000 });
+  await confirm.click();
+  const response = await post;
+  assert.equal(response.status(), 200, await response.text());
+  const request = response.request().postDataJSON();
+  assert.equal(request.restart, true);
+  assert.ok(request.library);
+  const final = await (await finished).json();
+  assert.equal(final.status, 'complete', final.error);
+  assert.equal(final.library, request.library);
+  assert.deepEqual([final.found, final.repaired, final.failed], [1, 1, 0]);
+  await page.getByRole('button', { name: '开始修复', exact: true }).waitFor();
+  await page.screenshot({ path: join(artifacts, 'repair-done.png') });
+}
+
+async function chooseAvatar() {
+  page.setDefaultTimeout(15_000);
+  await page.goto(new URL('/performers/' + encodeURIComponent('蒼野みら'), page.url()).href);
+  const portrait = page.locator('[data-entity-portrait][data-entity-kind="performer"] img').first();
+  const open = page.locator('[data-avatar-picker] button');
+  await open.waitFor();
+  if (action === 'avatar-reopen') {
+    await portrait.waitFor();
+    assert.ok(await width(portrait) > 0);
+    await page.screenshot({ path: join(artifacts, 'avatar-done.png') });
+  }
+  const listing = page.waitForResponse(r => new URL(r.url()).pathname === '/api/avatar-choices');
+  await open.click();
+  const response = await listing;
+  assert.ok(response.ok(), await response.text());
+  const { entity_id, choices, names } = await response.json();
+  assert.equal(entity_id, 71);
+  assert.ok(names.includes('青野みら') && names.includes('美空あかり'));
+  const choice = choices.find((row: { ref: string }) => row.ref === 'asset:1:cover');
+  assert.ok(choice.version);
+  assert.equal(choice.bases.length, 10);
+  if (action === 'avatar-reopen') {
+    const selected = page.locator('[data-avatar-choice][aria-selected="true"]');
+    await selected.waitFor();
+    assert.equal(await selected.count(), 1);
+    assert.equal(choices[0].current, true);
+    const thumbnails = page.locator('[data-avatar-choice] img');
+    assert.equal(await thumbnails.count(), 3);
+    for (const img of await thumbnails.all()) assert.ok(await width(img) > 0);
+    assert.equal(await width(selected.locator('img')), await width(portrait));
+    await page.screenshot({ path: join(artifacts, 'avatar-history.png'), animations: 'disabled' });
+    return;
+  }
+  const option = page.locator('[data-avatar-choice]').filter({ hasText: 'PCHX-702' });
+  assert.equal(await width(option.locator('img')), 960);
+  await option.click();
+  const save = page.getByRole('button', { name: '用这一块', exact: true });
+  await save.waitFor();
+  await page.locator('[data-crop-preview][style]').waitFor();
+  assert.equal(await page.locator('[data-crop-base]').count(), 10);
+  assert.equal(await page.getByRole('button', { name: '整张使用' }).count(), 0);
+  const cell = action === 'avatar-cell';
+  if (cell) {
+    const response = page.waitForResponse(r => new URL(r.url()).searchParams.get('ref') === 'asset:1:cell4');
+    await page.locator('[data-crop-base]').filter({ hasText: '第 5 格' }).click();
+    assert.ok((await response).ok());
+    await page.locator('[data-crop-preview][style*="cell4"]').waitFor();
+  }
+  const preview = page.locator('[data-crop-preview]');
+  const previewSource = await preview.evaluate(element => getComputedStyle(element).backgroundImage);
+  assert.ok(previewSource.includes('/avatar-choice'), previewSource);
+  await preview.evaluate(async element => {
+    const image = new Image();
+    image.src = getComputedStyle(element).backgroundImage.slice(5, -2);
+    await image.decode();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  });
+  await page.screenshot({ path: join(artifacts, cell ? 'avatar-frame.png' : 'avatar-cover.png'), animations: 'disabled' });
+  const saved = page.waitForResponse(r => new URL(r.url()).pathname === '/api/avatar-pick'
+    && r.request().method() === 'POST');
+  await save.click();
+  const reply = await saved;
+  assert.ok(reply.ok(), await reply.text());
+  const post = reply.request().postDataJSON();
+  assert.equal(post.version, cell ? '' : choice.version);
+  assert.equal(post.ref, cell ? 'asset:1:cell4' : choice.ref);
+  assert.equal(post.id, 71);
+  const { crop } = post;
+  assert.equal(crop.x1 - crop.x0, crop.y1 - crop.y0);
+  const result = await reply.json();
+  assert.equal(result.ok, true);
+  assert.equal(result.width, result.height);
+  assert.equal(result.width, crop.x1 - crop.x0);
+  await save.waitFor({ state: 'hidden' });
+  await page.waitForFunction(expected => {
+    const image = document.querySelector<HTMLImageElement>('[data-entity-portrait][data-entity-kind="performer"] img');
+    return image && image.complete && image.naturalWidth === expected;
+  }, result.width);
+  assert.equal(await width(portrait), result.width);
 }

@@ -8,7 +8,7 @@ from PIL import Image
 from .scraping_access import SOURCES, SourcePaused, describe, save
 from .source_browser_login import cancel_source_browser_login
 
-from . import browser_transport, interface_text
+from . import browser_transport, interface_text, native_stream
 from .coded_text import coded
 from .source_checks import check_javdb_session, check_source
 from .user_messages import UserValueError, failure_fields
@@ -23,7 +23,10 @@ def w_scraping_cover(contract, body):
     if is_korean_mib_code(code):
         raise UserValueError(MIB_NOT_JAV_CODE)
     with contract.database.read_connection() as connection:
-        if not connection.execute("SELECT 1 FROM asset WHERE code=? LIMIT 1", (code,)).fetchone():
+        module = native_stream.extension()
+        member = (module.cover_member(connection, code) if module else
+                  connection.execute("SELECT 1 FROM asset WHERE code=? LIMIT 1", (code,)).fetchone())
+        if not member:
             raise UserValueError("api.scraping.codeNotInCollection")
     return contract.scraping_cover_job.start_result(lambda: _fetch_cover(contract, code), recovery={'code': code})
 
@@ -118,7 +121,9 @@ def _fetch_cover(contract, code):
         previous = logged_success_evidence(logged_rows(contract.candidate_root / "cover-fetch-log.csv"), code)
         prior = cover_review.review_status(target)
         checked = max((site.get("checked_at", 0) for site in prior.get("sources", {}).values()), default=0)
-        refresh = bool(prior.get("complete") and checked and time.time() - checked >= 86400)
+        module = native_stream.extension()
+        refresh = (module.cover_refresh(bool(prior.get("complete")), checked or 0, time.time()) if module else
+                   bool(prior.get("complete") and checked and time.time() - checked >= 86400))
         changed, receipt = review_file(provider, target, previous=previous, fc2=fc2,
                                        metadata_root=contract.follow_sources_root / "metadata" / "javinizer-go",
                                        deadline=time.monotonic() + 180, refresh=refresh)
@@ -192,6 +197,14 @@ def w_scraping_check(contract, body):
 
 
 def _failed_source_targets(previous: dict) -> dict[str, set[str]]:
+    if module := native_stream.extension():
+        targets = {}
+        for row in previous.get("results", []):
+            checks = [(item["target"], item.get("outcome") or "", item.get("reason") or "")
+                      for item in row["results"]]
+            if failed := module.source_retries(checks):
+                targets[row["source"]] = set(failed)
+        return targets
     return {
         row["source"]: failed for row in previous.get("results", []) if (failed := {
             check["target"] for check in row["results"]

@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from sqlite3 import Connection
 
+from . import native_stream
 from .catalog_vocabulary import PERFORMER_TAG_PREFIX
 from .user_messages import UserValueError
 
@@ -467,6 +468,20 @@ def merge_entity(
     """
     if source_id == target_id:
         raise UserValueError("errors.entities.mergeIntoSelf")
+    if not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")
+    connection.execute("SAVEPOINT merge_profile")
+    try:
+        result = _merge_profile(connection, target_id, source_id, source_name, alias_source, now)
+    except BaseException:
+        connection.execute("ROLLBACK TO merge_profile")
+        connection.execute("RELEASE merge_profile")
+        raise
+    connection.execute("RELEASE merge_profile")
+    return result
+
+
+def _merge_profile(connection, target_id, source_id, source_name, alias_source, now):
     target = connection.execute("SELECT kind FROM entity WHERE id=?", (target_id,)).fetchone()
     if target is None:
         raise UserValueError("errors.entities.mergeTargetMissing", {"id": target_id})
@@ -494,16 +509,43 @@ def merge_entity(
             moved["aliases"] += connection.execute("SELECT changes()").fetchone()[0]
     connection.execute("DELETE FROM entity_alias WHERE entity_id=?", (source_id,))
 
+    module = native_stream.extension()
+    if module:
+        moved.update(module.edit_merge_relations(connection, target_id, source_id))
+    else:
+        _merge_relations(connection, target_id, source_id, moved)
+    # 用户从某部片上删掉的这个人，并入之后在那部片上照样算删掉。
+    from .item_edit import rekey_removals
+    rekey_removals(connection, source_id=source_id, target_id=target_id)
+    if target_kind == "performer" and connection.execute(
+            "SELECT id FROM entity WHERE id=? AND json_extract(metadata_json,'$.user_feed_page_selection')=1",
+            (source_id,)).fetchone():
+        from .feeds import set_manual_pages
+        set_manual_pages(connection, target_id, True)
+    _transfer_favorites(connection, source_id, target_id, stamp)
+    # 墓碑先写、先压平，再删 source：删 source 时触发器会清掉仍指向它的墓碑。
+    if module:
+        moved["redirects"] = module.edit_redirect(connection, target_id, source_id, alias_source, stamp)
+    else:
+        connection.execute(
+            "UPDATE entity_redirect SET target_id=? WHERE target_id=?", (target_id, source_id))
+        moved["redirects"] = connection.execute("SELECT changes()").fetchone()[0]
+        connection.execute(
+            "INSERT OR REPLACE INTO entity_redirect(old_id,target_id,source,merged_at)"
+            " VALUES(?,?,?,?)", (source_id, target_id, alias_source, stamp))
+
+        connection.execute("UPDATE entity SET updated_at=? WHERE id=?", (stamp, target_id))
+        connection.execute("DELETE FROM entity WHERE id=?", (source_id,))
+    return moved
+
+
+def _merge_relations(connection, target_id, source_id, moved):
     connection.execute(
         "INSERT OR IGNORE INTO asset_entity"
         " SELECT asset_id,?,role,source,confidence,metadata_json,first_seen_at,last_seen_at"
         " FROM asset_entity WHERE entity_id=?", (target_id, source_id))
     moved["assets"] = connection.execute("SELECT changes()").fetchone()[0]
     connection.execute("DELETE FROM asset_entity WHERE entity_id=?", (source_id,))
-    # 用户从某部片上删掉的这个人，并入之后在那部片上照样算删掉。
-    from .item_edit import rekey_removals
-    rekey_removals(connection, source_id=source_id, target_id=target_id)
-
     before = connection.execute(
         "SELECT count(*) FROM entity_external_ref WHERE entity_id=?", (source_id,)).fetchone()[0]
     connection.execute(
@@ -558,10 +600,9 @@ def merge_entity(
     # 上级可以一级套一级（ADR-0051）。把链条顶上那家并进底下某一级时，底下那级的上级
     # 会绕回它自己：它吞掉的就是链条的顶层，它自己那一行上级该删。新造的环一定经过 target。
     if connection.execute(
-            "WITH RECURSIVE up(id,depth) AS (SELECT maker_id,1 FROM label_maker WHERE label_id=?"
-            " UNION ALL SELECT lm.maker_id,up.depth+1 FROM up JOIN label_maker lm"
-            " ON lm.label_id=up.id WHERE up.id<>? AND up.depth<64)"
-            " SELECT 1 FROM up WHERE id=? LIMIT 1", (target_id, target_id, target_id)).fetchone():
+            "WITH RECURSIVE up(id) AS (SELECT maker_id FROM label_maker WHERE label_id=?"
+            " UNION SELECT lm.maker_id FROM up JOIN label_maker lm ON lm.label_id=up.id)"
+            " SELECT 1 FROM up WHERE id=? LIMIT 1", (target_id, target_id)).fetchone():
         connection.execute("DELETE FROM label_maker WHERE label_id=?", (target_id,))
 
     # 女优资料一人一行（ADR-0067）：target 已有就留它的，没有才接 source 那一行。
@@ -579,30 +620,12 @@ def merge_entity(
     connection.execute(
         "UPDATE feed_source SET entity_id=? WHERE entity_id=?", (target_id, source_id))
     moved["feeds"] = connection.execute("SELECT changes()").fetchone()[0]
-    if target_kind == "performer" and connection.execute(
-            "SELECT id FROM entity WHERE id=? AND json_extract(metadata_json,'$.user_feed_page_selection')=1",
-            (source_id,)).fetchone():
-        from .feeds import set_manual_pages
-        set_manual_pages(connection, target_id, True)
     connection.execute(
         "INSERT OR IGNORE INTO feed_discovery_entity(discovery_id,entity_id)"
         " SELECT discovery_id,? FROM feed_discovery_entity WHERE entity_id=?",
         (target_id, source_id))
     moved["discoveries"] = connection.execute("SELECT changes()").fetchone()[0]
     connection.execute("DELETE FROM feed_discovery_entity WHERE entity_id=?", (source_id,))
-
-    _transfer_favorites(connection, source_id, target_id, stamp)
-    # 墓碑先写、先压平，再删 source：删 source 时触发器会清掉仍指向它的墓碑。
-    connection.execute(
-        "UPDATE entity_redirect SET target_id=? WHERE target_id=?", (target_id, source_id))
-    moved["redirects"] = connection.execute("SELECT changes()").fetchone()[0]
-    connection.execute(
-        "INSERT OR REPLACE INTO entity_redirect(old_id,target_id,source,merged_at)"
-        " VALUES(?,?,?,?)", (source_id, target_id, alias_source, stamp))
-
-    connection.execute("UPDATE entity SET updated_at=? WHERE id=?", (stamp, target_id))
-    connection.execute("DELETE FROM entity WHERE id=?", (source_id,))
-    return moved
 
 
 def resolve_entity_id(connection: Connection, entity_id: int) -> int | None:

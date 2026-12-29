@@ -1,10 +1,10 @@
 (function() {
 	try {
 		var e = typeof globalThis < "u" ? globalThis : typeof window < "u" ? window : typeof global < "u" ? global : typeof self < "u" ? self : {}, t = new e.Error().stack;
-		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "85507002-1bed-4000-8af0-ad566e179ce7", e._sentryDebugIdIdentifier = "sentry-dbid-85507002-1bed-4000-8af0-ad566e179ce7");
+		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "c39e76d1-1a16-440f-b900-56aa1b3a7518", e._sentryDebugIdIdentifier = "sentry-dbid-c39e76d1-1a16-440f-b900-56aa1b3a7518");
 	} catch {}
 })();
-import { AnimatedNumber as e, BATCH_DELETE_TEXT as t, BC as n, BoardTabs as r, Button as i, ButtonLink as a, CLEANUP_ENTRY as o, CLEANUP_ENTRY_GRID as s, CLEANUP_HASH_REDIRECTS as c, CLEANUP_TOOLS as l, Chip as u, ColumnFilterAvatar as d, CountBadge as f, DIRECTORY_TEMPLATE_ERROR as p, DUPLICATES_KEY as m, DataTable as h, DeleteIcon as g, EmptyState as _, Fieldset as v, FieldsetTitle as y, IDLE_REPAIR as b, IconButton as ee, ImageWithFallback as x, IndexSearch as S, Input as C, JUNK_KEY as w, LEGACY_AVATAR_IMG as T, LINKS_KEY as E, LINK_CHECK_KEY as D, LINK_KINDS as te, LINK_PRUNE_KEY as O, LOC as k, LibraryLabel as A, LibraryProcessingCard as j, M6 as M, MEDIA_REPAIR_KEY as N, MEDIA_REPAIR_URL as P, MEDIA_SOURCES_KEY as F, MEDIA_SOURCE_ICONS as ne, Note as I, ORGANIZE_KEY as L, ORGANIZE_PARAMETER_HINT as re, ORGANIZE_SCOPE_HINT as ie, ORGANIZE_TEXT as R, ORPHAN_RECORDS_KEY as z, ORPHAN_RECORDS_TEXT as ae, PERFORMER_DELETE_KEY as B, Progress as oe, QUALITY_GOALS_KEY as se, QueryErrorNote as V, RECORD_LABELS as ce, REPAIR_CARD_TEXT as le, REPAIR_LIBRARIES_KEY as ue, RESOURCE_APPLY_KEY as de, RESOURCE_SCAN_KEY as H, RESOURCE_SYNC_TEXT as fe, REVIEW_COUNTS_KEY as U, SOURCE_LABELS as pe, STAT_STRIP_FIVE as me, SectionHeading as he, Select as ge, SelectItem as _e, SiteMark as ve, SourceLabel as ye, SourceMark as be, StatButton as xe, StatusLabel as Se, TRASH_KEY as Ce, TaskProgress as we, Wt as Te, Yt as Ee, _8 as De, __toESM as Oe, activityKind as ke, apiSend as Ae, applyConfirmText as je, applyLeftovers as Me, applyPlanText as Ne, applyText as Pe, attachOrphan as Fe, baseName as Ie, busyProps as W, candidateText as Le, cardClass as Re, checkLine as ze, cleanupToolSkeletonHtml as Be, codedText as Ve, confirmModal as He, cx as Ue, dZ as We, deletePerformerVideos as Ge, entityDisplayName as Ke, entityFaceImg as qe, entityPath as Je, errorMessage as G, esc as Ye, fetchDeletePerformers as Xe, fetchDeletePlan as Ze, fetchDuplicates as Qe, fetchJunkSummary as $e, fetchLinkCheck as et, fetchLinkPrune as tt, fetchLinkStats as nt, fetchMediaRepair as rt, fetchMediaSources as it, fetchOrganize as at, fetchOrganizeExample as ot, fetchOrphanRecords as st, fetchQualityGoals as ct, fetchRepairLibraries as lt, fetchResourceApply as ut, fetchResourceScan as dt, fetchReviewCounts as ft, fetchTrashSummary as pt, firstGrapheme as mt, fmtSize as ht, hasChanges as gt, hasResourceRoots as _t, hs as vt, jobText as K, junkBreakdown as yt, ks as bt, linkLabel as xt, m7 as St, missingToolText as Ct, organizeOutcome as wt, peachHistory$1 as Tt, pickOrganizeFolder as Et, planSummary as Dt, previewOrganize as Ot, pruneText as kt, purgeCount as At, purgeOrphan as jt, queryClient as q, recordsText as Mt, rememberTemplates as Nt, require_jsx_runtime as Pt, require_react as Ft, reviewSummary as It, runBulkAction as Lt, scanLine as Rt, serverLabel as zt, sourceMeta as Bt, spriteGlyph as J, stageText as Vt, startLinkCheck as Ht, startLinkPrune as Ut, startOrganize as Wt, startResourceApply as Gt, startResourceScan as Kt, statusLine as qt, t as Y, useAction as Jt, useBackgroundJob as Yt, useEntityNames as Xt, useMutation as Zt, useOrderedLibraries as Qt, useQuery as X, withOrganizeJob as $t, writeClipboardText as en, xm as tn } from "./peach-app.js";
+import { AnimatedNumber as e, BATCH_DELETE_TEXT as t, BC as n, BoardTabs as r, Button as i, ButtonLink as a, CLEANUP_ENTRY as o, CLEANUP_ENTRY_GRID as s, CLEANUP_HASH_REDIRECTS as c, CLEANUP_TOOLS as l, Chip as u, ColumnFilterAvatar as d, CountBadge as f, DIRECTORY_TEMPLATE_ERROR as p, DUPLICATES_KEY as m, DataTable as h, DeleteIcon as g, EmptyState as _, Fieldset as v, FieldsetTitle as y, IDLE_REPAIR as b, IconButton as ee, ImageWithFallback as x, IndexSearch as S, Input as C, JUNK_KEY as w, LEGACY_AVATAR_IMG as T, LINKS_KEY as E, LINK_CHECK_KEY as D, LINK_KINDS as te, LINK_PRUNE_KEY as O, LOC as k, LibraryLabel as A, LibraryProcessingCard as j, M6 as M, MEDIA_REPAIR_KEY as N, MEDIA_REPAIR_URL as P, MEDIA_SOURCES_KEY as F, MEDIA_SOURCE_ICONS as ne, Note as I, ORGANIZE_KEY as L, ORGANIZE_PARAMETER_HINT as re, ORGANIZE_SCOPE_HINT as ie, ORGANIZE_TEXT as R, ORPHAN_RECORDS_KEY as z, ORPHAN_RECORDS_TEXT as ae, PERFORMER_DELETE_KEY as B, Progress as oe, QUALITY_GOALS_KEY as se, QueryErrorNote as V, RECORD_LABELS as ce, REPAIR_CARD_TEXT as le, REPAIR_LIBRARIES_KEY as ue, RESOURCE_APPLY_KEY as de, RESOURCE_SCAN_KEY as fe, RESOURCE_SYNC_TEXT as H, REVIEW_COUNTS_KEY as pe, SOURCE_LABELS as U, STAT_STRIP_FIVE as me, SectionHeading as he, Select as ge, SelectItem as _e, SiteMark as ve, SourceLabel as ye, SourceMark as be, StatButton as xe, StatusLabel as Se, TRASH_KEY as Ce, TaskProgress as we, Wt as Te, Yt as Ee, _8 as De, __toESM as Oe, activityKind as ke, apiSend as Ae, applyConfirmText as je, applyLeftovers as Me, applyPlanText as Ne, applyText as Pe, attachOrphan as Fe, baseName as Ie, busyProps as W, candidateText as Le, cardClass as Re, checkLine as ze, cleanupToolSkeletonHtml as Be, codedText as Ve, confirmModal as He, cx as Ue, dZ as We, deletePerformerVideos as Ge, entityDisplayName as Ke, entityFaceImg as qe, entityPath as Je, errorMessage as G, esc as Ye, fetchDeletePerformers as Xe, fetchDeletePlan as Ze, fetchDuplicates as Qe, fetchJunkSummary as $e, fetchLinkCheck as et, fetchLinkPrune as tt, fetchLinkStats as nt, fetchMediaRepair as rt, fetchMediaSources as it, fetchOrganize as at, fetchOrganizeExample as ot, fetchOrphanRecords as st, fetchQualityGoals as ct, fetchRepairLibraries as lt, fetchResourceApply as ut, fetchResourceScan as dt, fetchReviewCounts as ft, fetchTrashSummary as pt, firstGrapheme as mt, fmtSize as ht, hasChanges as gt, hasResourceRoots as _t, hs as vt, jobText as K, junkBreakdown as yt, ks as bt, linkLabel as xt, m7 as St, missingToolText as Ct, organizeOutcome as wt, peachHistory$1 as Tt, pickOrganizeFolder as Et, planSummary as Dt, previewOrganize as Ot, pruneText as kt, purgeCount as At, purgeOrphan as jt, queryClient as q, recordsText as Mt, rememberTemplates as Nt, require_jsx_runtime as Pt, require_react as Ft, reviewSummary as It, runBulkAction as Lt, scanLine as Rt, serverLabel as zt, sourceMeta as Bt, spriteGlyph as J, stageText as Vt, startLinkCheck as Ht, startLinkPrune as Ut, startOrganize as Wt, startResourceApply as Gt, startResourceScan as Kt, statusLine as qt, t as Y, useAction as Jt, useBackgroundJob as Yt, useEntityNames as Xt, useMutation as Zt, useOrderedLibraries as Qt, useQuery as X, withOrganizeJob as $t, writeClipboardText as en, xm as tn } from "./peach-app.js";
 import { Page as nn } from "./peach-app.page-QAncjzM1.js";
 import { SnapshotStat as Z } from "./peach-app.snapshot-stat-DUcHhH00.js";
 import { ErrorExcerpt as rn } from "./peach-app.error-excerpt-B9W5QtRH.js";
@@ -830,7 +830,8 @@ function wn({ toast: e, failure: t }) {
 			onConfirm: async () => {
 				await P.start.mutateAsync({
 					kind: "apply",
-					request: e
+					request: e,
+					token: B.token
 				}), Nt({
 					...n?.templates ?? {},
 					[e.location]: {
@@ -840,12 +841,15 @@ function wn({ toast: e, failure: t }) {
 				});
 			}
 		});
-	}, de = () => void He({
+	}, de = n?.last_batch && /^organize-[^/\\]+\.json$/.test(n.last_batch) ? n.last_batch : void 0, fe = () => void He({
 		title: Y("cleanup:organize.rollbackTitle"),
 		body: xn,
 		confirmLabel: Y("cleanup:organize.rollbackConfirm"),
-		onConfirm: () => P.start.mutateAsync({ kind: "rollback" })
-	}), H = null, fe = !!oe && !F && !P.outcome && !z, U = P.job, pe = P.outcome;
+		onConfirm: () => P.start.mutateAsync({
+			kind: "rollback",
+			batch: de
+		})
+	}), H = null, pe = !!oe && !F && !P.outcome && !z, U = P.job, me = P.outcome;
 	if (z) H = /* @__PURE__ */ (0, $.jsx)(I, {
 		tone: "error",
 		title: /* @__PURE__ */ (0, $.jsx)("span", {
@@ -870,13 +874,13 @@ function wn({ toast: e, failure: t }) {
 			value: Math.min(U.checked || 0, U.total || 0),
 			total: U.total
 		});
-	} else if (pe?.status === "failed") H = /* @__PURE__ */ (0, $.jsx)(I, {
+	} else if (me?.status === "failed") H = /* @__PURE__ */ (0, $.jsx)(I, {
 		tone: "error",
 		title: Y("cleanup:organize.incomplete"),
-		children: K(pe, "error") || Y("cleanup:shared.checkTaskLogFiles")
+		children: K(me, "error") || Y("cleanup:shared.checkTaskLogFiles")
 	});
-	else if (pe) {
-		let { text: e, failed: t } = wt(pe);
+	else if (me) {
+		let { text: e, failed: t } = wt(me);
 		H = /* @__PURE__ */ (0, $.jsx)(I, {
 			tone: t ? "warning" : "success",
 			title: Y(t ? "cleanup:shared.partiallyCompleted" : "cleanup:organize.result"),
@@ -909,17 +913,17 @@ function wn({ toast: e, failure: t }) {
 				variant: "secondary",
 				disabled: !!z,
 				...W(F),
-				onClick: de,
+				onClick: fe,
 				children: Y("cleanup:organize.rollbackLastBatch")
 			}) : null,
 			/* @__PURE__ */ (0, $.jsx)(i, {
-				variant: fe ? "secondary" : "primary",
+				variant: pe ? "secondary" : "primary",
 				disabled: !r.length || F || !!z,
 				...W(M.isPending),
 				onClick: le,
 				children: Y("cleanup:organize.preview")
 			}),
-			fe ? /* @__PURE__ */ (0, $.jsx)(i, {
+			pe ? /* @__PURE__ */ (0, $.jsx)(i, {
 				variant: "primary",
 				onClick: ue,
 				children: Y("cleanup:organize.apply")
@@ -1587,7 +1591,7 @@ function Hn({ scan: e, partial: t = !1 }) {
 		children: (e.sources ?? []).map((e) => {
 			let t = e.online ? "cleanup:resourceSync.online" : "cleanup:resourceSync.offline";
 			return /* @__PURE__ */ (0, $.jsxs)(Z, {
-				label: pe[e.location] || Y("cleanup:resourceSync.storageFallback"),
+				label: U[e.location] || Y("cleanup:resourceSync.storageFallback"),
 				icon: () => /* @__PURE__ */ (0, $.jsx)(be, { mark: ne[e.location] ?? "database" }),
 				figure: e.online ? Y("cleanup:resourceSync.missingCount", { count: Number(e.missing || 0) }) : "—",
 				meta: e.online ? Bt(e) : Y("cleanup:resourceSync.skipped", { summary: Bt(e) }),
@@ -1657,7 +1661,7 @@ function Un({ toast: t, writeAccess: n }) {
 				queryKey: Ce,
 				exact: !0
 			}), q.invalidateQueries({
-				queryKey: H,
+				queryKey: fe,
 				exact: !0
 			}), e.status !== "complete") return;
 			let { done: n, left: r } = Me(e);
@@ -1667,7 +1671,7 @@ function Un({ toast: t, writeAccess: n }) {
 			}), { warning: !0 }) : t(Y("cleanup:resourceSync.cleaned"));
 		}
 	}), o = Yt({
-		queryKey: H,
+		queryKey: fe,
 		queryFn: ({ signal: e }) => dt(e),
 		start: Kt,
 		onStarted: () => r.dismiss()
@@ -1805,7 +1809,7 @@ function Un({ toast: t, writeAccess: n }) {
 					}),
 					/* @__PURE__ */ (0, $.jsx)("p", {
 						className: "max-w-190 text-body-2-regular text-text-secondary",
-						children: fe
+						children: H
 					}),
 					/* @__PURE__ */ (0, $.jsxs)("div", {
 						"aria-live": "polite",
@@ -1938,7 +1942,7 @@ function Jn({ tool: e, navigate: t }) {
 }
 var Yn = J("square-check-big"), Xn = J("sparkles"), Zn = J("file-stack"), Qn = J("file-archive"), $n = J("trash"), er = () => {
 	for (let e of [
-		U,
+		pe,
 		se,
 		m,
 		w
@@ -1949,7 +1953,7 @@ var Yn = J("square-check-big"), Xn = J("sparkles"), Zn = J("file-stack"), Qn = J
 };
 function tr({ toast: e, open: t, navigate: n }) {
 	let r = X({
-		queryKey: U,
+		queryKey: pe,
 		queryFn: ({ signal: e }) => ft(e)
 	}), i = X({
 		queryKey: se,
@@ -2072,4 +2076,4 @@ function tr({ toast: e, open: t, navigate: n }) {
 }
 export { tr as DataCleanupPage, Gn as DataCleanupToolPage };
 
-//# debugId=85507002-1bed-4000-8af0-ad566e179ce7
+//# debugId=c39e76d1-1a16-440f-b900-56aa1b3a7518

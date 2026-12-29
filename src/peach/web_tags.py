@@ -9,7 +9,7 @@ from .catalog_rules import clean_tag_name
 from .migrations import sqlite_backup
 from .tag_management import apply_plan, duplicate_groups, preview, tag_rows
 from .user_messages import UserValueError
-from . import online_tag_management
+from . import native_stream, online_tag_management
 from .web_follow import FOLLOW_GROUP_TABLES, _sort_index_rows, online_tag_inventory
 
 
@@ -23,7 +23,7 @@ def _online(body):
 def q_tag_management(contract, args):
     online = _online(args)
     def read():
-        with contract.read_connection() as connection:
+        with contract.catalog_snapshot() as connection:
             if online:
                 return {'items': [{key: value for key, value in row.items() if not key.startswith('_')}
                                   for row in online_tag_inventory(connection)], 'duplicate_groups': []}
@@ -57,13 +57,35 @@ def _tag_page(inventory, args):
     except (TypeError, ValueError):
         offset = 0
     query = _name_key(args.get('q') or '')
+    category = str(args.get('category') or '')
+    if module := native_stream.extension():
+        source = inventory['items']
+        indices, total, counts = module.edit_tag_page(
+            [_tag_order_values(row, query) for row in source],
+            (state, query, category, view == 'cloud', str(args.get('sort') or ''), min(offset, len(source)), limit))
+        rows = [source[index] for index in indices]
+        categories = dict(counts)
+    else:
+        rows, total, categories = _filtered_tags(inventory, state, query, category, view, args, offset, limit)
+    return {'items': deepcopy(rows), 'total': total,
+            'has_more': offset + limit < total, 'limit': limit, 'offset': offset,
+            'categories': categories, 'duplicate_groups': deepcopy(inventory['duplicate_groups'])}
+
+
+def _tag_order_values(row, query):
+    name = row['k']
+    return (name, name.casefold(), _name_key(name), str(row.get('entity_id', row.get('id'))), row['cat'], row['n'],
+            bool(row.get('hidden')), bool(row.get('blocked')),
+            [_name_key(alias) for alias in row.get('aliases', [])] if query else [])
+
+
+def _filtered_tags(inventory, state, query, category, view, args, offset, limit):
     rows = [row for row in inventory['items']
             if _matches_state(row, state) and (not query or any(
                 query in _name_key(name) for name in [row['k'], *row.get('aliases', [])]))]
     categories: dict[str, int] = {}
     for row in rows:
         categories[row['cat']] = categories.get(row['cat'], 0) + 1
-    category = str(args.get('category') or '')
     if category and category != 'all':
         rows = [row for row in rows if row['cat'] == category]
     def order(row):
@@ -71,9 +93,7 @@ def _tag_page(inventory, args):
         return (-row['n'], *name) if view == 'cloud' else name
     rows.sort(key=order)
     _sort_index_rows(rows, args.get('sort'))
-    return {'items': deepcopy(rows[offset:offset + limit]), 'total': len(rows),
-            'has_more': offset + limit < len(rows), 'limit': limit, 'offset': offset,
-            'categories': categories, 'duplicate_groups': deepcopy(inventory['duplicate_groups'])}
+    return rows[offset:offset + limit], len(rows), categories
 
 
 def _matches_state(row, state):
@@ -81,7 +101,7 @@ def _matches_state(row, state):
 
 
 def w_tag_preview(contract, body):
-    with contract.read_connection() as connection:
+    with contract.catalog_snapshot() as connection:
         return (online_tag_management.preview(connection, body, online_tag_inventory(connection)) if _online(body)
                 else preview(connection, body))
 

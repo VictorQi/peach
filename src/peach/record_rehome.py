@@ -33,10 +33,11 @@ import sqlite3
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import PureWindowsPath
 
+from . import native_stream
 from .catalog_rules import normalise_code_key, release_code_from_filename
 from .personal_records import ASSET_RECORD_COLUMNS, ASSET_REFERENCE_TABLES, VANISHED
 from .user_messages import UserValueError
@@ -177,6 +178,9 @@ class CodeRelocator:
 
 def _closest(old: dict, candidates: list[dict]) -> dict | None:
     """只有一个候选就是它；多个时取时长与旧行最接近的，时长缺或并列返回 None。"""
+    if module := native_stream.extension():
+        chosen = module.scan_closest(old.get("duration"), [(row["id"], row.get("duration")) for row in candidates])
+        return next((row for row in candidates if row["id"] == chosen), None)
     if len(candidates) == 1:
         return candidates[0]
     duration = old.get("duration")
@@ -257,12 +261,17 @@ def _pairs(connection, vanished: list[dict], fresh: list[dict]) -> list[tuple[di
             if chosen:
                 pairs.append((old, chosen, "creator-stem-duration"))
     # 两条旧行争同一个新文件：分不出，都留给人。
+    if module := native_stream.extension():
+        return [pairs[i] for i in module.scan_unique([new["id"] for _old, new, _rule in pairs])]
     claimed = Counter(new["id"] for _old, new, _rule in pairs)
     return [pair for pair in pairs if claimed[pair[1]["id"]] == 1]
 
 
 def _move_rows(connection, table: str, keys: tuple[str, ...], old_id: int, new_id: int) -> list[dict]:
     """把旧行在这张表里的记录改指新行，新行已有同键记录的那条不搬；返回搬了的键。"""
+    if module := native_stream.extension():
+        rows = module.scan_transfer(connection, table, old_id, new_id)
+        return [dict(zip(keys, row, strict=True)) for row in rows]
     moved = []
     match = " AND ".join(f"{key}=?" for key in keys)
     for row in _rows(connection, f"SELECT {','.join(keys)} FROM {table} WHERE asset_id=?", (old_id,)):
@@ -296,9 +305,13 @@ def _fold_row_records(connection, old_id: int, new_id: int) -> dict:
     old = _rows(connection, f"SELECT {columns} FROM asset WHERE id=?", (old_id,))[0]
     new = _rows(connection, f"SELECT {columns} FROM asset WHERE id=?", (new_id,))[0]
     merged = {"rating": new["rating"] if new["rating"] is not None else old["rating"]}
-    for column in ("o_count", "play_count"):
-        both = (old[column], new[column])
-        merged[column] = None if both == (None, None) else sum(int(value or 0) for value in both)
+    if module := native_stream.extension():
+        merged["o_count"], merged["play_count"] = module.scan_counts(
+            (old["o_count"], old["play_count"]), (new["o_count"], new["play_count"]))
+    else:
+        for column in ("o_count", "play_count"):
+            both = (old[column], new[column])
+            merged[column] = None if both == (None, None) else sum(int(value or 0) for value in both)
     played = [value for value in (old["last_played"], new["last_played"]) if value is not None]
     merged["last_played"] = max(played, key=_epoch) if played else None
     connection.execute(f"UPDATE asset SET {','.join(f'{column}=?' for column in ASSET_RECORD_COLUMNS)} "
@@ -310,16 +323,41 @@ def _snapshot(connection, old_id: int) -> dict:
     return {
         "asset": _rows(connection, "SELECT * FROM asset WHERE id=?", (old_id,))[0],
         "tables": {table: _rows(connection, f"SELECT * FROM {table} WHERE asset_id=?", (old_id,))
-                   for table in ASSET_REFERENCE_TABLES},
+                   for table in (*ASSET_REFERENCE_TABLES, 'scan_pending_asset')},
         "playlists": _rows(connection, "SELECT id,current_asset_id,source_seed_asset_id FROM playlist "
                            "WHERE current_asset_id=? OR source_seed_asset_id=?", (old_id, old_id)),
         "follow_items": _rows(connection, 'SELECT id FROM follow_item WHERE asset_id=?', (old_id,)),
     }
 
 
+@contextmanager
+def _record_change(connection):
+    """引用、资产和撤回凭据要么一起成功，要么只撤销这次操作。外层决定何时提交。"""
+    started = not connection.in_transaction
+    if started:
+        connection.execute("BEGIN IMMEDIATE")
+    connection.execute("SAVEPOINT reassign_records")
+    try:
+        yield
+        connection.execute("RELEASE reassign_records")
+    except BaseException:
+        if connection.in_transaction:
+            if started:
+                connection.rollback()
+            else:
+                connection.execute("ROLLBACK TO reassign_records")
+                connection.execute("RELEASE reassign_records")
+        raise
+
+
 def move(connection, old_id: int, new_id: int, *, source: str, rule: str,
          now: str | None = None) -> int:
     """把一条已消失行的个人记录搬到新行，删掉旧行；返回这一批的 `record_rehome.id`。"""
+    with _record_change(connection):
+        return _move(connection, old_id, new_id, source, rule, now)
+
+
+def _move(connection, old_id, new_id, source, rule, now):
     stamp = now or time.strftime("%Y-%m-%d %H:%M:%S")
     old = connection.execute("SELECT disposal FROM asset WHERE id=?", (old_id,)).fetchone()
     target = connection.execute("SELECT disposal FROM asset WHERE id=?", (new_id,)).fetchone()
@@ -402,6 +440,11 @@ def _insert(connection, table: str, row: dict) -> None:
 
 def revert_one(connection, rehome_id: int, *, now: str | None = None) -> None:
     """按快照重建旧行，把搬到新行的记录改回旧行。旧行的 id 或路径已被占用时拒绝。"""
+    with _record_change(connection):
+        _restore_move(connection, rehome_id, now)
+
+
+def _restore_move(connection, rehome_id, now):
     row = _rows(connection, "SELECT * FROM record_rehome WHERE id=? AND reverted_at IS NULL", (rehome_id,))
     if not row:
         raise UserValueError("errors.recordRehome.batchMissing", {"batch": rehome_id})

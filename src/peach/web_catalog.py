@@ -19,7 +19,7 @@ from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
-from . import entities, interface_text, media_libraries, sample_images, settings_file
+from . import entities, interface_text, media_libraries, native_stream, sample_images, settings_file
 
 from .catalog_vocabulary import (CENSORED, EDITION_ORDER, FC2_BONUS_PREFIX, FC2_MAIN_PART, PERFORMER_TAG_PREFIX,
                                  PORTRAIT, current_length_band, current_orientation, current_tag, is_performer_marker)
@@ -28,19 +28,17 @@ from .catalog_rules import (
     LENGTH_TAGS,
     canonical_tag_name,
     current_tags,
-    fc2_collection_label,
     is_jav_asset,
     jav_edition_badges,
     jav_display_metadata,
-    names_without_shared_part_tail,
     normalise_code_key,
     release_code_from_filename,
-    part_marker,
     solo_performer_clause,
     tag_cat,
 )
-from .entities import normalize_entity_name, resolve_entity, upsert_asset_entity
-from .catalog_versions import foldable_versions, label_text, partition_versions, version_label_parts
+from .entities import normalize_entity_name, upsert_asset_entity
+from .catalog_versions import (fc2_collection_label, foldable_versions, label_text, names_without_shared_part_tail,
+                               part_marker, partition_versions, version_label_parts)
 from .field_owners import parse_owners
 from .metadata_policy import SOURCE_SPECS
 from .media_sources import cost_for
@@ -243,6 +241,13 @@ VISIBLE_CATALOG_ASSET = (
 )
 
 
+def _regions(value):
+    return sorted({
+        "" if item.strip().lower() == "none" else normalize_region(item)
+        for item in str(value).split(",") if item.strip()
+    })
+
+
 def region_filter(value, trash: bool) -> tuple[list[str], list[str]]:
     """产地筛选的条件与参数；回收站和空参数都返回空。
 
@@ -251,10 +256,7 @@ def region_filter(value, trash: bool) -> tuple[list[str], list[str]]:
     """
     if trash or not value:
         return [], []
-    picked = sorted({
-        "" if item.strip().lower() == "none" else normalize_region(item)
-        for item in str(value).split(",") if item.strip()
-    })
+    picked = _regions(value)
     if not picked:
         return [], []
     return [f"{EFFECTIVE_REGION_SQL} IN ({','.join('?' * len(picked))})"], picked
@@ -276,9 +278,9 @@ def region_facet_rows(rows) -> list[dict]:
 
 def _entity_asset_filter(connection, kind: str, name: str) -> tuple[str, list[int]]:
     """名称按资料页身份解析，作品范围包含旗下厂牌或事务所成员。"""
-    from .web_entity import _tag_scope_visibility, scope_predicate
+    from .web_entity import _query_entity, _tag_scope_visibility, scope_predicate
 
-    entity = resolve_entity(connection, kind, name)
+    entity = _query_entity(connection, kind, name, None)
     if entity is None:
         return "0", []
     predicate = scope_predicate(kind, "scoped.entity_id") + _tag_scope_visibility(kind, "scoped.entity_id", "scoped.asset_id")
@@ -401,6 +403,11 @@ def _catalog_entity_filters(contract, args):
 
 def _catalog_filter_values(args, key):
     if key in CATALOG_ANY_FIELDS and (raw := args.get(key + "_any")):
+        if module := native_stream.extension():
+            try:
+                return module.catalog_choices(raw)
+            except ValueError as error:
+                raise UserValueError(str(error)) from None
         values = list(dict.fromkeys(part.strip() for part in re.split(r"[,，]", raw) if part.strip()))
         if not values or len(values) > 50 or any(len(value) > 100 for value in values):
             raise UserValueError("api.catalog.invalidColumnFilters")
@@ -512,6 +519,23 @@ def _catalog_tag_filter(contract, args):
     return where, par
 
 
+def _native_content(module, contract, args, trash):
+    filters = {key: str(value) for key, value in args.items() if value}
+    if not trash and "len" in filters:
+        filters["len"] = current_length_band(filters["len"])
+    if not trash and "orient" in filters:
+        filters["orient"] = current_orientation(filters["orient"])
+    regions = _regions(filters.get("region", "")) if not trash else []
+    fts = any(len(filters.get(key, "").strip()) >= 3 for key in ("q", "q_any", "table_q")) and contract.has_fts()
+    try:
+        return module.catalog_content(filters, regions, fts,
+                                      (EFFECTIVE_REGION_SQL, RELEASE_YEAR_SQL, JAV_ASSET_PREDICATE, PORTRAIT))
+    except ValueError as error:
+        if str(error) in {"api.catalog.invalidColumnFilters", "api.catalog.invalidReleaseYear"}:
+            raise UserValueError(str(error)) from None
+        raise
+
+
 def catalog_filter(contract: WebContract, args):
     """视频列表与侧栏使用同一组筛选条件。"""
     trash = args.get("state") == "trash"
@@ -538,6 +562,9 @@ def catalog_filter(contract: WebContract, args):
     tag_where, tag_par = _catalog_tag_filter(contract, args)
     where.extend(tag_where)
     par.extend(tag_par)
+    if module := native_stream.extension():
+        conditions, values = _native_content(module, contract, args, trash)
+        return where + conditions, par + values
     # 回收站是跨类型恢复入口。首页遗留的「只看有缩略图」、时长、画幅和 JAV
     # 条件只对视频成立，带进这里会再次把图片、网址快捷方式等资源藏起来。
     if not trash and args.get("len"):
@@ -622,9 +649,12 @@ def _catalog_totals(contract: WebContract, where, parameters, args):
     """同一集合的总数、体积与作品数不随排序、种子和分页改变。"""
     def read():
         with contract.read_connection() as connection:
+            work_key = video_work_key(contract, connection)
+            if module := native_stream.extension():
+                return tuple(module.CatalogPage.aggregate(connection, work_key, where, parameters))
             return tuple(connection.execute(
                 "SELECT count(*),COALESCE(sum(a.size),0),count(DISTINCT "
-                + video_work_key(contract, connection) + ") FROM asset a WHERE "
+                + work_key + ") FROM asset a WHERE "
                 + " AND ".join(where), parameters).fetchone())
     common = {'sort', 'seed', 'dir', 'limit', 'offset', 'count', 'state', 'jav',
               'loc', 'len', 'orient', 'region', 'exclude_vertical', 'thumb', 'library', 'year', 'summary_only'}
@@ -657,22 +687,35 @@ def _catalog_order(args):
 
 
 def q_items(contract: WebContract, args, *, playback_queue=False, assignment=False):
+    with contract.catalog_snapshot():
+        return _catalog_items(contract, args, playback_queue, assignment)
+
+
+def _catalog_items(contract, args, playback_queue, assignment):
     where, par = catalog_filter(contract, args)
     if playback_queue or assignment:
         where.append("a.medium='video' AND a.disposal IS NULL AND a.location<>'online'")
     if args.get('summary_only') == '1':
         count, size, works = _catalog_totals(contract, where, par, args)
         return {'total': count, 'bytes': size, 'work_total': works}
-    order = _catalog_order(args)
-    lim = max(1, min(int(args.get("limit", 60)), 200))
-    off = max(0, int(args.get("offset", 0)))
     include_total = args.get("count", "1") != "0"
-    fetch_limit = lim if include_total else lim + 1
-    sql = CATALOG_LIST_SELECT + "FROM asset a WHERE " + " AND ".join(where) + f" ORDER BY {order} LIMIT ? OFFSET ?"
     with contract.read_connection() as c:
-        rows = [dict(r) for r in c.execute(sql, par + [fetch_limit, off])]
+        if module := native_stream.extension():
+            seed = args.get("seed") or ""
+            page = module.CatalogPage(str(args.get("sort") or ""), str(args.get("dir") or ""), str(seed),
+                                      int(time.strftime("%Y%m%d")), int(args.get("limit", 60)),
+                                      int(args.get("offset", 0)), include_total)
+            lim = page.limit
+            rows = page.rows(c, EFFECTIVE_REGION_SQL, where, par)
+        else:
+            order = _catalog_order(args)
+            lim = max(1, min(int(args.get("limit", 60)), 200))
+            off = max(0, int(args.get("offset", 0)))
+            fetch_limit = lim if include_total else lim + 1
+            sql = CATALOG_LIST_SELECT + "FROM asset a WHERE " + " AND ".join(where) + f" ORDER BY {order} LIMIT ? OFFSET ?"
+            rows = c.execute(sql, par + [fetch_limit, off]).fetchall()
         has_more = len(rows) > lim if not include_total else None
-        rows = rows[:lim]
+        rows = [dict(row) for row in rows[:lim]]
         # 条数和体积同一次聚合出来：回收站卡片要说的是「清空能腾出多少」，
         # 为它单独再发一次请求只是把同一条 WHERE 又跑一遍。
         cnt, total_bytes, work_total = (
@@ -1001,20 +1044,22 @@ def _catalog_group_rows(contract: WebContract) -> list[dict]:
 
 def _read_group_rows(contract: WebContract) -> list[dict]:
     with contract.read_connection() as connection:
-        rows = [dict(row) for row in connection.execute(
-            "SELECT id,name,path,code,size,duration,width,height,ctx_orient,disposal,catalog_title,field_owners "
-            "FROM asset "
-            "WHERE medium='video' "
-            "AND COALESCE(disposal,'')<>'vanished' AND NOT peach_is_local_extra(name,path) ORDER BY id",
-        )]
-        if not rows:
-            return []
-        # 版次判据同时看文件名和标签（`无码` 可能只登记在标签上），所以标签要一起取。
+        if module := native_stream.extension():
+            records, tag_rows = module.group_rows(connection)
+        else:
+            records = connection.execute(
+                "SELECT id,name,path,code,size,duration,width,height,ctx_orient,disposal,catalog_title,field_owners "
+                "FROM asset "
+                "WHERE medium='video' "
+                "AND COALESCE(disposal,'')<>'vanished' AND NOT peach_is_local_extra(name,path) ORDER BY id",
+            ).fetchall()
+            tag_rows = connection.execute(
+                    "SELECT ae.asset_id aid, e.canonical_name name FROM asset_entity ae "
+                    "JOIN entity e ON e.id=ae.entity_id "
+                    "WHERE e.kind='tag'")
+        rows = [dict(row) for row in records]
         tags: dict[int, list[str]] = {}
-        for row in connection.execute(
-                "SELECT ae.asset_id aid, e.canonical_name name FROM asset_entity ae "
-                "JOIN entity e ON e.id=ae.entity_id "
-                "WHERE e.kind='tag'"):
+        for row in tag_rows:
             tags.setdefault(int(row["aid"]), []).append(str(row["name"]))
     sources = dict(_download_source_names(contract))
     coded = []
@@ -1092,13 +1137,20 @@ def attach_edition_groups(contract: WebContract, rows,
 
 def q_editions(contract: WebContract, args):
     """按版次次序返回同一番号的全部版本。"""
-    asset_id = int(args["id"])
+    with contract.catalog_snapshot():
+        return _editions_queue(contract, int(args["id"]))
+
+
+def _editions_queue(contract, asset_id):
     with contract.read_connection() as connection:
-        seed = connection.execute(
-            "SELECT id,code,name FROM asset WHERE id=? AND medium='video' "
-            "AND disposal IS NULL",
-            (asset_id,),
-        ).fetchone()
+        if module := native_stream.extension():
+            seed = module.queue_seed(connection, asset_id)
+        else:
+            seed = connection.execute(
+                "SELECT id,code,name FROM asset WHERE id=? AND medium='video' "
+                "AND disposal IS NULL",
+                (asset_id,),
+            ).fetchone()
     if not seed:
         return {"error": "edition group not found"}
     code = normalise_code_key(seed['code'] or _filename_fc2_code(seed['name']))
@@ -1202,13 +1254,20 @@ def attach_multipart_groups(contract: WebContract, rows,
 
 def q_parts(contract: WebContract, args):
     """Return an explicitly marked multipart release in playback order."""
-    asset_id = int(args["id"])
+    with contract.catalog_snapshot():
+        return _parts_queue(contract, int(args["id"]))
+
+
+def _parts_queue(contract, asset_id):
     with contract.read_connection() as connection:
-        seed = connection.execute(
-            "SELECT id,code FROM asset WHERE id=? AND medium='video' "
-            "AND disposal IS NULL",
-            (asset_id,),
-        ).fetchone()
+        if module := native_stream.extension():
+            seed = module.queue_seed(connection, asset_id)
+        else:
+            seed = connection.execute(
+                "SELECT id,code FROM asset WHERE id=? AND medium='video' "
+                "AND disposal IS NULL",
+                (asset_id,),
+            ).fetchone()
     if not seed:
         return {"error": "multipart release not found"}
     group = _parts_by_asset(contract).get(asset_id, ('', []))[1]
@@ -1367,57 +1426,12 @@ def q_item(contract: WebContract, aid):
        limit 被覆盖成 1 → find 必然失败 → 走兜底 items[0]，
        于是**每次点击都打开同一个默认列表首项**（一个 12.6 GB 的 PikPak 文件），
        既显示错条目，又反复拉计费流量。按 id 取就按 id 取。"""
-    with contract.read_connection() as c:
-        r = c.execute(
-            "SELECT id,location,path,name,medium,catalog_title,original_title,creator,studio,code,"
-            "release_date,size,duration,width,height,field_owners,mutation_revision,"
-            "ctx_length,ctx_orient,snapshot_path,play_count,leave_ratio,feedback,disposal,disposal_reason,"
-            "rating,o_count,play_seconds,max_reached,seek_count,region,"
-            f"{effective_region_sql('asset')} AS effective_region,"
-            "COALESCE((SELECT p.liked FROM asset_preference p WHERE p.asset_id=asset.id "
-            f"AND p.profile_id='{DEFAULT_PROFILE_ID}'),0) AS liked,"
-            "COALESCE((SELECT p.reason FROM asset_preference p WHERE p.asset_id=asset.id "
-            f"AND p.profile_id='{DEFAULT_PROFILE_ID}'),'') AS like_reason,"
-            "COALESCE((SELECT g.wanted FROM asset_quality_goal g WHERE g.asset_id=asset.id "
-            f"AND g.profile_id='{DEFAULT_PROFILE_ID}'),0) AS better_version,"
-            "COALESCE((SELECT g.reason FROM asset_quality_goal g WHERE g.asset_id=asset.id "
-            f"AND g.profile_id='{DEFAULT_PROFILE_ID}'),'') AS better_version_reason,"
-            "EXISTS(SELECT 1 FROM watch_queue w WHERE w.asset_id=asset.id "
-            f"AND w.profile_id='{DEFAULT_PROFILE_ID}') AS watch_later FROM asset WHERE id=?", (aid,)).fetchone()
-        if not r:
-            return {"error": "not found"}
-        d = dict(r)
-        d["sample_images"] = sample_images.detail_refs(c, d.get("code"))
-        # 真相字段的字段级归属随详情一起下发：页面要显示某个值是谁写的、还能不能
-        # 被自动写入者改，`mutation_revision` 则是编辑时回传的乐观并发凭据。
-        from .item_edit import field_sources
-        d["field_sources"] = field_sources(d.get("field_owners"))
-        d["field_owners"] = parse_owners(d.get("field_owners"))
-        d["mutation_revision"] = int(d.get("mutation_revision") or 0)
-        # 在线资产的 `path` 是来源作品页，不是可播地址；能播的那条代理在
-        # `/follow-stream?id=<follow_item>`。保存时写的是 `follow_item.asset_id`，
-        # 反查一次就能让馆藏详情自己播，不必先跳回关注页。
-        if d.get("location") == "online":
-            row = c.execute(
-                "SELECT id FROM follow_item WHERE asset_id=? ORDER BY id LIMIT 1", (aid,),
-            ).fetchone()
-            d["follow_item_id"] = int(row[0]) if row else None
-        legacy_rows = list(c.execute(
-            "SELECT t.tag,t.source FROM asset_tag t WHERE t.asset_id=? AND "
-            + tag_not_hidden("t.asset_id", "peach_normalize(t.tag)")
-            + " ORDER BY t.tag", (aid,),
-        ))
-        canonical = list(c.execute(
-            "SELECT DISTINCT e.id,e.kind,e.canonical_name FROM asset_entity ae "
-            "JOIN entity e ON e.id=ae.entity_id WHERE ae.asset_id=? "
-            "AND e.kind IN ('tag','performer','creator','studio','series') "
-            "AND (e.kind<>'tag' OR "
-            + tag_not_hidden("ae.asset_id", "e.normalized_name") + ") "
-            "ORDER BY e.kind,e.canonical_name", (aid,),
-        ))
-        canonical, legacy_rows = visible_identity_data(c, canonical, legacy_rows)
-        makers = label_makers(contract, c, aid)
-        user_created = _user_created_ids(c, canonical)
+    with contract.catalog_snapshot():
+        return _item_detail(contract, aid)
+
+
+def _attach_identity(contract, d, canonical, legacy_rows, user_created):
+    """优先展示规范身份，保留未迁入实体表的旧标签和手工归属。"""
     legacy = [row[0] for row in legacy_rows]
     official_tag_names = _official_tag_names(legacy_rows)
     canonical_tags = [name for _, kind, name in canonical if kind == "tag"]
@@ -1459,6 +1473,72 @@ def q_item(contract: WebContract, aid):
         d["creator"] = d["entities"]["creator"][0]
     if d["entities"]["studio"]:
         d["studio"] = d["entities"]["studio"][0]
+
+
+def _item_detail(contract, aid):
+    module = native_stream.extension()
+    with contract.read_connection() as c:
+        if module:
+            r = module.asset_detail(c, aid, effective_region_sql("asset"))
+        else:
+            r = c.execute(
+                "SELECT id,location,path,name,medium,catalog_title,original_title,creator,studio,code,"
+                "release_date,size,duration,width,height,field_owners,mutation_revision,"
+                "ctx_length,ctx_orient,snapshot_path,play_count,leave_ratio,feedback,disposal,disposal_reason,"
+                "rating,o_count,play_seconds,max_reached,seek_count,region,"
+                f"{effective_region_sql('asset')} AS effective_region,"
+                "COALESCE((SELECT p.liked FROM asset_preference p WHERE p.asset_id=asset.id "
+                f"AND p.profile_id='{DEFAULT_PROFILE_ID}'),0) AS liked,"
+                "COALESCE((SELECT p.reason FROM asset_preference p WHERE p.asset_id=asset.id "
+                f"AND p.profile_id='{DEFAULT_PROFILE_ID}'),'') AS like_reason,"
+                "COALESCE((SELECT g.wanted FROM asset_quality_goal g WHERE g.asset_id=asset.id "
+                f"AND g.profile_id='{DEFAULT_PROFILE_ID}'),0) AS better_version,"
+                "COALESCE((SELECT g.reason FROM asset_quality_goal g WHERE g.asset_id=asset.id "
+                f"AND g.profile_id='{DEFAULT_PROFILE_ID}'),'') AS better_version_reason,"
+                "EXISTS(SELECT 1 FROM watch_queue w WHERE w.asset_id=asset.id "
+                f"AND w.profile_id='{DEFAULT_PROFILE_ID}') AS watch_later FROM asset WHERE id=?", (aid,)).fetchone()
+        if not r:
+            return {"error": "not found"}
+        d = dict(r)
+        d["sample_images"] = sample_images.detail_refs(c, d.get("code"))
+        # 真相字段的字段级归属随详情一起下发：页面要显示某个值是谁写的、还能不能
+        # 被自动写入者改，`mutation_revision` 则是编辑时回传的乐观并发凭据。
+        from .item_edit import field_sources
+        d["field_sources"] = field_sources(d.get("field_owners"))
+        d["field_owners"] = parse_owners(d.get("field_owners"))
+        d["mutation_revision"] = int(d.get("mutation_revision") or 0)
+        # 在线资产的 `path` 是来源作品页，不是可播地址；能播的那条代理在
+        # `/follow-stream?id=<follow_item>`。保存时写的是 `follow_item.asset_id`，
+        # 反查一次就能让馆藏详情自己播，不必先跳回关注页。
+        if d.get("location") == "online":
+            if module:
+                row = module.followed_asset(c, aid)
+            else:
+                row = c.execute(
+                    "SELECT id FROM follow_item WHERE asset_id=? ORDER BY id LIMIT 1", (aid,),
+                ).fetchone()
+            d["follow_item_id"] = int(row[0]) if row else None
+        if module:
+            legacy_rows, canonical = module.asset_tags(c, aid, tag_not_hidden("t.asset_id", "peach_normalize(t.tag)"),
+                                                      tag_not_hidden("ae.asset_id", "e.normalized_name"))
+        else:
+            legacy_rows = list(c.execute(
+                "SELECT t.tag,t.source FROM asset_tag t WHERE t.asset_id=? AND "
+                + tag_not_hidden("t.asset_id", "peach_normalize(t.tag)")
+                + " ORDER BY t.tag", (aid,),
+            ))
+            canonical = list(c.execute(
+                "SELECT DISTINCT e.id,e.kind,e.canonical_name FROM asset_entity ae "
+                "JOIN entity e ON e.id=ae.entity_id WHERE ae.asset_id=? "
+                "AND e.kind IN ('tag','performer','creator','studio','series') "
+                "AND (e.kind<>'tag' OR "
+                + tag_not_hidden("ae.asset_id", "e.normalized_name") + ") "
+                "ORDER BY e.kind,e.canonical_name", (aid,),
+            ))
+        canonical, legacy_rows = visible_identity_data(c, canonical, legacy_rows)
+        makers = label_makers(contract, c, aid)
+        user_created = _user_created_ids(c, canonical)
+    _attach_identity(contract, d, canonical, legacy_rows, user_created)
     d["cost"] = cost_for(d['location'], d.get('path'))
     d["has_thumb"] = contract.has_snapshot(d["snapshot_path"])
     d['has_local_poster'] = (contract.poster_root / f"{d['id']}_4.jpg").is_file()
@@ -1544,48 +1624,59 @@ def q_related(contract: WebContract, aid, limit=24):
     """接着看：IDF 抑制泛标签，MMR 避免近重复连续占满列表。"""
     from peach.related import rank_related
 
-    with contract.read_connection() as c:
-        source_row = c.execute(
-            "SELECT id,code,name,duration,release_date FROM asset WHERE id=?", (aid,),
-        ).fetchone()
-        if not source_row:
-            return {"items": []}
-        source_entities = list(c.execute(
-            "SELECT DISTINCT ae.entity_id,e.kind FROM asset_entity ae "
-            "JOIN entity e ON e.id=ae.entity_id WHERE ae.asset_id=? "
-            "AND e.kind IN ('creator','performer','series','studio','tag')", (aid,),
-        ))
-        if not source_entities:
-            return {"items": []}
-        COLS = ("id,location,path,name,catalog_title,original_title,creator,studio,code,size,duration,width,height,"
-                "ctx_orient,snapshot_path,play_count,leave_ratio,feedback,disposal,o_count")
-        source_entity_ids = [row[0] for row in source_entities]
-        source_marks = ",".join("?" * len(source_entity_ids))
-        candidate_rows = [dict(row) for row in c.execute(
-            f"SELECT {COLS},a.release_date,a.region,"
-            f"{EFFECTIVE_REGION_SQL} AS effective_region "
-            "FROM asset a JOIN asset_entity shared "
-            "ON shared.asset_id=a.id WHERE a.medium='video' AND a.id<>? "
-            "AND (a.feedback IS NULL OR a.feedback<>'dislike') AND a.disposal IS NULL "
-            "AND NOT peach_is_local_extra(a.name,a.path) "
-            f"AND shared.entity_id IN ({source_marks}) GROUP BY a.id "
-            "ORDER BY count(DISTINCT shared.entity_id) DESC,a.id LIMIT 4000",
-            (aid, *source_entity_ids),
-        )]
+    module = native_stream.extension()
+    with contract.catalog_snapshot() as c:
+        if module:
+            source_row, candidates = module.related_candidates(c, aid, EFFECTIVE_REGION_SQL)
+            if not source_row or not candidates:
+                return {"items": []}
+            candidate_rows = [dict(row) for row in candidates]
+        else:
+            source_row = c.execute(
+                "SELECT id,code,name,duration,release_date FROM asset WHERE id=?", (aid,),
+            ).fetchone()
+            if not source_row:
+                return {"items": []}
+            source_entities = list(c.execute(
+                "SELECT DISTINCT ae.entity_id,e.kind FROM asset_entity ae "
+                "JOIN entity e ON e.id=ae.entity_id WHERE ae.asset_id=? "
+                "AND e.kind IN ('creator','performer','series','studio','tag')", (aid,),
+            ))
+            if not source_entities:
+                return {"items": []}
+            COLS = ("id,location,path,name,catalog_title,original_title,creator,studio,code,size,duration,width,height,"
+                    "ctx_orient,snapshot_path,play_count,leave_ratio,feedback,disposal,o_count")
+            source_entity_ids = [row[0] for row in source_entities]
+            source_marks = ",".join("?" * len(source_entity_ids))
+            candidate_rows = [dict(row) for row in c.execute(
+                f"SELECT {COLS},a.release_date,a.region,"
+                f"{EFFECTIVE_REGION_SQL} AS effective_region "
+                "FROM asset a JOIN asset_entity shared "
+                "ON shared.asset_id=a.id WHERE a.medium='video' AND a.id<>? "
+                "AND (a.feedback IS NULL OR a.feedback<>'dislike') AND a.disposal IS NULL "
+                "AND NOT peach_is_local_extra(a.name,a.path) "
+                f"AND shared.entity_id IN ({source_marks}) GROUP BY a.id "
+                "ORDER BY count(DISTINCT shared.entity_id) DESC,a.id LIMIT 4000",
+                (aid, *source_entity_ids),
+            )]
         candidate_rows = _one_card_per_release(
             contract, source_row['code'] or _filename_fc2_code(source_row['name']), candidate_rows)
         ids = [aid, *(row["id"] for row in candidate_rows)]
         entities = {asset_id: {} for asset_id in ids}
-        for offset in range(0, len(ids), 800):
-            batch = ids[offset:offset + 800]
-            qm = ",".join("?" * len(batch))
-            for asset_id, entity_id, kind in c.execute(
-                "SELECT ae.asset_id,ae.entity_id,e.kind FROM asset_entity ae "
-                "JOIN entity e ON e.id=ae.entity_id "
-                f"WHERE ae.asset_id IN ({qm}) AND e.kind IN "
-                "('creator','performer','series','studio','tag')", tuple(batch),
-            ):
+        if module:
+            for asset_id, entity_id, kind in module.related_entities(c, ids):
                 entities[asset_id].setdefault(kind, set()).add(entity_id)
+        else:
+            for offset in range(0, len(ids), 800):
+                batch = ids[offset:offset + 800]
+                qm = ",".join("?" * len(batch))
+                for asset_id, entity_id, kind in c.execute(
+                    "SELECT ae.asset_id,ae.entity_id,e.kind FROM asset_entity ae "
+                    "JOIN entity e ON e.id=ae.entity_id "
+                    f"WHERE ae.asset_id IN ({qm}) AND e.kind IN "
+                    "('creator','performer','series','studio','tag')", tuple(batch),
+                ):
+                    entities[asset_id].setdefault(kind, set()).add(entity_id)
 
         def rank_row(row):
             release_date = row.get("release_date") or ""
@@ -1740,17 +1831,20 @@ def q_tops(contract: WebContract, n=28, jav=False, seed="", state="", page=0, fi
     if filters and filters.get('folder'):
         conditions, folder_params = catalog_filter(contract, filters)
         scope += ' AND ' + ' AND '.join(conditions)
-    tops_assets = "SELECT a.id FROM asset a WHERE a.medium='video' " + scope
-    base = (
-        "SELECT e.id,e.canonical_name,count(DISTINCT ae.asset_id) n,"
-        "(SELECT a2.id FROM asset_entity ae2 JOIN asset a2 ON a2.id=ae2.asset_id "
-        " WHERE ae2.entity_id=e.id AND a2.medium='video' AND a2.snapshot_path IS NOT NULL "
-        " AND (e.kind<>'performer' OR " + solo_performer_clause("a2.id", "e.id") + ") "
-        " ORDER BY (a2.play_count IS NULL),a2.size DESC LIMIT 1) rep "
-        "FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
-        "WHERE e.kind=? AND ae.asset_id IN (" + tops_assets + ") " +
-        "GROUP BY e.id,e.canonical_name ORDER BY n DESC LIMIT ? OFFSET ?"
-    )
+    if module := native_stream.extension():
+        base = module.catalog_tops(scope, solo_performer_clause("a2.id", "e.id"))
+    else:
+        tops_assets = "SELECT a.id FROM asset a WHERE a.medium='video' " + scope
+        base = (
+            "SELECT e.id,e.canonical_name,count(DISTINCT ae.asset_id) n,"
+            "(SELECT a2.id FROM asset_entity ae2 JOIN asset a2 ON a2.id=ae2.asset_id "
+            " WHERE ae2.entity_id=e.id AND a2.medium='video' AND a2.snapshot_path IS NOT NULL "
+            " AND (e.kind<>'performer' OR " + solo_performer_clause("a2.id", "e.id") + ") "
+            " ORDER BY (a2.play_count IS NULL),a2.size DESC LIMIT 1) rep "
+            "FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
+            "WHERE e.kind=? AND ae.asset_id IN (" + tops_assets + ") " +
+            "GROUP BY e.id,e.canonical_name ORDER BY n DESC LIMIT ? OFFSET ?"
+        )
     first_page_span = n * TOPS_POOL_FACTOR if seed else n
 
     def read(kind, limit, skip):
@@ -1818,27 +1912,39 @@ def _release_year_facets(contract, connection, scope, values, state, filters, as
         values = [*values, *parameters]
     unknown = {'label': interface_text.text('server:labels.webCatalog.unknownYear'),
                'label_code': 'labels.webCatalog.unknownYear'}
+    if module := native_stream.extension():
+        years = module.facet_groups(connection, "years", scope, values, RELEASE_YEAR_SQL)
+    else:
+        years = connection.execute("SELECT " + RELEASE_YEAR_SQL + " AS k,count(*) AS n FROM asset a "
+                                   "WHERE a.medium='video' " + scope + " GROUP BY k ORDER BY k DESC", values)
     return [dict(k=row['k'] or 'none', **({'label': row['k']} if row['k'] else unknown), n=row['n'])
-            for row in connection.execute('SELECT '+RELEASE_YEAR_SQL+' AS k,count(*) AS n FROM asset a '
-                "WHERE a.medium='video' "+scope+' GROUP BY k ORDER BY k DESC', values)]
+            for row in years]
 
 
 def _column_facets(contract, connection, scope, scope_params, column, column_query, column_offset, column_limit):
     """当前范围的分页列选项，按列保留计数、别名和身份展示字段。"""
+    module = native_stream.extension()
     if column in CATALOG_DATE_COLUMNS:
         kind, date_expr = CATALOG_RANGE_COLUMNS[column]
-        # 按 UTC 年取实际边界，浏览器用界面时区解释跨年时刻。
-        year_expr = f"strftime('%Y',{date_expr},'unixepoch')" if kind == "timestamp" else f"strftime('%Y',{date_expr})"
-        rows = connection.execute(
-            f"SELECT min({date_expr}), max({date_expr}) FROM asset a WHERE a.medium='video' "
-            + scope + f" AND {year_expr} IS NOT NULL GROUP BY {year_expr}", scope_params)
+        if module:
+            rows = module.facet_column(connection, kind, scope, scope_params, date_expr, "")
+        else:
+            # 按 UTC 年取实际边界，浏览器用界面时区解释跨年时刻。
+            year_expr = f"strftime('%Y',{date_expr},'unixepoch')" if kind == "timestamp" else f"strftime('%Y',{date_expr})"
+            rows = connection.execute(
+                f"SELECT min({date_expr}), max({date_expr}) FROM asset a WHERE a.medium='video' "
+                + scope + f" AND {year_expr} IS NOT NULL GROUP BY {year_expr}", scope_params)
         return {"column": column, "date_values": [value for row in rows for value in row]}
     if column in SCALAR_COLUMN_EXPRESSIONS:
         expression = SCALAR_COLUMN_EXPRESSIONS[column]
-        rows = list(connection.execute(
-            f"SELECT {expression} AS k,count(*) AS n FROM asset a WHERE a.medium='video' " + scope
-            + f" AND {expression} LIKE ? GROUP BY k ORDER BY n DESC,k LIMIT ? OFFSET ?",
-            [*scope_params, '%' + column_query + '%', column_limit + 1, column_offset]))
+        params = [*scope_params, '%' + column_query + '%', column_limit + 1, column_offset]
+        if module:
+            rows = module.facet_column(connection, 'scalar', scope, params, expression, '')
+        else:
+            rows = list(connection.execute(
+                f"SELECT {expression} AS k,count(*) AS n FROM asset a WHERE a.medium='video' " + scope
+                + f" AND {expression} LIKE ? GROUP BY k ORDER BY n DESC,k LIMIT ? OFFSET ?",
+                params))
         items = [dict(row) for row in rows[:column_limit]]
         return {"column": column, "items": items, "has_more": len(rows) > column_limit,
                 "next_offset": column_offset + len(items) if len(rows) > column_limit else None}
@@ -1847,13 +1953,17 @@ def _column_facets(contract, connection, scope, scope_params, column, column_que
                " AND " + tag_is_not_a_performer_name('e.normalized_name')) if column == "tags" else ""
     search, search_params = column_search(column_query)
     search = 'AND ' + search if search else ''
-    rows = list(connection.execute(
-        "SELECT e.id,e.kind,e.canonical_name AS k,count(DISTINCT ae.asset_id) AS n "
-        "FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
-        f"WHERE e.kind IN ({kinds}) {visible} AND ae.asset_id IN ("
-        "SELECT a.id FROM asset a WHERE a.medium='video' " + scope + ") " + search + " "
-        "GROUP BY e.id,e.kind,e.canonical_name ORDER BY n DESC,e.canonical_name,e.kind,e.id LIMIT ? OFFSET ?",
-        [*scope_params, *search_params, column_limit + 1, column_offset]))
+    params = [*scope_params, *search_params, column_limit + 1, column_offset]
+    if module:
+        rows = module.facet_column(connection, column, scope, params, visible, search)
+    else:
+        rows = list(connection.execute(
+            "SELECT e.id,e.kind,e.canonical_name AS k,count(DISTINCT ae.asset_id) AS n "
+            "FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
+            f"WHERE e.kind IN ({kinds}) {visible} AND ae.asset_id IN ("
+            "SELECT a.id FROM asset a WHERE a.medium='video' " + scope + ") " + search + " "
+            "GROUP BY e.id,e.kind,e.canonical_name ORDER BY n DESC,e.canonical_name,e.kind,e.id LIMIT ? OFFSET ?",
+            params))
     items = [dict(row) for row in rows[:column_limit]]
     if column == 'people':
         attach_entity_aliases(connection, items)
@@ -1891,6 +2001,68 @@ def _facet_scope(contract, connection, jav, state, filters, asset_id, scope_kind
     return scope, scope_params
 
 
+def _facet_groups(module, connection, scope, params):
+    def rows(group, expression=""):
+        return [dict(row) for row in module.facet_groups(connection, group, scope, params, expression)]
+
+    visible_tags = ("AND " + tag_not_hidden("ae.asset_id", "e.normalized_name")
+                    + " AND " + tag_is_not_a_performer_name("e.normalized_name"))
+    data = {"orientations": rows("orientations"),
+            "regions": region_facet_rows(rows("regions", EFFECTIVE_REGION_SQL)),
+            "creators": rows("creator"), "tagperformers": rows("performer"),
+            "stats": rows("stats")[0]}
+    return data, rows("tag", visible_tags), rows("saved")
+
+
+def _legacy_facet_groups(c, scope, scope_params):
+    out = {}
+    out["orientations"] = [dict(r) for r in c.execute(
+        "SELECT a.ctx_orient AS k,count(*) AS n FROM asset a "
+        "WHERE a.medium='video' AND a.ctx_orient IS NOT NULL AND a.ctx_orient<>'' " + scope +
+        "GROUP BY a.ctx_orient ORDER BY n DESC", scope_params)]
+    out["regions"] = region_facet_rows(c.execute(
+        f"SELECT {EFFECTIVE_REGION_SQL} AS k,count(*) AS n FROM asset a "
+        "WHERE a.medium='video' " + scope + "GROUP BY k ORDER BY n DESC",
+        scope_params))
+    # 先独立筛选资产，避免错误统计让每对实体与视频都执行资产谓词。
+    facet_assets = "SELECT a.id FROM asset a WHERE a.medium='video' " + scope
+    out["creators"] = [dict(r) for r in c.execute(
+        "SELECT e.canonical_name AS k,count(DISTINCT ae.asset_id) AS n "
+        "FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
+        "WHERE e.kind='creator' AND ae.asset_id IN (" + facet_assets + ") "
+        "GROUP BY e.id,e.canonical_name ORDER BY n DESC LIMIT 60", scope_params)]
+    # 标签要分层 —— 一锅端会让「performer:一个ren」和「1080P」「足交」混在一起。
+    # 三类分开：技术规格（画质/时长/画幅，筛选价值低）、内容维度（真正有用的）、演员（另立一栏）。
+    rows = [dict(r) for r in c.execute(
+        "SELECT e.canonical_name AS k, count(DISTINCT ae.asset_id) AS n "
+        "FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
+        "WHERE e.kind='tag' AND ae.asset_id IN (" + facet_assets + ") "
+        "AND " + tag_not_hidden('ae.asset_id', 'e.normalized_name') + ' ' +
+        "AND " + tag_is_not_a_performer_name("e.normalized_name") + " "
+        "GROUP BY e.id,e.canonical_name ORDER BY n DESC LIMIT 400", scope_params)]
+    out["tagperformers"] = [dict(r) for r in c.execute(
+        "SELECT e.canonical_name AS k,count(DISTINCT ae.asset_id) AS n "
+        "FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
+        "WHERE e.kind='performer' AND ae.asset_id IN (" + facet_assets + ") "
+        "GROUP BY e.id,e.canonical_name ORDER BY n DESC LIMIT 20", scope_params)]
+    st = c.execute(
+        "SELECT count(*) total, COALESCE(sum(size),0) bytes, "
+        "SUM(CASE WHEN duration IS NOT NULL THEN 1 ELSE 0 END) duration, "
+        "SUM(CASE WHEN play_count>0 THEN 1 ELSE 0 END) played, "
+        "SUM(CASE WHEN COALESCE(o_count,0)>0 OR EXISTS(SELECT 1 FROM asset_preference p "
+        f"WHERE p.asset_id=a.id AND p.profile_id='{DEFAULT_PROFILE_ID}' AND p.liked=1) "
+        "THEN 1 ELSE 0 END) flagged, "
+        "SUM(EXISTS(SELECT 1 FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
+        "WHERE ae.asset_id=a.id AND e.kind='creator')) attributed "
+        "FROM asset a WHERE a.medium='video' AND a.disposal IS NULL "
+        + scope, scope_params).fetchone()
+    out["stats"] = dict(st)
+    saved = [dict(row) for row in c.execute(
+        "SELECT a.id,a.location FROM asset a WHERE a.medium='video' "
+        "AND a.location='online' " + scope, scope_params)]
+    return out, rows, saved
+
+
 def q_facets(
     contract: WebContract,
     jav: bool = False,
@@ -1912,15 +2084,20 @@ def q_facets(
     """
     if column not in {"", "people", "tags", *SCALAR_COLUMN_EXPRESSIONS, *CATALOG_DATE_COLUMNS}:
         raise ValueError("invalid facet column")
-    with contract.read_connection() as c:
+    module = native_stream.extension()
+    with contract.catalog_snapshot() as c:
         scope, scope_params = _facet_scope(contract, c, jav, state, filters, asset_id, scope_kind, scope_name)
         out = {}
         if not column:
-            out["locations"] = [dict(r) for r in c.execute(
-                "SELECT a.location AS k, count(*) AS n, "
-                "SUM(CASE WHEN a.play_count>0 THEN 1 ELSE 0 END) AS played "
-                "FROM asset a WHERE a.medium='video' " + scope +
-                "GROUP BY a.location ORDER BY n DESC", scope_params)]
+            if module:
+                found = module.facet_groups(c, "locations", scope, scope_params, "")
+                out["locations"] = [dict(row) for row in found]
+            else:
+                out["locations"] = [dict(r) for r in c.execute(
+                    "SELECT a.location AS k, count(*) AS n, "
+                    "SUM(CASE WHEN a.play_count>0 THEN 1 ELSE 0 END) AS played "
+                    "FROM asset a WHERE a.medium='video' " + scope +
+                    "GROUP BY a.location ORDER BY n DESC", scope_params)]
             out['years'] = _release_year_facets(contract, c, scope, scope_params, state, filters, asset_id)
         if filters is not None and asset_id is None:
             conditions, parameters = catalog_filter(contract, {**filters, "state": state})
@@ -1928,30 +2105,11 @@ def q_facets(
             scope_params.extend(parameters)
         if column:
             return _column_facets(contract, c, scope, scope_params, column, column_query, column_offset, column_limit)
-        out["orientations"] = [dict(r) for r in c.execute(
-            "SELECT a.ctx_orient AS k,count(*) AS n FROM asset a "
-            "WHERE a.medium='video' AND a.ctx_orient IS NOT NULL AND a.ctx_orient<>'' " + scope +
-            "GROUP BY a.ctx_orient ORDER BY n DESC", scope_params)]
-        out["regions"] = region_facet_rows(c.execute(
-            f"SELECT {EFFECTIVE_REGION_SQL} AS k,count(*) AS n FROM asset a "
-            "WHERE a.medium='video' " + scope + "GROUP BY k ORDER BY n DESC",
-            scope_params))
-        # 先独立筛选资产，避免错误统计让每对实体与视频都执行资产谓词。
-        facet_assets = "SELECT a.id FROM asset a WHERE a.medium='video' " + scope
-        out["creators"] = [dict(r) for r in c.execute(
-            "SELECT e.canonical_name AS k,count(DISTINCT ae.asset_id) AS n "
-            "FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
-            "WHERE e.kind='creator' AND ae.asset_id IN (" + facet_assets + ") "
-            "GROUP BY e.id,e.canonical_name ORDER BY n DESC LIMIT 60", scope_params)]
-        # 标签要分层 —— 一锅端会让「performer:一个ren」和「1080P」「足交」混在一起。
-        # 三类分开：技术规格（画质/时长/画幅，筛选价值低）、内容维度（真正有用的）、演员（另立一栏）。
-        rows = [dict(r) for r in c.execute(
-            "SELECT e.canonical_name AS k, count(DISTINCT ae.asset_id) AS n "
-            "FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
-            "WHERE e.kind='tag' AND ae.asset_id IN (" + facet_assets + ") "
-            "AND " + tag_not_hidden('ae.asset_id', 'e.normalized_name') + ' ' +
-            "AND " + tag_is_not_a_performer_name("e.normalized_name") + " "
-            "GROUP BY e.id,e.canonical_name ORDER BY n DESC LIMIT 400", scope_params)]
+        if module:
+            groups, rows, saved = _facet_groups(module, c, scope, scope_params)
+        else:
+            groups, rows, saved = _legacy_facet_groups(c, scope, scope_params)
+        out.update(groups)
         classified = [
             dict(r, cat=tag_cat(r["k"]))
             for r in rows
@@ -1961,26 +2119,6 @@ def q_facets(
         # 两处都在库里还剩一百多个标签时说「没有了」。
         out["tags"] = [r for r in classified if r["cat"] != "meta"][:200]
         out["tech"] = [r for r in classified if r["cat"] == "meta"][:16]
-        out["tagperformers"] = [dict(r) for r in c.execute(
-            "SELECT e.canonical_name AS k,count(DISTINCT ae.asset_id) AS n "
-            "FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
-            "WHERE e.kind='performer' AND ae.asset_id IN (" + facet_assets + ") "
-            "GROUP BY e.id,e.canonical_name ORDER BY n DESC LIMIT 20", scope_params)]
-        st = c.execute(
-            "SELECT count(*) total, COALESCE(sum(size),0) bytes, "
-            "SUM(CASE WHEN duration IS NOT NULL THEN 1 ELSE 0 END) duration, "
-            "SUM(CASE WHEN play_count>0 THEN 1 ELSE 0 END) played, "
-            "SUM(CASE WHEN COALESCE(o_count,0)>0 OR EXISTS(SELECT 1 FROM asset_preference p "
-            f"WHERE p.asset_id=a.id AND p.profile_id='{DEFAULT_PROFILE_ID}' AND p.liked=1) "
-            "THEN 1 ELSE 0 END) flagged, "
-            "SUM(EXISTS(SELECT 1 FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
-            "WHERE ae.asset_id=a.id AND e.kind='creator')) attributed "
-            "FROM asset a WHERE a.medium='video' AND a.disposal IS NULL "
-            + scope, scope_params).fetchone()
-        out["stats"] = dict(st)
-        saved = [dict(row) for row in c.execute(
-            "SELECT a.id,a.location FROM asset a WHERE a.medium='video' "
-            "AND a.location='online' " + scope, scope_params)]
     attach_saved_follow_cards(contract, saved)
     follow_counts: dict[str, int] = {}
     for item in saved:
@@ -2001,6 +2139,8 @@ def w_item_tag(contract: WebContract, body):
     # 这里不手取那把锁再手动 commit/close：任何 execute 抛出都会漏掉回滚和关闭。
     # 那把锁不可重入，所以外层不能再套一个取同一把锁的 with，否则自死锁。
     with contract.write_transaction() as c:
+        if not c.in_transaction:
+            c.execute("BEGIN IMMEDIATE")
         tag = write_item_tag(c, aid, operation, str(body.get("tag", "")))
     return {"ok": True, "operation": operation, "tag": tag,
             "tags": [item["k"] for item in q_item(contract, aid)["tags"]]}
@@ -2030,7 +2170,10 @@ def write_item_tag(c, aid: int, operation: str, raw: str, *, ai_review: dict | N
     if identity is not None:
         tag = c.execute('SELECT canonical_name FROM entity WHERE id=?', (identity,)).fetchone()[0]
         normalized = normalize_entity_name(tag)
-    if operation == "remove":
+    from . import native_stream
+    if module := native_stream.extension():
+        module.edit_tag(c, DEFAULT_PROFILE_ID, aid, tag, normalized, stamp, operation == "remove")
+    elif operation == "remove":
         c.execute(
             "INSERT INTO asset_tag_preference(profile_id,asset_id,normalized_tag,hidden,updated_at) "
             f"VALUES('{DEFAULT_PROFILE_ID}',?,?,1,?) ON CONFLICT(profile_id,asset_id,normalized_tag) "
@@ -2046,6 +2189,7 @@ def write_item_tag(c, aid: int, operation: str, raw: str, *, ai_review: dict | N
             "INSERT OR IGNORE INTO asset_tag(asset_id,tag,confidence,source) "
             "VALUES(?,?,1.0,'web-user')", (aid, tag),
         )
+    if operation == "add":
         entity_id = upsert_asset_entity(
             c, kind="tag", name=tag, asset_id=aid, role="tag",
             source="web-user", confidence=1.0,

@@ -46,6 +46,7 @@ const creator = (patch: Record<string, unknown> = {}) =>
   entity({ kind: 'creator', canonical_name: 'Jul3D', follow: heroFollow(3), ...patch });
 
 interface Plan {
+  mergeToken?: string;
   entity?: Record<string, unknown>;
   items?: (query: URLSearchParams) => unknown;
   photos?: (query: URLSearchParams) => unknown;
@@ -100,6 +101,7 @@ function serve(plan: Plan = {}) {
           detail: '', found_by: '', current: false, crop: false, bases: [], focus: null, cast: 0 }] });
     }
     if (url.pathname === '/api/entity') return reply(plan.entityFor?.() ?? plan.entity ?? entity());
+    if (url.pathname === '/api/entity-batch/plan' && !query.has('operation')) return reply({ assets: 4, token: 'confirmed-roster' });
     if (url.pathname === '/api/entity-batch/plan') return reply({ names: [NAME], assets: 3, bytes: 1024, shared: 0, token: 'profile-plan' });
     if (url.pathname === '/api/items') return reply(plan.items ? plan.items(query) : items([1, 2, 3]));
     if (url.pathname === '/api/photos') return reply(plan.photos ? plan.photos(query) : photos(0));
@@ -112,7 +114,7 @@ function serve(plan: Plan = {}) {
         { value: NAME, n: 4, entity_id: 7001 }, { value: '有冈みう', n: 9, entity_id: 7002 }] }] });
     }
     if (url.pathname === '/api/entity-merge') {
-      return reply({ kind: query.get('kind'), alias: '有冈みう',
+      return reply({ token: plan.mergeToken, kind: query.get('kind'), alias: '有冈みう',
         current: { id: Number(query.get('id')), canonical_name: NAME, works: 4 },
         other: { id: Number(query.get('other')), canonical_name: '有冈みう', works: 9 } });
     }
@@ -614,6 +616,33 @@ describe('写操作', () => {
     }]);
     expect(page.props.helpers.receipt).toHaveBeenCalledWith(`已把「${NAME}」合并到「有冈みう」`);
     expect(page.props.actions.openEntity).toHaveBeenLastCalledWith('performer', '有冈みう', true);
+  });
+
+  it('合并时提交刚才看到的作品范围，不能让同数量的新作品替换已确认的影片', async () => {
+    const page = await open({ mergeToken: 'confirmed-pair' });
+    await click(page.host.querySelector('[data-profile-edit-open]'));
+    await click(document.querySelector('[data-profile-merge]'));
+    const dialog = document.querySelector<HTMLElement>('[data-entity-merge-dialog]')!;
+    await type(dialog.querySelector('[data-entity-picker] input') as HTMLInputElement, '有冈');
+    await settle();
+    await click(dialog.querySelector('[data-entity-option="7002"]'));
+    await settle();
+    await click(dialog.querySelector('[data-modal-confirm]'));
+    await settle();
+    expect(page.writes).toEqual([{ url: '/api/entity-merge',
+      body: { kind: 'performer', target_id: 7002, source_id: 7001, token: 'confirmed-pair' } }]);
+  });
+
+  it('名册清理把确认的范围随移入回收站请求送回', async () => {
+    const page = await open({});
+    const { contentTrashAction } = await import('../../src/react/index/roster-actions');
+    const action = contentTrashAction<number>('回收', id => id, (_, count) => String(count));
+    const plan = await action.confirm([7001]);
+    if (plan === 'use-undo') throw new Error('expected a preview');
+    expect(plan.token).toBe('confirmed-roster');
+    await action.run([7001], undefined, plan.token);
+    expect(page.writes).toContainEqual({ url: '/api/entity-batch',
+      body: { operation: 'trash', entity_ids: [7001], token: 'confirmed-roster' } });
   });
 
   it('从编辑资料合并：没选另一份就点合并，原因留在弹层里，不发请求', async () => {

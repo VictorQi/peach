@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/README.md sha256:77a4422edc5e -->
+<!-- translated-from: docs/zh-CN/adr/README.md sha256:a49573c13859 -->
 
 # Architecture decision records (ADR)
 
@@ -365,3 +365,9 @@ Each ADR belongs to exactly one group. The "Relations" column only lists superse
 | [0196](0196-fork-release-publisher.md) | Fork release and update publisher | Accepted | Bind updates and cached transactions to the fork publisher and preserve existing user settings. | — |
 | [0197](0197-mp4-layout-normalization.md) | Normalize MP4 at import and use virtual headers for existing media | Accepted | Normalize supported local MP4 headers at import and serve a virtual header for existing files. | — |
 | [0198](0198-native-media-worker.md) | Run local scan operations in a short-lived Rust worker | Accepted | Probe and capture frames from selected local media under existing job and ledger ownership. | — |
+| [0199](0199-native-direct-playback.md) | Open and read local files inside the existing streaming request | Accepted | Read one file under the authorized directory and preserve per-source ranges, disconnects and cancellation. | — |
+| [0200](0200-native-picture-cache.md) | Generate and publish derived images within the existing media request | Accepted | Protect manual framing and cached images across replacements and share one download per sample. | — |
+| [0201](0201-native-playback.md) | Keep conversion choices and cancellation in the player session | Accepted | Keep seeks and fallbacks, reap processes on exit and reject stale slices. | — |
+| [0202](0202-native-catalog.md) | Share one read snapshot for a catalog page and its totals | Accepted | Preserve folder and search identities across concurrent imports. | — |
+| [0203](0203-native-writes.md) | Keep configuration publication and job writes with the existing owners | Accepted | A scan, manual edit or file move can change ownership or job state between preview and commit. | — |
+| [0204](0204-native-collection.md) | Preserve source policy, field ownership and evidence during collection | Accepted | A movie can move and its metadata can change while Peach reads a companion file or waits for a provider. | — |

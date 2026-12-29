@@ -17,6 +17,7 @@ import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 
+from . import native_stream
 from .ingest_notices import NOTICES
 from .jobs import TaskRunMissing
 from .task_runs import ACTIVE_STATUSES, SETTLED_FOLLOWUP_LIMIT, TERMINAL_STATUSES, stamp
@@ -78,6 +79,7 @@ def _task_updates(contract) -> tuple[list[dict], str]:
     """
     marks = ",".join(f"'{name}'" for name in ACTIVE_STATUSES)
     with contract.task_runs.database.read_connection() as connection:
+        connection.execute("BEGIN")
         rows = connection.execute(
             f"SELECT task_key, status, MAX(id) FROM task_run WHERE status IN ({marks}) "
             "GROUP BY task_key, status").fetchall()
@@ -85,6 +87,10 @@ def _task_updates(contract) -> tuple[list[dict], str]:
         latest = connection.execute(
             f"SELECT id FROM task_run WHERE task_key='library-processing' AND status IN ({terminal}) "
             "ORDER BY id DESC LIMIT 1", TERMINAL_STATUSES).fetchone()
+    if module := native_stream.extension():
+        running = module.task_updates(list(map(tuple, rows)))
+        return [{"task_key": key, "status": status, "run_id": run_id}
+                for key, status, run_id in running], str(latest[0]) if latest else '0'
     tasks: dict[str, dict] = {}
     for task_key, status, run_id in rows:
         known = tasks.get(task_key)
@@ -120,7 +126,8 @@ def _throttled_versions(contract, busy: bool) -> dict:
 
 def q_tasks(contract, args):
     try:
-        return _tasks(contract, args)
+        with contract.task_runs.snapshot():
+            return _tasks(contract, args)
     except sqlite3.OperationalError:
         # 只可能是这张表还不存在——这个函数别的地方不碰库。
         return {"ok": True, "filtered": False, "available": False,
@@ -209,6 +216,11 @@ def _parent_counts(contract, rows) -> dict[str, dict[str, int]]:
 
 
 def q_task(contract, run_id):
+    with contract.task_runs.snapshot():
+        return _detail(contract, run_id)
+
+
+def _detail(contract, run_id):
     run = contract.task_runs.get(int(run_id))
     if run is None:
         # KeyError 在 API 层被翻成 404；ValueError 会变成 400，那是参数错，不是这里的事。

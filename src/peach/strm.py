@@ -36,19 +36,28 @@ def validate_url(url: str) -> str:
     return url
 
 
-def read_target(path: Path) -> str:
+def read_target(path: Path, native_source=None) -> str:
     """读出指针里的地址。播放请求里调这里，读取带期限：网盘答不上按读不出处理。"""
-    from . import media_io
+    from contextlib import closing
+    from . import media_io, native_stream
 
     def read() -> bytes:
+        if native_source is not None:
+            with closing(native_source.open(None)) as handle:
+                return handle.read(MAX_BYTES + 1)
         with path.open('rb') as handle:
             return handle.read(MAX_BYTES + 1)
     try:
         content = media_io.bounded(media_io.mount_key(path), read)
         if len(content) > MAX_BYTES:
             raise UserValueError('errors.strm.fileTooLarge')
-        lines = [line.strip() for line in content.decode('utf-8-sig').splitlines()
-                 if line.strip() and not line.lstrip().startswith('#')]
+        module = native_stream.extension()
+        if module is not None:
+            target = module.pointer(content)
+        else:
+            lines = [line.strip() for line in content.decode('utf-8-sig').splitlines()
+                     if line.strip() and not line.lstrip().startswith('#')]
+            target = lines[0] if len(lines) == 1 else None
     except FileNotFoundError as error:
         raise UserValueError('errors.strm.fileMissing') from error
     except PermissionError as error:
@@ -59,6 +68,6 @@ def read_target(path: Path) -> str:
         raise UserValueError('errors.strm.fileUnreadable') from error
     except UnicodeError as error:
         raise UserValueError('errors.strm.fileEncodingInvalid') from error
-    if len(lines) != 1:
+    if target is None:
         raise UserValueError('errors.strm.singleUrlRequired')
-    return validate_url(lines[0])
+    return validate_url(target)

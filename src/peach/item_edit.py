@@ -13,9 +13,11 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 
+from . import native_stream
 from .catalog_rules import PERFORMER_TAG_PREFIX, normalise_code_key
 from .entities import _ingest_name_id, canonicalize_entity_name, normalize_entity_name, upsert_asset_entity
 from .field_owners import USER_MANUAL, check_revision, parse_owners
+from .profiles import personal_id
 from .regions import normalize_region
 from .user_messages import UserValueError
 
@@ -136,12 +138,17 @@ def _text_value(field: str, raw: object) -> str | None:
     """编辑框交来的一个文本字段，校验并换成落库写法；空串表示清空。"""
     if raw is None:
         return None
-    text = str(raw)
-    if any(ord(char) < 32 for char in text):
-        raise UserValueError("errors.itemEdit.controlCharacters")
-    value = " ".join(text.split())
-    if len(value) > _MAX_TEXT:
-        raise UserValueError("errors.itemEdit.tooLong")
+    if not isinstance(raw, str):
+        raise UserValueError("errors.itemEdit.malformed")
+    if module := native_stream.extension():
+        value = module.edit_text(raw)
+    else:
+        text = str(raw)
+        if any(ord(char) < 32 for char in text):
+            raise UserValueError("errors.itemEdit.controlCharacters")
+        value = " ".join(text.split())
+        if len(value) > _MAX_TEXT:
+            raise UserValueError("errors.itemEdit.tooLong")
     if not value:
         return None
     if field == "code":
@@ -165,8 +172,12 @@ def _entity_choice(raw: object) -> tuple[int | None, str]:
     """选择器交来的一个身份：已有实体给 `id`，新建的只给 `name`。"""
     if isinstance(raw, Mapping):
         entity_id = raw.get("id")
-        name = str(raw.get("name") or "").strip()
-        return (int(entity_id) if entity_id not in (None, "") else None), name
+        name = raw.get("name") or ""
+        if not isinstance(name, str):
+            raise UserValueError("errors.itemEdit.malformed")
+        return (personal_id(entity_id) if entity_id not in (None, "") else None), name.strip()
+    if raw is not None and not isinstance(raw, str):
+        raise UserValueError("errors.itemEdit.malformed")
     return None, str(raw or "").strip()
 
 
@@ -196,12 +207,15 @@ def resolve_or_create(connection, kind: str, entity_id: int | None, name: str, *
 def _add_performer(connection, asset_id: int, raw: object, *, now: str) -> dict:
     entity_id, name = _entity_choice(raw)
     entity_id, canonical, created = resolve_or_create(connection, "performer", entity_id, name, now=now)
-    connection.execute("DELETE FROM review_decision WHERE category=? AND item_key=?",
-                       (PERFORMER_REMOVAL, removal_key(asset_id, entity_id)))
     upsert_asset_entity(connection, kind="performer", name=canonical, asset_id=asset_id, role="performer",
                         source=USER_MANUAL, metadata={}, now=now, update_entity_metadata=False)
-    connection.execute("INSERT OR IGNORE INTO asset_tag(asset_id,tag,confidence,source) VALUES(?,?,1.0,?)",
-                       (asset_id, PERFORMER_TAG_PREFIX + canonical, USER_MANUAL))
+    if module := native_stream.extension():
+        module.edit_performer(connection, asset_id, entity_id, canonical, now, True)
+    else:
+        connection.execute("DELETE FROM review_decision WHERE category=? AND item_key=?",
+                           (PERFORMER_REMOVAL, removal_key(asset_id, entity_id)))
+        connection.execute("INSERT OR IGNORE INTO asset_tag(asset_id,tag,confidence,source) VALUES(?,?,1.0,?)",
+                           (asset_id, PERFORMER_TAG_PREFIX + canonical, USER_MANUAL))
     return {"id": entity_id, "name": canonical, "created": created}
 
 
@@ -211,13 +225,18 @@ def _remove_performer(connection, asset_id: int, raw: object, *, now: str) -> di
         entity_id = _ingest_name_id(connection, "performer", canonicalize_entity_name("performer", name))
     if entity_id is None:
         raise UserValueError("errors.itemEdit.entityMissing")
-    row = connection.execute("SELECT canonical_name FROM entity WHERE id=?", (entity_id,)).fetchone()
+    row = connection.execute("SELECT canonical_name FROM entity WHERE id=? AND kind='performer'", (entity_id,)).fetchone()
+    if row is None:
+        raise UserValueError("errors.itemEdit.entityMissing")
     _unlink_performer(connection, asset_id, entity_id)
-    connection.execute(
-        "INSERT INTO review_decision(category,item_key,status,note,updated_at) VALUES(?,?,'rejected',?,?) "
-        "ON CONFLICT(category,item_key) DO UPDATE SET status='rejected',note=excluded.note,updated_at=excluded.updated_at",
-        (PERFORMER_REMOVAL, removal_key(asset_id, entity_id), str(row[0]) if row else name, now))
-    return {"id": entity_id, "name": str(row[0]) if row else name}
+    if module := native_stream.extension():
+        module.edit_performer(connection, asset_id, entity_id, str(row[0]), now, False)
+    else:
+        connection.execute(
+            "INSERT INTO review_decision(category,item_key,status,note,updated_at) VALUES(?,?,'rejected',?,?) "
+            "ON CONFLICT(category,item_key) DO UPDATE SET status='rejected',note=excluded.note,updated_at=excluded.updated_at",
+            (PERFORMER_REMOVAL, removal_key(asset_id, entity_id), str(row[0]), now))
+    return {"id": entity_id, "name": str(row[0])}
 
 
 def _set_entity_field(connection, asset_id: int, field: str, raw: object, *, now: str) -> None:
@@ -240,17 +259,48 @@ def _write_fields(connection, asset_id: int, values: Mapping[str, object]) -> No
 
 def _restore_field(connection, asset_id: int, field: str, *, now: str) -> None:
     """把一个字段交回自动采集：清掉人工归属，现值留着，等下一次采集替换。"""
-    connection.execute(
-        "UPDATE asset SET field_owners=json_remove(COALESCE(field_owners,'{}'),?) WHERE id=?",
-        (f'$."{TEXT_FIELDS.get(field, field)}"', asset_id))
+    if module := native_stream.extension():
+        module.edit_restore(connection, asset_id, TEXT_FIELDS.get(field, field))
+    else:
+        connection.execute(
+            "UPDATE asset SET field_owners=json_remove(COALESCE(field_owners,'{}'),?) WHERE id=?",
+            (f'$."{TEXT_FIELDS.get(field, field)}"', asset_id))
+        if field in ENTITY_FIELDS:
+            connection.execute("DELETE FROM asset_entity WHERE asset_id=? AND role=? AND source=?",
+                               (asset_id, field, USER_MANUAL))
     if field not in ENTITY_FIELDS:
         return
-    connection.execute("DELETE FROM asset_entity WHERE asset_id=? AND role=? AND source=?",
-                       (asset_id, field, USER_MANUAL))
     current = connection.execute(f"SELECT {field} FROM asset WHERE id=?", (asset_id,)).fetchone()
     if current and str(current[0] or "").strip():
         upsert_asset_entity(connection, kind=field, name=str(current[0]), asset_id=asset_id, role=field,
                             source=LEGACY_LINK_SOURCE, metadata={}, now=now, update_entity_metadata=False)
+
+
+def _edit_request(body):
+    fields = body.get("fields", {})
+    restore = body.get("restore", [])
+    performers = body.get("performers", {})
+    tags = body.get("tags", {})
+    if (not isinstance(fields, Mapping) or not isinstance(restore, list)
+            or any(not isinstance(name, str) for name in (*fields, *restore))):
+        raise UserValueError("errors.itemEdit.malformed")
+    for changes, types in ((performers, (Mapping, str)), (tags, (str,))):
+        if not isinstance(changes, Mapping):
+            raise UserValueError("errors.itemEdit.malformed")
+        for action in ("add", "remove"):
+            entries = changes.get(action, [])
+            if not isinstance(entries, list) or any(not isinstance(value, types) for value in entries):
+                raise UserValueError("errors.itemEdit.malformed")
+    if module := native_stream.extension():
+        module.edit_command(list(fields), restore)
+    else:
+        unknown = sorted(set(fields) - set(EDITABLE_FIELDS)) + sorted(set(restore) - set(EDITABLE_FIELDS))
+        if unknown:
+            raise UserValueError("errors.itemEdit.unknownField", {"fields": ", ".join(unknown)})
+        overlap = sorted(set(fields) & set(restore))
+        if overlap:
+            raise UserValueError("errors.itemEdit.restoreAndEdit", {"fields": ", ".join(overlap)})
+    return fields, restore, performers, tags
 
 
 def apply_item_edit(connection, asset_id: int, body: Mapping[str, object], *,
@@ -260,24 +310,20 @@ def apply_item_edit(connection, asset_id: int, body: Mapping[str, object], *,
     `write_tag(connection, asset_id, operation, tag)` 是单片标签写入（`web_catalog.write_item_tag`），
     由调用方传进来，免得这一层反向依赖网页模块。
     """
+    if not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")
     row = connection.execute("SELECT id,field_owners FROM asset WHERE id=?", (asset_id,)).fetchone()
     if row is None:
         raise UserValueError("errors.itemEdit.assetMissing")
     expected = body.get("expected_revision")
-    check_revision(connection, [asset_id], None if expected is None else int(expected))
+    if expected is not None:
+        if isinstance(expected, str) and expected.isascii() and expected.removeprefix("-").isdecimal():
+            expected = int(expected)
+        if type(expected) is not int or not -(2 ** 63) <= expected < 2 ** 63:
+            raise UserValueError("errors.itemEdit.malformed")
+    check_revision(connection, [asset_id], expected)
     now = _now()
-    fields = body.get("fields") or {}
-    restore = body.get("restore") or []
-    performers = body.get("performers") or {}
-    tags = body.get("tags") or {}
-    if not isinstance(fields, Mapping) or not isinstance(restore, list):
-        raise UserValueError("errors.itemEdit.malformed")
-    unknown = sorted(set(fields) - set(EDITABLE_FIELDS)) + sorted(set(restore) - set(EDITABLE_FIELDS))
-    if unknown:
-        raise UserValueError("errors.itemEdit.unknownField", {"fields": ", ".join(unknown)})
-    overlap = sorted(set(fields) & set(restore))
-    if overlap:
-        raise UserValueError("errors.itemEdit.restoreAndEdit", {"fields": ", ".join(overlap)})
+    fields, restore, performers, tags = _edit_request(body)
 
     text = {TEXT_FIELDS[name]: _text_value(name, value) for name, value in fields.items() if name in TEXT_FIELDS}
     if text:

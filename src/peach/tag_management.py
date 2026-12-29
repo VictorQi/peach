@@ -5,6 +5,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 
+from . import native_stream
 from .catalog_rules import canonical_tag_name, clean_tag_name, tag_cat
 from .catalog_vocabulary import is_performer_marker
 from .entities import _transfer_favorites, merge_entity, normalize_entity_name
@@ -74,7 +75,7 @@ def duplicate_groups(rows: list[dict]) -> list[list[int]]:
 
 def _ids(body: dict) -> list[int]:
     values = body.get('ids')
-    if not isinstance(values, list) or not values or len(values) > 2000 or any(type(value) is not int or value <= 0 for value in values):
+    if not isinstance(values, list) or not values or len(values) > 2000 or any(type(value) is not int or not 0 < value < 2**63 for value in values):
         raise UserValueError('errors.tagManagement.selectionInvalid')
     return sorted(set(values))
 
@@ -91,7 +92,7 @@ def _validate_rename(rows, ids, name):
 
 def preview(connection, body: dict) -> dict:
     operation = body.get('operation')
-    if operation not in {'rename', 'merge', 'hide', 'restore', 'repair', 'delete'}:
+    if not isinstance(operation, str) or operation not in {'rename', 'merge', 'hide', 'restore', 'repair', 'delete'}:
         raise ValueError('unknown tag operation')
     rows = tag_rows(connection)
     groups = duplicate_groups(rows)
@@ -99,6 +100,8 @@ def preview(connection, body: dict) -> dict:
     selected = [row for row in rows if row['entity_id'] in ids]
     if len(selected) != len(ids):
         raise UserValueError('errors.tagManagement.tagsChanged')
+    if operation == 'rename' and not isinstance(body.get('name'), str):
+        raise UserValueError('errors.tagManagement.nameInvalid')
     name = clean_tag_name(str(body.get('name', '')))
     target = body.get('target_id')
     if operation == 'rename':
@@ -161,6 +164,24 @@ def _delete(connection, row: dict) -> None:
     connection.execute("DELETE FROM entity WHERE id=? AND kind='tag'", (row['entity_id'],))
 
 
+def _tag_merges(plan, by_id):
+    operation = plan['operation']
+    groups = plan['groups'] if operation == 'repair' else [plan['ids']]
+    if module := native_stream.extension():
+        ranks = {i: (row['k'] == canonical_tag_name(row['k']), row['n']) for i, row in by_id.items()}
+        return module.edit_tag_merges(groups, ranks, None if operation == 'repair' else plan['target_id'])
+    moves = []
+    for group in groups:
+        if operation == 'repair':
+            target = min((by_id[value] for value in group), key=lambda row: (row['k'] != canonical_tag_name(row['k']), -row['n'], row['entity_id']))
+        else:
+            target = by_id[plan['target_id']]
+        for entity_id in group:
+            if entity_id != target['entity_id']:
+                moves.append((entity_id, target['entity_id']))
+    return moves
+
+
 def apply_plan(connection, body: dict) -> dict:
     plan = preview(connection, body)
     if body.get('token') != plan['token']:
@@ -178,15 +199,8 @@ def apply_plan(connection, body: dict) -> dict:
         _transfer_favorites(connection, row['entity_id'], row['entity_id'], stamp)
     elif operation in {'merge', 'repair'}:
         by_id = {row['entity_id']: row for row in rows}
-        groups = plan['groups'] if operation == 'repair' else [plan['ids']]
-        for group in groups:
-            if operation == 'repair':
-                target = min((by_id[value] for value in group), key=lambda row: (row['k'] != canonical_tag_name(row['k']), -row['n'], row['entity_id']))
-            else:
-                target = by_id[plan['target_id']]
-            for entity_id in group:
-                if entity_id != target['entity_id']:
-                    _merge(connection, by_id[entity_id], target, stamp)
+        for source, target in _tag_merges(plan, by_id):
+            _merge(connection, by_id[source], by_id[target], stamp)
     elif operation == 'delete':
         for row in rows:
             _delete(connection, row)

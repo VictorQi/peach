@@ -2100,6 +2100,39 @@ def add_library_folder(request: Request, body: dict = Body(...), _args=Depends(r
         raise HTTPException(400, error_detail(exc)) from exc
 
 
+def _publish_media(config, prepared, body) -> None:
+    """最后发布重载通知。失败时按相反顺序恢复首扫请求和原配置。"""
+    from contextlib import ExitStack
+    from .fsutil import atomic_path, atomic_write_bytes, atomic_write_text
+    from .smb_media import credential_transaction
+
+    rendered = settings_file.render(prepared)
+    reload = config.directory("state") / RELOAD_NAME
+    reload.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(config.path.with_suffix(".lock")), timeout=0), onboarding.scan_request_lock(config):
+        if revision(config) != body["revision"]:
+            raise HTTPException(409, message_fields("api.configuration.configurationChanged"))
+        original = config.path.read_bytes()
+        scan = onboarding.scan_request_path(config)
+        previous = scan.read_bytes() if body.get("scan_now") and scan.exists() else None
+        if reload.exists() and not reload.is_file():
+            raise OSError("invalid reload destination")
+        with atomic_path(config.path.with_suffix(".previous.toml")) as backup:
+            shutil.copy2(config.path, backup)
+        settings_file.keep_pre_identity_backup(config.path)
+        with credential_transaction(prepared, body.get("media_sources", []), previous_config=config), ExitStack() as undo:
+            atomic_write_text(config.path, rendered, mode=0o600)
+            undo.callback(atomic_write_bytes, config.path, original, mode=0o600)
+            if body.get("scan_now"):
+                atomic_write_text(scan, "configured")
+                if previous is None:
+                    undo.callback(scan.unlink, missing_ok=True)
+                else:
+                    undo.callback(atomic_write_bytes, scan, previous)
+            atomic_write_text(reload, "reload")
+            undo.pop_all()
+
+
 @router.post("/api/configuration")
 def save_configuration(request: Request, body: dict[str, Any] = Body(default_factory=dict),
                        _args=Depends(require_auth)):
@@ -2149,18 +2182,10 @@ def save_configuration(request: Request, body: dict[str, Any] = Body(default_fac
         if prepared.storage_roots:
             from . import media_identity
             prepared = media_identity.project(prepared)
-        temporary = config.path.with_suffix(".pending.toml")
         try:
-            shutil.copy2(config.path, config.path.with_suffix(".previous.toml"))
-            settings_file.keep_pre_identity_backup(config.path)
-            temporary.write_text(settings_file.render(prepared), encoding="utf-8")
-            from .smb_media import credential_transaction
-            with credential_transaction(prepared, body.get('media_sources', []), previous_config=config):
-                os.replace(temporary, config.path)
-            if body.get("scan_now"):
-                onboarding.request_first_scan(prepared, "configured")
-            config.directory("state").mkdir(parents=True, exist_ok=True)
-            (config.directory("state") / RELOAD_NAME).write_text("reload", encoding="utf-8")
+            _publish_media(config, prepared, body)
+        except Timeout as exc:
+            raise HTTPException(409, message_fields("api.configuration.configurationChanged")) from exc
         except OSError as exc:
             raise HTTPException(500, message_fields("api.configuration.configurationSaveFailed", {"error": str(exc)})) from exc
     url = f"http://127.0.0.1:{prepared.server.port}/" if distribution.standalone() else str(request.base_url)

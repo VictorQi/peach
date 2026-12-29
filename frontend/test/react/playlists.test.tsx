@@ -152,6 +152,17 @@ describe('卡片', () => {
     expect(given.openPlaylist).toHaveBeenLastCalledWith(2, 11);
   });
 
+  it('续播项没有九宫格时只用已生成的预览，点击仍打开续播项', async () => {
+    const given = props();
+    const host = await open([row(1, { preview_ids: [] }), row(2, { preview_ids: [12] })], given);
+    expect(card(host, 1).querySelector('[data-mix-poster]')).toBeNull();
+    expect(card(host, 1).querySelector('[data-mix-cover]')?.textContent).toContain('无预览');
+    expect(card(host, 2).querySelector('[data-mix-poster]')?.getAttribute('src')).toBe('/poster?id=12&c=4');
+    await click(card(host, 1).querySelector('[data-mix-open]'));
+    await click(card(host, 2).querySelector('[data-mix-open]'));
+    expect(vi.mocked(given.openPlaylist).mock.calls).toEqual([[1, 11], [2, 11]]);
+  });
+
   it('空列表没有去处：点击区不可点，封面写「无预览」', async () => {
     const given = props();
     const host = await open([row(3, { item_count: 0, preview_asset_id: null, preview_ids: [] })], given);

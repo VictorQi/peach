@@ -48,7 +48,7 @@ class SmbResponse(Response):
             size = info.st_size
             raw = next((value.decode('latin-1') for key, value in scope.get('headers', ()) if key.lower() == b'range'), None)
             try:
-                start, end, status = byte_range(raw, size)
+                start, end, status = await asyncio.to_thread(byte_range, raw, size)
             except ValueError:
                 await Response(status_code=416, headers={'Content-Range': f'bytes */{size}'})(scope, receive, send)
                 return

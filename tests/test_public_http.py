@@ -122,7 +122,9 @@ class PublicHttpTests(unittest.TestCase):
                 patch.object(routes_media.peach_proxy, 'client_options', return_value={'trust_env': False}), \
                 patch.object(routes_media.link_marks, 'render_mark', return_value=None), \
                 patch.object(routes_media.link_marks, 'plain_mark', return_value=None):
-            routes_media._site_mark_response(SimpleNamespace(), 'https://public.example/profile',
-                                             Path(tmp).resolve())
+            base = Path(tmp).resolve()
+            state = SimpleNamespace(settings=SimpleNamespace(candidate_root=base))
+            response = routes_media._site_mark_response(state, 'https://public.example/profile', base / 'site-marks')
+            self.assertEqual(response.status_code, 404)
         self.assertTrue(visited)
         self.assertTrue(all(url.startswith('https://public.example') for url in visited))

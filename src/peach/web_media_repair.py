@@ -23,12 +23,12 @@
 from __future__ import annotations
 
 import json
-import shutil
+import tempfile
 import subprocess
 import time
 from pathlib import Path, PureWindowsPath
 
-from . import media_io, media_libraries, media_probe, mp4recover, mp4repair, settings_file
+from . import media_io, media_libraries, media_probe, mp4recover, mp4repair, native_stream, settings_file
 from .mp4repair import RepairUnavailable
 from .platform import translate_ledger_path
 from .task_stages import stage as stage_fields
@@ -141,10 +141,10 @@ def _diagnose(contract, source: Path, duration: float | None, boxes, stat) -> st
     return HEADER if contract.transcode_service.decode_order_timestamps(source, stat=stat) else None
 
 
-def _survey(contract, job, job_id: str, rows, cache: dict[str, str]) -> list[tuple[int, str, str]]:
+def _survey(contract, job, job_id: str, rows, cache: dict[str, str]) -> list[tuple[int, str, str, str]]:
     """筛出需要修的那些。结论边判边进缓存，中途停下也不白读。"""
     store = contract.header_repairs
-    found: list[tuple[int, str, str]] = []
+    found: list[tuple[int, str, str, str]] = []
     with media_io.MountWorker() as worker:
         for index, (asset_id, raw, duration) in enumerate(rows, start=1):
             if job.snapshot() is None:
@@ -187,7 +187,7 @@ def _survey(contract, job, job_id: str, rows, cache: dict[str, str]) -> list[tup
                 except OSError:
                     continue
             if kind:
-                found.append((asset_id, raw, kind))
+                found.append((asset_id, raw, key, kind))
             cache[key] = kind or CLEAN
             _save_cache(contract, cache)
             if not job.checkpoint(job_id, survey_checked=index, survey_cache=dict(cache),
@@ -224,55 +224,91 @@ def _reference_candidates(contract, asset_id: int, raw: str) -> list[str]:
     return [row["path"] for row in rows]
 
 
-def _record_replacement(contract, asset_id: int, source: Path, ffprobe: Path) -> None:
-    """文件换了，账本跟着换：重新探时长与画面，大小和时间照扫描的口径刷新。
+def _current(contract, asset_id, raw):
+    module = native_stream.extension()
+    with contract.read_connection() as db:
+        if module is not None:
+            return module.repair_current(db, asset_id, raw)
+        return db.execute("SELECT 1 FROM asset WHERE id=? AND path=? AND disposal IS NULL AND medium='video'",
+                          (asset_id, raw)).fetchone() is not None
 
-    115 的 SHA1 是按旧内容算的，留着会让查重把它和别的文件认成同一份，所以清掉等下次同步。
-    """
-    stat = media_io.file_stat(source)
+
+def _record_replacement(contract, asset_id, source, ffprobe, raw, replacement, expected) -> None:
+    """只向仍指向本片的有效行写入探测结果，清掉基于旧内容的哈希。"""
     measured = media_probe.measure(str(ffprobe), asset_id, str(source))
+    stat = media_io.file_stat(source)
+    if measured[0] <= 0 or not mp4recover.matches(stat, replacement, expected):
+        raise RepairUnavailable("errors.mp4recover.stagedSizeMismatch")
+    date = time.strftime("%Y-%m-%d", time.localtime(stat.st_mtime))
+    module = native_stream.extension()
     with contract.write_transaction() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if module is not None:
+            changed = module.repair_replaced(connection, asset_id, raw, stat.st_size, date)
+        else:
+            changed = connection.execute(
+                "UPDATE asset SET size=?,mtime=?,hash=NULL,hash_kind=NULL "
+                "WHERE id=? AND path=? AND disposal IS NULL AND medium='video'",
+                (stat.st_size, date, asset_id, raw)).rowcount
+        if changed != 1:
+            raise RepairUnavailable("errors.mp4recover.stagedSizeMismatch")
         connection.execute(media_probe.UPDATE, measured)
-        connection.execute(
-            "UPDATE asset SET size=?,mtime=?,hash=NULL,hash_kind=NULL WHERE id=?",
-            (stat.st_size, time.strftime("%Y-%m-%d", time.localtime(stat.st_mtime)), asset_id))
+
+
+def _publish_recovery(contract, worker, asset_id, raw, source, repaired, ffprobe, expected):
+    from .task_control import committing
+    staged = _stage(worker, source, repaired)
+    replacement = None
+    try:
+        replacement = mp4recover.identity(_stat(worker, staged))
+        with committing():
+            if not _current(contract, asset_id, raw):
+                return False
+            worker.call("swap", str(source), staged, expected, replacement)
+            try:
+                _record_replacement(contract, asset_id, source, ffprobe, raw, replacement, expected)
+            except BaseException:
+                worker.call("restore_repair", str(source), expected, replacement)
+                raise
+    finally:
+        worker.call("unstage", str(source), replacement)
     contract.cache_bust()
+    return True
 
 
 def _recover(contract, worker: media_io.MountWorker, asset_id: int, raw: str,
              tools: tuple[Path, Path, Path]) -> bool:
     from .smb_media import resolve
-    if resolve(raw) is not None:
-        return False
-    with contract.read_connection() as connection:
-        row = connection.execute("SELECT location FROM asset WHERE id=?", (asset_id,)).fetchone()
-    if row is None:
+    from .fsutil import cache_paths_safe
+    if resolve(raw) is not None or not _current(contract, asset_id, raw):
         return False
     untrunc, ffmpeg, ffprobe = tools
     source = translate_ledger_path(raw)
     references = [translate_ledger_path(path) for path in
                   mp4recover.pick_references(raw, _reference_candidates(contract, asset_id, raw))]
-    work = Path(contract.transcode_root) / "recover" / str(asset_id)
+    root = Path(contract.transcode_root) / "recover"
+    if not cache_paths_safe(root):
+        return False
     try:
-        total = mp4recover.payload_size(worker.call('boxes', str(source)))
-        recovery = mp4recover.recover(source, references, untrunc=untrunc, ffmpeg=ffmpeg,
-                                      ffprobe=ffprobe, work=work, total=total)
-        staged = _stage(worker, source, recovery.path)
-        from .task_control import committing
-        with committing():
-            worker.call('swap', str(source), staged)
-            _record_replacement(contract, asset_id, source, ffprobe)
+        expected = mp4recover.identity(_stat(worker, source))
+        boxes = worker.call('boxes', str(source))
+        if not mp4recover.index_missing(boxes):
+            return False
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root, prefix=f"{asset_id}-") as work:
+            recovery = mp4recover.recover(source, references, untrunc=untrunc, ffmpeg=ffmpeg,
+                                          ffprobe=ffprobe, work=Path(work), total=mp4recover.payload_size(boxes))
+            return _publish_recovery(contract, worker, asset_id, raw, source, recovery.path, ffprobe, expected)
     except (RepairUnavailable, OSError, subprocess.SubprocessError):
         return False
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    return True
 
 
 def _stage(worker: media_io.MountWorker, source: Path, repaired: Path) -> str:
     """把修好的文件写到原片旁的临时名；写的时候能暂停、取消。没写完就把临时名删掉。"""
     try:
         return worker.call('stage', str(source), str(repaired), timeout=STAGE_IDLE_SECONDS, interruptible=True)
+    except FileExistsError:
+        raise
     except BaseException:
         try:
             worker.call('unstage', str(source))
@@ -299,22 +335,25 @@ def _repair(contract, job, job_id: str, found, cache: dict[str, str]) -> None:
     job.update(job_id, **stage_fields('mediaRepair.repair'), checked=previous.get('repaired', 0),
                total=len(found) + previous.get('repaired', 0))
     with media_io.MountWorker() as worker:
-        for index, (asset_id, raw, kind) in enumerate(found, start=1):
+        for index, (asset_id, raw, key, kind) in enumerate(found, start=1):
             if job.snapshot() is None:
                 return
             source = translate_ledger_path(raw)
-            if kind == HEADER:
+            try:
+                same = key == _key(asset_id, source, _stat(worker, source))
+            except OSError:
+                same = False
+            if not same:
+                made = False
+            elif kind == HEADER:
                 made = _rebuild_header(store, worker, asset_id, source)
             elif tools is not None:
                 made = _recover(contract, worker, asset_id, raw, tools)
             else:
                 # 缺的是工具不是片子：装上 untrunc 之后这部还该再试，所以不记结论。
                 made = None
-            if made is False:
-                try:
-                    cache[_key(asset_id, source, _stat(worker, source))] = UNAVAILABLE
-                except OSError:
-                    pass
+            if made is False and same:
+                cache[key] = UNAVAILABLE
             with job.editing(job_id) as state:
                 if state is None:
                     return

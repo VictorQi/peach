@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from peach import frame_capture, media_probe
 from peach.ffmpeg import FFmpegResolver
 from support.conditions import missing_prerequisite, pin_capacity_reserve, windows_ledger_roots
 from support.ledger import fresh_ledger
+from support.native_stream import build_release, bundle_release, cargo_environment, media_server
 from support.native_ocr import first_scan, recorded_tiles
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +37,7 @@ def setUpModule():
         missing_prerequisite("本地媒体契约需要 Rust 工具链")
     for action in ("test", "build"):
         subprocess.run(["cargo", action, "--workspace", "--locked", "--target-dir", str(TARGET)],
-                       cwd=ROOT, check=True, timeout=600)
+                       cwd=ROOT, check=True, timeout=600, env=cargo_environment())
 
 
 class LocalMediaTests(unittest.TestCase):
@@ -284,7 +286,7 @@ class LocalMediaTests(unittest.TestCase):
                 self.assertRaises(image_ocr.OcrUnavailable):
             first_scan(command, env=env)
 
-        self._build_release()
+        build_release()
         missing = image_ocr.OcrUnavailable('Windows OCR language unavailable: zh-Hans-CN', engine=True)
         with patch.object(image_ocr.ImageReader, '_windows', side_effect=missing):
             child = first_scan(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -307,23 +309,17 @@ class LocalMediaTests(unittest.TestCase):
         self.assertEqual(len(evidence['frames']), 9)
         self.assertIn('440', evidence['frames'][5]['text'])
 
-    @staticmethod
-    def _build_release():
-        subprocess.run(['cargo', 'build', '--locked', '--release', '--target-dir', 'target', '-p', 'peach-media'],
-                       cwd=ROOT, check=True, timeout=600)
-
-    @windows_ledger_roots
-    def test_windows_worker_bundle_has_runtime_and_licenses_under_the_frozen_root(self):
-        import sys
+    @unittest.skipUnless(sys.platform in ('win32', 'darwin'), '桌面发行包')
+    def test_desktop_worker_bundle_has_runtime_and_licenses_under_the_frozen_root(self):
         from peach import native_media
-        subprocess.run(['pwsh', '-NoProfile', '-File', 'scripts/build_native_media.ps1',
-                        '-TargetDirectory', 'target'], cwd=ROOT, check=True, timeout=600)
+        release = bundle_release()
         tools = self.root / 'tools' / 'native'
         tools.mkdir(parents=True)
-        for name in ('peach-media.exe', 'THIRD_PARTY_NATIVE.txt'):
-            shutil.copyfile(ROOT / 'target' / 'release' / name, tools / name)
         with patch.object(sys, 'frozen', True, create=True), patch.object(sys, '_MEIPASS', self.root, create=True):
-            self.assertEqual(native_media.executable(), tools / 'peach-media.exe')
+            self.assertIsNone(native_media.executable())
+            for name in (WORKER.name, 'THIRD_PARTY_NATIVE.txt'):
+                shutil.copy(release / name, tools / name)
+            self.assertEqual(native_media.executable(), tools / WORKER.name)
             with native_media.bind(native_media.executable()):
                 result = native_media.probe(self.ffprobe, self.video(self.root), 20)
         self.assertEqual(result[:3], (4, 720, 576))
@@ -333,26 +329,8 @@ class LocalMediaTests(unittest.TestCase):
 
     @windows_ledger_roots
     def test_original_page_saves_fourth_root_then_finds_and_plays_the_scanned_movie(self):
-        from peach import library_processing, media_imports, onboarding, process_job, settings_file, task_control
-        from peach.task_runs import TaskRunStore
-        from peach.tray import SetupGate
-        from support.browser import chrome_executable
-        from tests.test_web_e2e import LoopbackLibraryServer, OfflineProxy, free_port, offline_environment
-        node, chrome = shutil.which('node'), chrome_executable()
-        if not node or not chrome:
-            missing_prerequisite('原页面验收需要 Node 和 Chrome')
-        self._build_release()
-
-        class Server(LoopbackLibraryServer):
-            root = self.root
-            data = root / 'peach-data'
-            port = free_port()
-
-        Server.proxy = OfflineProxy()
-        self.addCleanup(Server.proxy.close)
-        (Server.data / 'database').mkdir(parents=True)
-        pin_capacity_reserve(Server.data)
-        Server.db = fresh_ledger(Server.data / 'database')
+        from peach import media_imports, settings_file
+        Server = media_server(self, self.root)
         config = settings_file.PeachConfig(Server.data, Server.data / settings_file.SETTINGS_FILENAME,
             present=True, data_root_found=True, server=settings_file.ServerSettings(port=Server.port))
         library_id = None
@@ -369,32 +347,50 @@ class LocalMediaTests(unittest.TestCase):
             connection.commit()
         movie = self.video(self.root / 'Fourth', '16/15', audio=True)
         movie = movie.rename(movie.with_name('fourthmovie.mp4'))
+        self._save_scan_and_play(Server, movie, first_scan)
 
-        def visit(action, *, run_id=None):
-            children = []
-            try:
-                Server._start_server()
-                # Windows 虚拟环境的启动器可以早于持有日志的解释器退出。
-                children = psutil.Process(Server.server.pid).children(recursive=True)
-                env = dict(os.environ, PEACH_E2E_ORIGIN=Server.origin, PEACH_E2E_CHROME=chrome,
-                           PEACH_E2E_IMPORT_ROOT=str(movie.parent), PEACH_E2E_SCAN_ID=str(run_id or ''))
-                result = process_job.run([node, 'e2e/native-media.ts', action], cwd=ROOT / 'frontend',
-                                         env=env, timeout=100, capture_output=True)
-                self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
-            finally:
-                Server._stop_server()
-                Server.proxy.log = None
-                if getattr(Server, 'log', None):
-                    Server.log.close()
-                self.assertEqual(psutil.wait_procs(children, timeout=10)[1], [])
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS 挂载与预制账本')
+    def test_macos_fourth_root_rescans_existing_media_without_rewriting_ledger_paths(self):
+        from peach import media_imports, settings_file
+        from support.native_stream import playback_sample
 
-        visit('save')
+        server, movie = playback_sample(self, folder_name='First', subtitles=False)
+        config = settings_file.load_config(environ={'PEACH_DATA_ROOT': str(server.data)})
+        library_id, = config.library_catalog
+        for name in ('Second', 'Third'):
+            folder = server.root / name
+            folder.mkdir()
+            config, _ = media_imports.prepare(config, str(folder), library_id=library_id)
+        settings_file.write(config, force=True)
+        (server.root / 'Fourth').mkdir()
+        # 首扫覆盖全部已配置目录。第四个根为空，待测影片来自已有的 Windows 快照。
+        with closing(sqlite3.connect(server.db)) as db, db:
+            db.execute('UPDATE asset SET duration=NULL,width=NULL,height=NULL,has_audio=NULL WHERE id=1')
+        self._save_scan_and_play(server, movie, subprocess.Popen)
+        with closing(sqlite3.connect(server.db)) as db:
+            self.assertEqual(db.execute("SELECT path,duration,height FROM asset").fetchall(),
+                             [(r'B:\Movies\fourthmovie.mp4', 12, 576)])
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+
+    def _save_scan_and_play(self, Server, movie, popen):
+        from peach import library_processing, onboarding, process_job, settings_file, task_control
+        from peach.task_runs import TaskRunStore
+        from peach.tray import SetupGate
+        from tests.test_web_e2e import offline_environment
+
+        original = settings_file.load_config(environ={'PEACH_DATA_ROOT': str(Server.data)})
+        self.assertEqual(len(original.storage_roots), 3)
+        Server.visit('save', released=movie)
         saved = settings_file.load_config(environ={'PEACH_DATA_ROOT': str(Server.data)})
         self.assertEqual(len(saved.storage_roots), 4)
+        for key, value in original.storage_roots.items():
+            self.assertEqual(saved.storage_roots[key], value)
+            owner = value["library_id"]
+            self.assertEqual(saved.library_catalog[owner], original.library_catalog[owner])
         self.assertTrue((saved.directory('state') / onboarding.RELOAD_NAME).is_file())
         manager = SimpleNamespace(child_environment=lambda: offline_environment(
-            self.root, Server.proxy, PEACH_TRANSCODE_BACKEND='software'))
-        gate = SetupGate(manager, saved, waiting=False, popen=first_scan)
+            Server.root, Server.proxy, PEACH_TRANSCODE_BACKEND='software'))
+        gate = SetupGate(manager, saved, waiting=False, popen=popen)
         store = TaskRunStore(Server.db)
         process = gate.start_first_scan(saved)
         self.assertIsNotNone(process)
@@ -418,7 +414,9 @@ class LocalMediaTests(unittest.TestCase):
             self.assertEqual(run.status, 'running')
             self.assertEqual(library_processing.snapshot(saved).get('run_id'), run.id)
             task_control.request(store, run.id, 'pause')
-            visit('resume', run_id=run.id)
+            if sys.platform == 'darwin':
+                Server.visit('browse-scanning', run_id=run.id, released=movie)
+            Server.visit('resume', run_id=run.id)
             code = process.wait(timeout=120)
         finally:
             process_job.close_job(job)
@@ -437,4 +435,4 @@ class LocalMediaTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0][:2], (768, 1))
             self.assertTrue(Path(rows[0][2]).is_file())
-        visit('play')
+        Server.visit('play', released=movie)

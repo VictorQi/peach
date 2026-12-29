@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+
+from . import native_stream
 from collections.abc import Iterable
 from datetime import datetime, timezone
 
@@ -58,13 +60,17 @@ def settle_gone(connection: sqlite3.Connection, items: Iterable[dict],
     removed = marked = 0
     for item in items:
         row = connection.execute(
-            "SELECT entity_id, metadata_json FROM entity_link WHERE id=?", (item["id"],)).fetchone()
-        if row is None:
+            "SELECT entity_id, metadata_json, url FROM entity_link WHERE id=?", (item["id"],)).fetchone()
+        if row is None or ("url" in item and item["url"] != row[2]):
             continue
-        entity_id, metadata_json = row[0], row[1]
+        entity_id, metadata_json, url = row
+        module = native_stream.extension()
         if retired_year(connection, entity_id) is None:
-            removed += connection.execute(
-                "DELETE FROM entity_link WHERE id=?", (item["id"],)).rowcount
+            if module:
+                removed += module.cleanup_link(connection, item["id"], entity_id, url, now, None)
+            else:
+                removed += connection.execute(
+                    "DELETE FROM entity_link WHERE id=? AND entity_id=? AND url=?", (item["id"], entity_id, url)).rowcount
             continue
         try:
             metadata = json.loads(metadata_json or "{}")
@@ -73,7 +79,11 @@ def settle_gone(connection: sqlite3.Connection, items: Iterable[dict],
         if not isinstance(metadata, dict):
             metadata = {}
         metadata[GONE_KEY] = {"at": now, "note": str(item.get("note") or "")}
-        marked += connection.execute(
-            "UPDATE entity_link SET metadata_json=?, updated_at=? WHERE id=?",
-            (json.dumps(metadata, ensure_ascii=False), now, item["id"])).rowcount
+        encoded = json.dumps(metadata, ensure_ascii=False)
+        if module:
+            marked += module.cleanup_link(connection, item["id"], entity_id, url, now, encoded)
+        else:
+            marked += connection.execute(
+                "UPDATE entity_link SET metadata_json=?,updated_at=? WHERE id=? AND entity_id=? AND url=?",
+                (encoded, now, item["id"], entity_id, url)).rowcount
     return removed, marked

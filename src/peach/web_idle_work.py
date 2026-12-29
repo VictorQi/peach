@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import subprocess
 
-from . import jav_poster_crop, timeline_sheets, timeline_sources, web_contract
+from . import jav_poster_crop, native_media, timeline_sheets, timeline_sources, web_contract
 from .background_work import window_open
 from .jobs import DiskSpaceDenied
 from .library_processing import ProcessingBusy, _generate_preview, _library_stages, _processing_lock, preview_readable
@@ -135,7 +135,7 @@ class IdleWork:
         except (DiskSpaceDenied, ProcessingBusy, InterruptedError, TranscodeCapacityDenied, TranscodeCancelled):
             return
         except (MediaNotFound, MediaUnavailable, PreviewUnavailable, TranscodeUnavailable,
-                OSError, ValueError, subprocess.SubprocessError):
+                native_media.WorkerError, OSError, ValueError, subprocess.SubprocessError):
             LOGGER.warning("Idle processing failed for %s", kind, exc_info=True)
         self.queue.complete(entry)
 
@@ -185,8 +185,10 @@ class IdleWork:
             checkpoint()
             return True
 
-        timeline_sheets.build(str(tool.path), str(path), duration, root, asset_id, interval,
-                              active=frame_active, keep_current=True)
+        source_root = timeline_sources.authorized_root(path, self.engine.filesystem)
+        if source_root is not None:
+            timeline_sheets.build(str(tool.path), str(path), duration, root, asset_id, interval,
+                                  active=frame_active, keep_current=True, source_root=source_root)
 
     def _image(self, kind, identity):
         if kind == "photo":

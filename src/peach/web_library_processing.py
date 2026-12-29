@@ -5,7 +5,7 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
-from . import interface_text, product_usage, settings_file
+from . import interface_text, native_stream, product_usage, settings_file
 from .library_processing_scope import directory_choices, directory_config, scoped_config, scoped_assets
 from .library_processing import (ALL_STAGES, COLLECT_STAGE, COVERS_STAGE, SCAN_STAGE, STAGES,
                                 METADATA_STAGE, PREVIEWS_STAGE, _asset_selection,
@@ -540,14 +540,19 @@ def _retry_ids(previous, body):
 
 def _expand_new_scope(db_path, body):
     """校验增量发现与待补全集合的互斥关系，并冻结已登记的范围。"""
-    if 'incremental' in body:
-        if type(body['incremental']) is not bool:
-            raise UserValueError('api.libraryProcessing.incrementalNotBoolean')
-        if body['incremental'] and any(key in body for key in ('asset_ids', 'retry', 'scope')):
-            raise UserValueError('api.libraryProcessing.incrementalExclusive')
-    if 'scope' in body:
-        if body['scope'] != 'new' or 'asset_ids' in body or 'retry' in body:
-            raise UserValueError('api.libraryProcessing.newScopeExclusive')
+    incremental = body.get('incremental', False)
+    if type(incremental) is not bool:
+        raise UserValueError('api.libraryProcessing.incrementalNotBoolean')
+    restricted = 'asset_ids' in body or 'retry' in body
+    scoped = body['scope'] == 'new' if 'scope' in body else None
+    if module := native_stream.extension():
+        if reason := module.scan_scope(incremental, restricted, scoped):
+            raise UserValueError(reason)
+    elif incremental and (restricted or scoped is not None):
+        raise UserValueError('api.libraryProcessing.incrementalExclusive')
+    elif scoped is not None and (not scoped or restricted):
+        raise UserValueError('api.libraryProcessing.newScopeExclusive')
+    if scoped:
         from .library_new_assets import pending
         ids = pending(db_path)
         if not ids:

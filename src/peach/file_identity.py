@@ -4,6 +4,7 @@ from pathlib import Path
 
 from filelock import FileLock
 
+from . import native_stream
 from .fsutil import atomic_write_text
 from .update_tasks import state_for
 from .user_messages import UserValueError
@@ -62,13 +63,19 @@ class FileIdentityIndex:
                                         (old_location, old_path)).fetchone()
             matches = [dict(id=record[0], location=old_location, path=old_path, native=str(old_native))] if record else []
         matches = [row for row in matches if missing(row['native'])]
+        if module := native_stream.extension():
+            return module.scan_relocate(connection, location, path, Path(native).name,
+                                        [(row['id'], row['location'], row['path']) for row in matches])
         if len(matches) != 1:
             return False
         row = matches[0]
         changed = connection.execute(
-            "UPDATE asset SET location=?,path=?,name=?,disposal=NULL WHERE id=? AND location=? AND path=? "
-            "AND (disposal IS NULL OR disposal='vanished')",
-            (location, path, Path(native).name, row['id'], row['location'], row['path'])).rowcount
+            "UPDATE asset SET location=?,path=?,name=?,disposal=NULL, "
+            "disposal_reason=CASE WHEN disposal='vanished' THEN NULL ELSE disposal_reason END "
+            "WHERE id=? AND location=? AND path=? "
+            "AND (disposal IS NULL OR disposal='vanished') "
+            "AND NOT EXISTS (SELECT 1 FROM asset WHERE location=? AND path=?)",
+            (location, path, Path(native).name, row['id'], row['location'], row['path'], location, path)).rowcount
         return bool(changed)
 
     def observe(self, connection, location, path, native, stat):

@@ -28,7 +28,6 @@ export interface ProfileDeleteResult {
 }
 
 export function deleteProfilesAction(onDeleted: (result: ProfileDeleteResult) => Promise<unknown> = refresh): BulkAction<IndexPerson> {
-  let token = '';
   let outcome: ProfileDeleteResult | null = null;
   const label = t('catalog:rosterActions.delete');
   return {
@@ -36,15 +35,14 @@ export function deleteProfilesAction(onDeleted: (result: ProfileDeleteResult) =>
     confirm: async (items) => {
       const plan = await apiGet<{ assets: number; bytes: number; shared: number; names: string[]; token: string }>(
         `/api/entity-batch/plan?operation=delete&ids=${ids(items).join(',')}`);
-      token = plan.token;
-      return { title: label, confirmLabel: label, danger: true, items: plan.names,
+      return { title: label, token: plan.token, confirmLabel: label, danger: true, items: plan.names,
         body: t('catalog:rosterActions.deleteConfirm', { count: items.length, assets: plan.assets, size: fmtSize(plan.bytes) })
           + (plan.shared ? t('catalog:rosterActions.deleteShared', { count: plan.shared }) : ''),
         choices: ['profile', 'trash', 'purge'].map(mode => ({ key: mode,
           label: t(`catalog:rosterActions.deleteChoice.${mode}`),
           description: t(`catalog:rosterActions.deleteDescription.${mode}`) })) };
     },
-    run: async (items, choice = 'profile') => {
+    run: async (items, choice = 'profile', token) => {
       outcome = await apiSend<ProfileDeleteResult>('/api/entity-batch',
         { operation: 'delete', mode: choice, entity_ids: ids(items), token }, 'POST');
       await onDeleted(outcome);
@@ -93,15 +91,16 @@ export function contentTrashAction<T>(label: string, idOf: (item: T) => number,
   return {
     key: 'trash', label, reversal: 'undo', danger: true, holdToConfirm: true,
     confirm: async (items) => {
-      const plan = await apiGet<{ assets: number }>(`/api/entity-batch/plan?ids=${entityIds(items).join(',')}`);
-      return { title: label, body: body(items.length, plan.assets),
+      const plan = await apiGet<{ assets: number; token: string }>(`/api/entity-batch/plan?ids=${entityIds(items).join(',')}`);
+      return { title: label, token: plan.token, body: body(items.length, plan.assets),
         recovery: t('catalog:rosterActions.trashRecovery'), danger: true };
     },
-    run: async (items) => {
-      moved = (await send({ operation: 'trash', entity_ids: entityIds(items) })).asset_ids ?? [];
+    run: async (items, _choice, token) => {
+      const changed = (await send({ operation: 'trash', entity_ids: entityIds(items), token })).asset_ids ?? [];
+      moved = changed;
       await refresh();
       return async () => {
-        if (moved.length) await send({ operation: 'restore', asset_ids: moved });
+        if (changed.length) await send({ operation: 'restore', asset_ids: changed });
         await refresh();
       };
     },

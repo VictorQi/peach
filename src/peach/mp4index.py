@@ -13,6 +13,7 @@ MP4 把关键帧表（`stss`）和时长表（`stts`）都放在 `moov` 里，�
 from __future__ import annotations
 
 import io
+import math
 import struct
 from pathlib import Path
 
@@ -234,7 +235,10 @@ def segment_plan(keyframes: list[float], duration: float,
 
     边界一律落在真实关键帧上，`-c copy` 才切得准，播放列表报的时长也才是真的。
     """
-    if duration <= 0 or target_seconds <= 0:
+    from . import native_stream
+    if (module := native_stream.extension()) is not None:
+        return module.hls_plan(keyframes, duration, target_seconds)
+    if not math.isfinite(duration) or not math.isfinite(target_seconds) or duration <= 0 or target_seconds <= 0:
         return []
     starts = [value for value in keyframes if 0 <= value < duration]
     if not starts:
@@ -245,6 +249,8 @@ def segment_plan(keyframes: list[float], duration: float,
     begin = starts[0]
     for value in starts[1:]:
         if value - begin >= target_seconds:
+            if len(plan) >= 131_071:
+                return []
             plan.append((begin, value - begin))
             begin = value
     plan.append((begin, duration - begin))

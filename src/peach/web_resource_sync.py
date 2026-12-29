@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -23,6 +24,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextvars import copy_context
+from . import native_stream
+from .profiles import personal_id
 from .task_control import controlled
 from pathlib import Path, PureWindowsPath
 from typing import Callable, Protocol, Sequence
@@ -796,6 +799,29 @@ def _remove_empty_directories(paths: Sequence[Path], roots: Sequence[Path],
     return removed, errors
 
 
+def _still_missing(connection, rows):
+    """存储检查期间可能发生了移动、重新关联或还原。在写事务里只接收同一条记录。"""
+    connection.execute("BEGIN IMMEDIATE")
+    selected = [(row["id"], row["location"], row["path"], row["disposal"]) for row in rows]
+    live = {row[0]: tuple(row[1:]) for row in connection.execute(
+        "SELECT id,location,path,disposal FROM asset WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps([row[0] for row in selected]),))}
+    if module := native_stream.extension():
+        valid = set(module.cleanup_missing(selected, live))
+    else:
+        valid = {key for key, location, path, state in selected if live.get(key) == (location, path, state)}
+    return [row for row in rows if row["id"] in valid]
+
+
+def _trash_missing(connection, ids, stamp):
+    if module := native_stream.extension():
+        return module.cleanup_mark(connection, json.dumps(ids), stamp, False)
+    return [row[0] for row in connection.execute(
+        "UPDATE asset SET disposal='trash',disposal_reason='missing',feedback_at=? "
+        "WHERE id IN (SELECT value FROM json_each(?)) AND disposal IS NULL RETURNING id",
+        (stamp, json.dumps(ids)))]
+
+
 def _mark_record_holders(contract: ResourceSyncContract,
                          rows: Sequence) -> tuple[list[int], list[int], list]:
     """复核过的失效行里，在库且带个人记录的标「已消失」，唯一对得上另一个版本的当场接回。
@@ -803,11 +829,12 @@ def _mark_record_holders(contract: ResourceSyncContract,
     返回标了的 id、其中接回了的 id 与剩下要删的行。有没有记录在执行这一刻重新问：检查
     之后用户可能刚给某一部点了喜欢。
     """
-    in_library = [int(row["id"]) for row in rows if row["disposal"] is None]
-    if not in_library:
-        return [], [], list(rows)
+    if not rows:
+        return [], [], []
     contract.cache_bust()
     with contract.write_transaction() as connection:
+        rows = _still_missing(connection, rows)
+        in_library = [int(row["id"]) for row in rows if row["disposal"] is None]
         marked = mark_vanished(connection, record_holders(connection, in_library), time.time())
         reattached = reattach_vanished(connection, marked)
     kept = set(marked)
@@ -928,7 +955,7 @@ def w_purge_missing(contract: ResourceSyncContract, body):
     和全量扫描一样，先枚举目录缩小范围，再逐条核对疑似缺失的文件。
     目录暂时读不了时保留账本行。
     """
-    asset_id = int(body["id"])
+    asset_id = personal_id(body["id"])
     with contract.read_connection() as connection:
         anchor = connection.execute(
             "SELECT id,location,path,name FROM asset WHERE id=?", (asset_id,),
@@ -943,7 +970,7 @@ def w_purge_missing(contract: ResourceSyncContract, body):
             return {"ok": False, "error": "source offline", "location": location}
         directory = path[: len(path) - len(name) - 1]
         rows = connection.execute(
-            f"SELECT id,path,name FROM asset WHERE location=? "
+            f"SELECT id,location,path,name,disposal FROM asset WHERE location=? "
             f"AND {dir_expr('')}=? AND disposal IS NULL",
             (location, directory),
         ).fetchall()
@@ -953,25 +980,21 @@ def w_purge_missing(contract: ResourceSyncContract, body):
     confirmed = _confirm_vanished([row for row in rows if int(row["id"]) in gone])
     if confirmed and not source_is_online(location):
         return {"ok": False, "error": "source offline", "location": location}
-    missing = [
-        {"id": row["id"], "name": row["name"]}
-        for row in confirmed
-    ]
-    if not missing:
+    if not confirmed:
         return {"ok": True, **photo_set_heading(directory, "directory"),
                 "checked": len(rows), "removed": 0, "trashed": 0, "vanished": 0,
                 "reattached": 0, "unreadable": unreadable, "items": []}
 
     contract.cache_bust()
-    ids = [item["id"] for item in missing]
     with contract.write_transaction() as connection:
+        selected = _still_missing(connection, confirmed)
+        ids = [row["id"] for row in selected]
         stamp = time.time()
         kept = set(mark_vanished(connection, record_holders(connection, ids), stamp))
-        connection.executemany(
-            "UPDATE asset SET disposal='trash',disposal_reason='missing',feedback_at=? WHERE id=? AND disposal IS NULL",
-            [(stamp, asset_id) for asset_id in ids if asset_id not in kept],
-        )
+        trashed = set(_trash_missing(connection, [value for value in ids if value not in kept], stamp))
         reattached = set(reattach_vanished(connection, kept))
+    missing = [{"id": row["id"], "name": row["name"]} for row in selected
+               if row["id"] in kept or row["id"] in trashed]
     contract.cache_bust()
     for item in missing:
         # 接回了的那一行已经删掉、记录在另一个版本上，撤销不还原它（`restore` 认不到这一行）；

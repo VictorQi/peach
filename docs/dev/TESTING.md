@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:b140dd813fe9 -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:6ce8a40627c1 -->
 
 # Testing
 
@@ -122,15 +122,94 @@ Register each new `tests/test_*.py` in a scope in `scripts/scope_registry.toml`.
 - **Python lint**: the development dependency Ruff scans all of the repository's own Python files (application, scripts, tests, and packaging entry points) with every official test scope. The rule set is in `[tool.ruff.lint]` in `pyproject.toml`: Pyflakes, the Pylint error rules that Ruff supports, mutable default arguments, jumps in `finally`, useless expressions, loop closures, and invalid escapes. Naming, line count, blank lines, and complexity preferences aren't in this rule set. The generated `downloads_clouddrive_pb2.py` is excluded. Declare publicly re-exported imports with an explicit same-name alias. Write Windows paths as raw strings or with double backslashes.
 - **Docs and copy**: seiso stable rules and final-state checks; see [Docs and UI copy](WRITING.md#checks-and-review) for usage. seiso is pinned as a development dependency; running Peach doesn't need it.
 
-## Native media tests for local scans
+## Native media tests for scanning and direct playback
 
-The media scope runs `test_native_media` through the official runner, which tests and builds the locked Cargo workspace. Use stable Rust with edition 2024 support, a working linker and FFmpeg and FFprobe with `fd:` support. The Windows UI case also needs PowerShell 7, Node, frontend dependencies and Chrome. It uses the existing browser harness with temporary files and ledgers.
+The media scope runs `test_native_media` through the official runner, which tests and builds the locked Cargo workspace. Use stable Rust with edition 2024 support, a working linker and FFmpeg and FFprobe with `fd:` support. The Windows and macOS browser cases require Node, frontend dependencies and Chrome. Windows also requires PowerShell 7. Both use the existing browser harness with temporary files and ledgers.
 
 The rescan comparison checks all nine crops and their dimensions against OCR recordings for the two synthetic pixel ratios. The Windows UI case launches the normal console executable. Only when Windows explicitly reports a missing Simplified Chinese OCR language pack does the test child replay the recorded recognition results while running the same CLI, real media processing and ledger writes. A separate failure case verifies a partial result with a retryable item and a readable published sheet. The product does not ship these recordings.
 
 ```powershell
 & .\scripts\test.ps1 -Focus test_native_media,test_media_probe,test_processing_control
+& .\scripts\test.ps1 -Focus test_native_stream,test_streaming,test_stream_lifecycle
+& .\scripts\test.ps1 -Focus test_native_picture,test_previews,test_sample_images,test_avatar_picker,test_fastapi_api
+& .\scripts\test.ps1 -Focus test_native_portrait,test_studio_icon_variants,test_entity_redirect,test_fastapi_api
+& .\scripts\test.ps1 -Focus test_native_playback,test_segments,test_mkvindex,test_streaming,test_stream_lifecycle,test_transcodes,test_hardware_transcode
+& .\scripts\test.ps1 -Focus test_native_captions,test_subtitles,test_subtitle_search,test_subtitle_memory,frontend/e2e/player-subtitles.test.ts
+& .\scripts\test.ps1 -Focus test_native_timeline,test_native_indexes,test_timeline_sources,test_timeline_sheets,test_bif,test_web_timeline_thumbnails
+& .\scripts\test.ps1 -Focus test_native_resume,test_native_loudness,test_subtitle_memory,test_ledger_revision,frontend/e2e/playback-resume.test.ts
+& .\scripts\test.ps1 -Focus test_native_players,test_native_player_files,test_external_playback,test_interaction,frontend/e2e/external-playback.test.ts
+& .\scripts\test.ps1 -Focus test_native_catalog,test_rm_web,test_search_suggest,test_media_libraries,test_media_folders,test_web_library_shortcuts
+& .\scripts\test.ps1 -Focus test_native_versions,test_related,test_rm_web,test_custom_metadata,test_web_links
+& .\scripts\test.ps1 -Focus test_native_entities,test_native_portrait,test_native_picture,test_agency_entity,test_label_maker
+& .\scripts\test.ps1 -Focus test_native_lists,test_web_library_shortcuts,frontend/test/react/playlists.test.tsx
+& .\scripts\test.ps1 -Focus test_native_stats,test_native_taste,frontend/test/react/taste.test.tsx
+& .\scripts\test.ps1 -Focus test_native_folder_save,test_native_folders,test_native_directory,test_native_media
+& .\scripts\test.ps1 -Focus test_native_jobs,test_task_runs,test_task_control,test_task_center_integration,test_followups,test_update_tasks,test_downloads_retry
+& .\scripts\test.ps1 -Focus test_native_scan,test_scan,test_record_rehome,test_processing_inventory,test_processing_traffic,test_media_probe,test_media_io
+& .\scripts\test.ps1 -Focus test_native_personal,test_native_lists,test_web_library_shortcuts,test_interaction
+& .\scripts\test.ps1 -Focus test_native_edit,test_native_user_cover,test_native_relations,test_native_tags
+& .\scripts\test.ps1 -Focus test_native_cleanup,test_native_maintenance
+& .\scripts\test.ps1 -Focus test_native_organize
+& .\scripts\test.ps1 -Focus test_native_repair
+& .\scripts\test.ps1 -Focus test_native_sidecar
+& .\scripts\test.ps1 -Focus test_native_scrape
+& .\scripts\test.ps1 -Focus test_native_avatarpick
 ```
+
+`test_native_stream` builds a debug extension in a separate output directory and compares regular files, virtual MP4 responses, SMB ranges and STRM text against the original implementation. Its concurrency case occupies every streaming thread, cancels an equal number of queued requests and checks open counts and cleanup. The Windows and macOS UI cases log in, load the release extension and verify audio decoding, fullscreen, subtitles, seeking, resume and handle release. In a synced Windows environment run `& .\scripts\build_native_media.ps1 -TargetDirectory target` to build both native components.
+
+On macOS, prepare a temporary data root and synthetic clips as described in [isolated validation](NATIVE_MAC.md). The tests restore a Windows path fixture and access the files through mapped folders. They check the release extension mapped by the loopback server with `lsof`. The browser decodes audio while muted. Check speakers separately. To build the components with license notices and run focused tests, use these commands.
+
+```sh
+.venv/bin/python -X utf8 scripts/build_native_media.py --target-directory target
+./scripts/test.sh auto --focus test_native_media --focus test_native_stream --focus test_native_playback --focus test_macos_media
+```
+
+`test_native_picture` compares source coordinates, orientation, format and all nine preview cells across implementations. Twelve simultaneous requests for one sample check both successful and failed download counts. Source replacement must invalidate old output. The Windows UI case uses a synthetic cover and two photos to verify lightbox navigation and close, crop adjustment, reopening, automatic framing and file release. Originals and the temporary ledger stay in the test directory.
+
+The Windows browser case in `test_native_portrait` visits the performer index and five profiles. The synthetic ledger uses the normal entity and agency membership operations. Separate comparisons cover local approvals, variants, malformed sidecars, regeneration and the dark-image error. Site mark tests use a stub transport with no live sites.
+
+On Windows and macOS, `test_native_playback` starts from search and checks two segments, decoded audio, seeking, fullscreen, subtitle switches and resume over loopback. It compares 4096 browser and track combinations and 320 device configurations. Cases cover cancellation, deep cache paths, Matroska boundaries, MP4 fast start and replacement at the same path. When a local extension exists, the PowerShell entry point refreshes it before loading to avoid locking a stale DLL.
+
+`test_native_captions` compares all two-byte inputs, 4096 generated byte strings, byte-order marks, 1024 generated subtitle files and directory matches. It checks file size limits, linked directories, unavailable mounts and concurrent resume writes. The Windows browser fixture imports UTF-16 ASS, shifts it by 500 ms, then closes and reopens the player using the real memory and track endpoints.
+
+`test_native_indexes` compares timestamps, crops and rejected manifests. `test_native_timeline` covers generated frames, coalescing, cancellation preserving previous sheets, root changes, card hover and scrubbing in the original player.
+
+`test_native_resume` replays progress, subtitles, rotation, rate, heartbeats and notifications in separate ledgers and manifests. The browser resumes at six seconds. `test_native_loudness` compares mono, stereo and silence and checks that cancellation prevents cache publication.
+
+`test_native_players` compares grants, launch arguments and progress sequences including a failed first transaction and retry. `test_native_player_files` covers reveal paths, pipe backpressure and both player responses. The browser uses loopback only and masks the address in screenshots.
+
+`test_native_catalog` compares searches, filters, pages and playback queues on independent ledgers. Another ledger drives the original home page through ascending import order, scrolling, alias search and reload.
+
+`test_native_versions` compares details, queue order, versions, related ranks and reasons on two independent ledgers. The original page switches between a 1080p full movie and its 720p parts and checks decoded width.
+
+`test_native_entities` compares conflicting names, redirects, grouped totals, member scope, child labels and photo pages on independent ledgers. The original UI opens a profile by alias, follows the agency and its member, and displays the tagged work.
+
+`test_native_lists` compares lists, faces, favorites and saved filters across two ledgers. The original page skips a missing file and reopens the selected third item after refresh.
+
+`test_native_stats` publishes a scan mid-read and opens both coverage lists on the original page. `test_native_taste` uses a synthetic browser profile to verify range selection, one refresh, checkpoint recovery and rejection of invalid windows.
+
+`test_native_folder_save` injects failures when publishing configuration, scan requests and reload signals. `test_native_folders` compares root and mount identities. `test_native_directory` exercises 96 listing queries, 480 paths, moves and restoration. The original UI applies one rule while preserving a manual edit. `test_native_media` verifies all three prior identities, the new task, search and playback.
+
+`test_native_jobs` compares 1,024 command sequences on isolated ledgers, an interrupted parent behind 501 children, restart and failed cancellation. The original UI pauses after the first item, restarts and runs only items two and three. Separate races check the activity list and polling response.
+
+`test_native_scan` compares two temporary ledgers across restart, single-file ingest, 1,024 filenames and 512 duration candidate sets. It injects transfer and undo failures. The original page runs a full scan and two incremental scans after rename and return, verifies three jobs and one movie, then searches for its manual title and plays the renamed file.
+
+`test_native_personal` replays 96 seeded operations, including profile boundaries, concurrency, sparse ranks, limits and rollback tests. The original page saves a queue, preference note, two ordered movies and a filter, then reopens and verifies the ledger after restart.
+
+`test_native_edit`, `test_native_user_cover`, `test_native_relations` and `test_native_tags` compare ownership, stale revisions, cover rollback, same-count replacements, redirects, deep label chains, tag snapshots and undo. Isolated original pages save and restore a cover, hand back just the title after a restart and confirm a profile merge. Tests inspect the backup and foreign keys.
+
+`test_native_cleanup` and `test_native_maintenance` cover same-count substitutions, dismissals after confirmation, stale undo, file replacement, failed restoration, offline roots, changed links and cache use. The isolated original page transfers ratings, likes and history, reopens playback after restart and checks foreign keys and the transfer count.
+
+`test_native_organize` compares 1,024 template cases and 20 plans, then exercises changed selections, rename races, duplicate entries, interruptions and reversal. The original page renames a movie, restarts, rolls back and plays it. The test checks its digest, rating, foreign keys, journal and backups.
+
+`test_native_repair` compares movie headers and timing tables and tests replacement and recovery. The original maintenance page repairs a synthetic movie with B frames and checks 300 frames and streaming after restart. With `PEACH_UNTRUNC` pointing at the verified bundled tool the same command also restores a copy with its index removed, checks the retained original and resumes after restart.
+
+`test_native_sidecar` compares 105 encoded descriptions and 128 folder combinations. The original collection page runs with and without a release code and verifies posters, pending titles, manual edits and repeat collection after restart.
+
+`test_native_scrape` compares candidate ordering, redirects, limits, retries and cover decisions, including interrupted gallery writes. The original source and detail pages reuse a synthetic cover and two samples after restart without outbound traffic. Provider responses and site marks are fixtures.
+
+`test_native_avatarpick` compares alias conflicts, candidate groups and crop coordinates in isolated ledgers. It injects provenance write failures, reassignment and interrupted alias batches. With `PEACH_FACE_MODELS` set to the verified bundled models, the original page selects the cover and then the fifth tile of a synthetic video. After restart, check the active and historical images and confirm background refresh preserves the manual selection.
 
 For a source checkout, run `cargo build --release --locked -p peach-media --target-dir target`. Scans pick up the binary under `target/release`. The Windows packaging entry calls `scripts/build_native_media.ps1`, checks the binary and target dependency licenses and puts them under `tools/native`. Focused tests do not produce delivery evidence. See the [migration matrix](NATIVE_MIGRATION.md) for behavior and remaining Python dependencies.
 

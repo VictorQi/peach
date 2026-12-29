@@ -1,4 +1,5 @@
 """个人实体与在线标签收藏的规范身份和只读快照。"""
+from . import native_stream
 from .entities import resolve_entity, resolve_entity_id
 from .profiles import read_settings
 from .online_tag_management import OnlineTagPolicy
@@ -27,10 +28,13 @@ def favorite_entry(connection, entry, online_policy=None):
                 return favorite_entry(connection, {"entity_id": entity["id"]})
         return None
     value = entry.get("entity_id")
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value < 2**63:
         return None
-    resolved = resolve_entity_id(connection, value)
-    row = connection.execute("SELECT id,kind,canonical_name FROM entity WHERE id=?", (resolved,)).fetchone() if resolved else None
+    if module := native_stream.extension():
+        row = module.favorite_identity(connection, value)
+    else:
+        resolved = resolve_entity_id(connection, value)
+        row = connection.execute("SELECT id,kind,canonical_name FROM entity WHERE id=?", (resolved,)).fetchone() if resolved else None
     if row is None or row[1] not in KINDS:
         return None
     return {"key": "entity:" + str(row[0]), "entity_id": row[0], "kind": row[1], "name": row[2]}
@@ -42,9 +46,12 @@ def favorite_entries(connection, settings=None):
     stored = settings.get(KEY)
     stored = stored if isinstance(stored, dict) else {}
     raw = stored.get("favorites", [])
-    favorites = {}
+    raw = raw if isinstance(raw, list) else []
     policy = OnlineTagPolicy(connection)
-    for item in (raw if isinstance(raw, list) else [])[:1000]:
+    if module := native_stream.extension():
+        return module.favorite_entries(connection, raw, policy, favorite_entry)
+    favorites = {}
+    for item in raw[:1000]:
         current = favorite_entry(connection, item, policy)
         if current:
             favorites[current["key"]] = current

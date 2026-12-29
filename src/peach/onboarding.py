@@ -28,6 +28,8 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 
+from filelock import FileLock, Timeout
+
 from . import auth, certs, interface_text, listening, settings_file
 from .migrations import upgrade
 from .platform import is_windows_path
@@ -511,12 +513,18 @@ def scan_request_path(config: PeachConfig) -> Path:
     return config.directory("state") / SCAN_REQUEST_NAME
 
 
+def scan_request_lock(config: PeachConfig) -> FileLock:
+    """配置提交期间，托盘和无桌面看守进程等到下一轮才消费首扫。"""
+    return FileLock(str(scan_request_path(config).with_suffix(".lock")), timeout=0)
+
+
 def request_first_scan(config: PeachConfig, location: str = LOCAL_LOCATION) -> Path:
     """记下「用户要求首扫」。内容是来源 ID，托盘据此拉起 `peach scan <来源>`。"""
     path = scan_request_path(config)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(location, encoding="utf-8")
-    return path
+    from .fsutil import atomic_write_text
+    with scan_request_lock(config):
+        return atomic_write_text(path, location)
 
 
 def take_first_scan_request(config: PeachConfig) -> str | None:
@@ -524,15 +532,15 @@ def take_first_scan_request(config: PeachConfig) -> str | None:
     托盘的健康轮询每几秒跑一轮，留着它等于每一轮都再扫一遍整个媒体目录。
     """
     path = scan_request_path(config)
-    try:
-        location = path.read_text(encoding="utf-8").strip()
-    except OSError:
+    if not path.is_file():
         return None
     try:
-        path.unlink()
-    except OSError:
+        with scan_request_lock(config):
+            location = path.read_text(encoding="utf-8").strip()
+            path.unlink()
+            return location or None
+    except (OSError, Timeout):
         return None
-    return location or None
 
 
 def posix_declared_roots(count: int) -> tuple[str, ...]:

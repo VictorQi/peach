@@ -33,10 +33,10 @@ fn threads(cmd: &mut Command, count: Option<u8>, filter: Option<&str>) {
     }
 }
 
-fn readable(data: &[u8]) -> bool {
+fn readable(data: &[u8], max_width: u32) -> bool {
     let mut reader = ImageReader::with_format(Cursor::new(data), ImageFormat::Jpeg);
     let mut limits = Limits::default();
-    limits.max_image_width = Some(480);
+    limits.max_image_width = Some(max_width);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(32 * 1024 * 1024);
     reader.limits(limits);
@@ -51,11 +51,107 @@ fn save_new(name: &str, data: &[u8]) -> io::Result<()> {
         .write_all(data)
 }
 
+fn extract_cell(tool: &mut Tool, cell: u8, scale: &str, width: u32) -> io::Result<Option<Vec<u8>>> {
+    if cell >= 9 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let filter = format!("crop=iw/3:ih/3:iw/3*{}:ih/3*{},{scale}", cell % 3, cell / 3);
+    let mut cmd = tool.input()?;
+    cmd.args([
+        "-nostdin",
+        "-i",
+        "fd:",
+        "-frames:v",
+        "1",
+        "-vf",
+        &filter,
+        "-q:v",
+        "4",
+        "-f",
+        "image2pipe",
+        "-c:v",
+        "mjpeg",
+        "pipe:1",
+    ]);
+    let result = tool.invoke(&mut cmd, Duration::from_secs(30), 8 * 1024 * 1024)?;
+    Ok((result.status.success() && readable(&result.data, width)).then_some(result.data))
+}
+
+/// The original representative uses the first bright cell, then the brightest of six.
+/// Measure the compressed JPEG, including rounding introduced by the first encode.
+pub fn avatar(tool: &mut Tool) -> io::Result<()> {
+    let mut best: Option<(u8, Vec<u8>)> = None;
+    for cell in [4, 0, 7, 2, 6, 8] {
+        let Some(data) = extract_cell(
+            tool,
+            cell,
+            "scale=160:160:force_original_aspect_ratio=increase,crop=160:160",
+            160,
+        )?
+        else {
+            return event(json!({"unavailable":true}));
+        };
+        let level = brightness(tool, &data)?;
+        if best.as_ref().is_none_or(|(peak, _)| level > *peak) {
+            best = Some((level, data));
+        }
+        if level >= 60 {
+            break;
+        }
+    }
+    match best {
+        Some((12.., data)) => {
+            save_new("avatar.jpg", &data)?;
+            event(json!({"avatar":true}))
+        }
+        _ => event(json!({"avatar":"dark"})),
+    }
+}
+
+fn brightness(tool: &Tool, jpeg: &[u8]) -> io::Result<u8> {
+    const NAME: &str = "candidate.jpg";
+    save_new(NAME, jpeg)?;
+    let mut cmd = tool.command();
+    cmd.stdin(Stdio::null()).args([
+        "-nostdin",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+        NAME,
+        "-vf",
+        "scale=1:1",
+        "-frames:v",
+        "1",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "gray",
+        "pipe:1",
+    ]);
+    let result = tool.invoke(&mut cmd, Duration::from_secs(20), 1);
+    std::fs::remove_file(NAME)?;
+    match result {
+        Ok(raw) => Ok(raw.data.first().copied().unwrap_or_default()),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(0),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn poster(tool: &mut Tool, cell: u8) -> io::Result<()> {
+    let Some(data) = extract_cell(tool, cell, "scale='min(640,iw)':-2", 640)? else {
+        return event(json!({"unavailable": true}));
+    };
+    save_new("poster.jpg", &data)?;
+    event(json!({"poster": true}))
+}
+
 struct Capture<'a, 'tool> {
     tool: &'a mut Tool<'tool>,
     count: Option<u8>,
     decode: &'a [String],
     bad_color: Regex,
+    width: u32,
+    timeout: Duration,
 }
 
 enum Attempt {
@@ -64,7 +160,27 @@ enum Attempt {
     Timeout,
 }
 
-impl Capture<'_, '_> {
+impl<'a, 'tool> Capture<'a, 'tool> {
+    fn new(
+        tool: &'a mut Tool<'tool>,
+        count: Option<u8>,
+        decode: &'a [String],
+        width: u32,
+        timeout: u64,
+    ) -> io::Result<Self> {
+        if !matches!(count, None | Some(1 | 2)) || !valid_decode(decode) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Self {
+            tool,
+            count,
+            decode,
+            width,
+            timeout: Duration::from_secs(timeout),
+            bad_color: color_errors()?,
+        })
+    }
+
     fn extract(
         &mut self,
         name: &str,
@@ -97,7 +213,7 @@ impl Capture<'_, '_> {
             "-frames:v",
             "1",
             "-vf",
-            "scale=480:'max(1,round(ow/dar))',setsar=1",
+            &format!("scale={}:'max(1,round(ow/dar))',setsar=1", self.width),
             "-q:v",
             "4",
         ]);
@@ -110,7 +226,7 @@ impl Capture<'_, '_> {
             }
             other => other?,
         };
-        let ok = result.status.success() && readable(&result.data);
+        let ok = result.status.success() && readable(&result.data, self.width);
         event(json!({"read":result.statistics(), "ok":ok}))?;
         if ok {
             save_new(name, &result.data)?;
@@ -123,7 +239,7 @@ impl Capture<'_, '_> {
     }
 
     fn cell(&mut self, name: &str, at: f64) -> io::Result<Option<Value>> {
-        let deadline = Instant::now() + Duration::from_secs(45);
+        let deadline = Instant::now() + self.timeout;
         let mut attempts = Vec::new();
         let mut reason = "timeout";
         for hw in [true, false] {
@@ -166,7 +282,7 @@ impl Capture<'_, '_> {
     }
 }
 
-fn assemble_contact(tool: &Tool, count: Option<u8>) -> io::Result<()> {
+fn assemble(tool: &Tool, count: Option<u8>, columns: usize, rows: usize) -> io::Result<()> {
     let mut cmd = tool.command();
     cmd.stdin(Stdio::null())
         .args(["-nostdin", "-protocol_whitelist", "file"]);
@@ -175,7 +291,7 @@ fn assemble_contact(tool: &Tool, count: Option<u8>) -> io::Result<()> {
         "-i",
         "s%02d.jpg",
         "-filter_complex",
-        "tile=3x3",
+        &format!("tile={columns}x{rows}"),
         "-q:v",
         "4",
     ]);
@@ -219,19 +335,10 @@ pub fn generate(
     count: Option<u8>,
     decode: &[String],
 ) -> io::Result<()> {
-    if !duration.is_finite()
-        || duration <= 0.0
-        || !matches!(count, None | Some(1 | 2))
-        || !valid_decode(decode)
-    {
+    if !duration.is_finite() || duration <= 0.0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut capture = Capture {
-        tool,
-        count,
-        decode,
-        bad_color: color_errors()?,
-    };
+    let mut capture = Capture::new(tool, count, decode, 480, 45)?;
     for (index, time) in contact_times(duration).into_iter().enumerate() {
         let name = format!("s{index:02}.jpg");
         event(json!({"cell":index}))?;
@@ -260,6 +367,90 @@ pub fn generate(
             return Err(io::ErrorKind::InvalidData.into());
         }
     }
-    assemble_contact(capture.tool, count)?;
+    assemble(capture.tool, count, 3, 3)?;
     event(json!({"sheet":true}))
+}
+
+/// Preserve the original zero-based slot even when decoding failed. Earlier wins equal distances.
+fn fill_gaps(saved: &[bool]) -> io::Result<bool> {
+    let available: Vec<_> = saved
+        .iter()
+        .enumerate()
+        .filter_map(|(i, ok)| ok.then_some(i))
+        .collect();
+    if available.is_empty() {
+        return Ok(false);
+    }
+    for (slot, ok) in saved.iter().enumerate() {
+        if !ok {
+            let nearest = available.iter().min_by_key(|i| slot.abs_diff(**i)).unwrap();
+            let data = std::fs::read(format!("s{nearest:02}.jpg"))?;
+            save_new(&format!("s{slot:02}.jpg"), &data)?;
+        }
+    }
+    Ok(true)
+}
+
+fn timeline_points(duration: f64, interval: u32, page: u32) -> io::Result<Vec<f64>> {
+    if !duration.is_finite() || duration <= 0. || interval == 0 || page >= 999 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let total = ((duration / f64::from(interval)).floor() as u32).min(99_900);
+    let first = page * 100;
+    Ok((first..total.min(first + 100))
+        .map(|slot| f64::from(slot) * f64::from(interval) + duration * 0.01)
+        .take_while(|point| *point < duration)
+        .collect())
+}
+
+pub fn timeline(
+    tool: &mut Tool,
+    duration: f64,
+    interval: u32,
+    page: u32,
+    count: Option<u8>,
+    decode: &[String],
+) -> io::Result<()> {
+    let points = timeline_points(duration, interval, page)?;
+    let mut capture = Capture::new(tool, count, decode, 320, 20)?;
+    let mut saved = Vec::with_capacity(points.len());
+    for (i, at) in points.into_iter().enumerate() {
+        event(json!({"cell":i}))?;
+        let failed = capture.cell(&format!("s{i:02}.jpg"), at)?;
+        saved.push(failed.is_none());
+        if let Some(detail) = failed {
+            event(json!({"missed":detail}))?;
+        }
+    }
+    if saved.len() < 2 || !fill_gaps(&saved)? {
+        return event(json!({"timeline":0}));
+    }
+    assemble(capture.tool, count, 10, saved.len().div_ceil(10))?;
+    event(json!({"timeline":saved.len()}))
+}
+
+#[test]
+fn generated_pages_follow_the_uniform_time_scale_without_going_past_the_end() {
+    for seconds in (1..30000).step_by(31) {
+        for interval in [3, 10, 30] {
+            let duration = f64::from(seconds);
+            let times: Vec<_> = (0..seconds / interval)
+                .map(|i| f64::from(i * interval) + duration * 0.01)
+                .take_while(|time| *time < duration)
+                .collect();
+            for page in [0, 1, seconds / (100 * interval)] {
+                let actual = timeline_points(duration, interval, page).unwrap();
+                let reference: Vec<_> = times
+                    .iter()
+                    .skip(page as usize * 100)
+                    .take(100)
+                    .copied()
+                    .collect();
+                assert_eq!(actual, reference);
+            }
+        }
+    }
+    assert!(timeline_points(f64::NAN, 10, 0).is_err());
+    assert!(timeline_points(1., 0, 0).is_err());
+    assert!(timeline_points(1., 1, 999).is_err());
 }

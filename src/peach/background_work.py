@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from . import native_stream
 from .fsutil import atomic_write_text
 from .user_messages import UserValueError
 
@@ -32,8 +33,14 @@ def idle_preferences(body: dict) -> dict:
 def window_open(window, *, now: datetime | None = None) -> bool:
     if window is None:
         return True
-    minute = (now or datetime.now()).strftime("%H:%M")
+    moment = now or datetime.now()
     start, end = window["start"], window["end"]
+    if module := native_stream.extension():
+        opened = module.task_window(start, end, moment.hour * 60 + moment.minute)
+        if opened is None:
+            raise UserValueError("errors.backgroundWork.invalidWindow")
+        return opened
+    minute = moment.strftime("%H:%M")
     return start <= minute < end if start < end else minute >= start or minute < end
 
 

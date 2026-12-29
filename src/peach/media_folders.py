@@ -4,7 +4,7 @@ from __future__ import annotations
 from hashlib import sha256
 from pathlib import PureWindowsPath
 
-from . import media_libraries
+from . import media_libraries, native_stream
 from .user_messages import UserValueError
 
 
@@ -21,6 +21,8 @@ def within(path: str, directory: str, recursive: bool = True) -> bool:
 
 def path_predicate(location: str, path: str, recursive: bool = True, alias: str = 'a'):
     """按完整目录组件匹配，目录名中的 SQL 通配符保持字面含义。"""
+    if alias == 'a' and (module := native_stream.extension()):
+        return module.folder_scope(location, str(PureWindowsPath(path)), recursive)
     prefix = str(PureWindowsPath(path)).rstrip('\\') + '\\'
     normalized = f"replace({alias}.path,'/',char(92))"
     clause = f'({alias}.location=? AND substr({normalized},1,?)=? COLLATE NOCASE'
@@ -40,6 +42,21 @@ def directory_index(connection, config, *, locations: str = '', library: str = '
         group = next((row for row in media_libraries.libraries(config) if row['id'] == library), None)
         held = {(row['location'], str(PureWindowsPath(row['root']))) for row in group['roots']} if group else set()
         declared = [item for item in declared if item in held]
+    if module := native_stream.extension():
+        roots = [(folder_id(loc, root), loc, root, PureWindowsPath(root).parts) for loc, root in declared]
+        nodes = module.folder_index(connection, roots, lambda path: PureWindowsPath(path).parent.parts, folder_id)
+        for row in nodes.values():
+            path = row['path']
+            row['name'] = PureWindowsPath(path).name or path
+            if row['parent'] is None:
+                row.update(media_libraries.media_identity.ownership(config, path))
+                row['name'] = getattr(config, 'library_names', {}).get(path) or row['name']
+        return nodes
+    return _legacy_index(connection, config, declared)
+
+
+def _legacy_index(connection, config, declared):
+    """未构建扩展的源码运行方式仍使用同一组已筛选的根目录。"""
     result: dict[str, dict] = {}
 
     def add(location, path, parent, root):

@@ -21,6 +21,7 @@ from peach import __version__, interface_text
 from support.amane import write_amane_metadata
 from support.ledger import fresh_ledger
 from support.mp4 import minimal_mp4
+from support.native_stream import link_directory, playback_module
 from support.stalls import stalled_mount
 
 
@@ -1083,8 +1084,7 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         path.write_bytes(b'cached-icon')
         past = time.time() - routes_media.FAVICON_REFRESH_SECONDS - 1
         os.utime(path, (past, past))
-        with patch.object(routes_media, 'GENERATED_DIR', generated), \
-                patch.object(routes_media.site_icons, 'best_mark', return_value=b'fresh-icon') as fetch:
+        with patch.object(routes_media.site_icons, 'best_mark', return_value=b'fresh-icon') as fetch:
             response = routes_media._site_mark_response(self.app.state, 'https://metadata.example/', path.parent)
             self.assertEqual(Path(response.path).read_bytes(), b'cached-icon')
             fetch.assert_not_called()
@@ -1098,8 +1098,7 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         path = link_marks.cached_path(generated / 'link-marks', 'https://metadata.example/')
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'cached-icon')
-        with patch.object(routes_media, 'GENERATED_DIR', generated), \
-                patch.object(routes_media.site_icons, 'best_mark') as fetch:
+        with patch.object(routes_media.site_icons, 'best_mark') as fetch:
             response = routes_media._site_mark_response(self.app.state, 'https://metadata.example/',
                                                        generated / 'site-marks')
         self.assertEqual(Path(response.path), path)
@@ -1114,8 +1113,7 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         path.write_bytes(b'cached-icon')
         past = time.time() - routes_media.FAVICON_REFRESH_SECONDS - 1
         os.utime(path, (past, past))
-        with patch.object(routes_media, 'GENERATED_DIR', generated), \
-                patch.object(routes_media.site_icons, 'best_mark') as fetch:
+        with patch.object(routes_media.site_icons, 'best_mark') as fetch:
             response = routes_media._site_mark_response(self.app.state, 'https://metadata.example/',
                                                        path.parent, allow_fetch=False)
         self.assertEqual(Path(response.path), path)
@@ -1481,10 +1479,6 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         任意地址抓取的口子。白名单里那条后缀的子域同样不认：子域是浏览历史带进来的
         任意值，`sub.kemono.cr` 和 `kemono.cr` 在这里是两件事。
         """
-        from peach import routes_media
-
-        self.addCleanup(setattr, routes_media, "GENERATED_DIR", routes_media.GENERATED_DIR)
-        routes_media.GENERATED_DIR = self.root / "site-marks"
         png = (b"\x89PNG\r\n\x1a\n" + b"\x00" * 8 + b"IHDR" + b"\x00" * 8)
         hosts = []
 
@@ -1612,6 +1606,34 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         for name in ('unknown.png', 'github.svg', '..%2Fgithub.png'):
             self.assertEqual((await self.client.get(f'/site-icon/{name}?t=secret')).status_code, 404)
 
+    async def test_local_source_and_browser_icons_are_read_through_the_authorized_reader(self):
+        from peach import follow_assets, native_stream
+        from support.native_stream import playback_module
+
+        native = await asyncio.to_thread(playback_module)
+        auth = {'X-Token': 'secret', 'Accept-Encoding': 'identity'}
+        root = self.candidate_root / follow_assets.ROOT_NAME
+        cached = follow_assets.cache_path(root, 'icons', 'kemono')
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        cached.write_bytes(b'\x00\x00\x01\x00\x01\x00' + b'\x00' * 24)
+        for url in ['/browser-icon/chrome', '/browser-icon/firefox', '/source-icon?provider=kemono']:
+            with self.subTest(url=url):
+                with patch.object(native_stream, 'extension', return_value=None):
+                    original = await self.client.get(url, headers=auth)
+                self.assertEqual(original.status_code, 200)
+                module = Mock(wraps=native)
+                with patch.object(native_stream, 'extension', return_value=module):
+                    response = await self.client.get(url, headers=auth)
+                    module.Reader.assert_called_once()
+                    head = await self.client.head(url, headers=auth)
+                    cached = await self.client.get(url, headers={**auth, 'If-None-Match': response.headers['etag']})
+                self.assertEqual((response.status_code, response.content), (200, original.content))
+                self.assertEqual((cached.status_code, cached.content), (304, b''))
+                self.assertEqual((head.status_code, head.content), (200, b''))
+                for field in ('etag', 'content-type', 'cache-control'):
+                    self.assertEqual(response.headers[field], original.headers[field])
+                    self.assertEqual(head.headers[field], original.headers[field])
+
     async def test_browser_icons_are_local_authenticated_cacheable_resources(self):
         from peach.browser_icons import catalog, resolve
         self.assertEqual((await self.client.get('/browser-icon/chrome')).status_code, 401)
@@ -1633,10 +1655,6 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         """两条存档链接；上游按 `colour_of(url)` 给一枚圆形图标，给 None 就 404。返回请求过的地址。"""
         from PIL import Image, ImageDraw
 
-        from peach import routes_media
-
-        self.addCleanup(setattr, routes_media, "GENERATED_DIR", routes_media.GENERATED_DIR)
-        routes_media.GENERATED_DIR = self.root / "generated"
         asked = []
 
         def upstream(request):
@@ -1659,6 +1677,99 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
                 [(901, "https://web.archive.org/web/20220512171500/https://ones-double.com/people/a/"),
                  (902, "https://web.archive.org/web/20221013093626/https://all-p.jp/talent/")])
         return asked
+
+    async def test_entity_fallbacks_and_brand_variants_use_the_same_reader_and_headers(self):
+        from PIL import Image
+        from peach import native_stream, previews
+        from support.native_stream import playback_module
+
+        native = await asyncio.to_thread(playback_module)
+        auth = {'X-Token': 'secret'}
+        service = self.app.state.preview_service
+        builtins = self.root / 'builtins'
+        builtins.mkdir()
+        service.marks_root = builtins
+        Image.new('RGB', (160, 160), 'blue').save(self.avatar_root / '701.jpg')
+        paths = ['/avatar?id=701']
+        for number, kind in enumerate(previews.ENTITY_IMAGE_KINDS, 31):
+            target = self.avatar_root / f'{kind}-{number}.img'
+            Image.new('RGB', (720, 480), 'green').save(target, 'PNG')
+            target.with_suffix('.img.ct').write_text('image/png; charset=binary', encoding='utf-8')
+            paths.extend([f'/entity-image?kind={kind}&id={number}&v=stale{thumb}' for thumb in ('', '&thumb=1')])
+        for name, size in [('Badge.img', 280), ('Badge.icon.img', 80), ('Badge.logo.img', 360)]:
+            target = self.logo_root / name
+            Image.new('RGB', (size, size), 'red').save(target, 'PNG')
+            target.with_suffix('.img.ct').write_text('image/png', encoding='utf-8')
+        Image.new('RGB', (80, 80), 'navy').save(builtins / 'Bundled.png')
+        paths += ['/logo?studio=badge&variant=' + v for v in ('', 'icon', 'large', 'ring', 'unknown')]
+        paths.append('/logo?studio=bundled')
+        self._archive_links(lambda _: 'red')
+        paths.append('/link-mark?id=901')
+        for url in paths:
+            with self.subTest(url=url):
+                with patch.object(native_stream, 'extension', return_value=None):
+                    original = await self.client.get(url, headers=auth)
+                self.assertEqual(original.status_code, 200)
+                module = Mock(wraps=native)
+                with patch.object(native_stream, 'extension', return_value=module):
+                    denied = await self.client.get(url)
+                    self.assertEqual(denied.status_code, 401)
+                    module.Reader.assert_not_called()
+                    actual = await self.client.get(url, headers=auth)
+                    module.Reader.assert_called_once()
+                    head = await self.client.head(url, headers=auth)
+                    piece = await self.client.get(url, headers={**auth, 'Range': 'bytes=3-9'})
+                self.assertEqual((actual.status_code, actual.content), (200, original.content))
+                self.assertEqual((head.status_code, head.content), (200, b''))
+                self.assertEqual((piece.status_code, piece.content), (206, original.content[3:10]))
+                for key in ('cache-control', 'content-type', 'content-length', 'etag', 'last-modified'):
+                    self.assertEqual(actual.headers[key], original.headers[key])
+                    self.assertEqual(head.headers[key], original.headers[key])
+                mode = 'public' if url.startswith(('/logo', '/link-mark')) else 'private'
+                self.assertEqual(actual.headers['cache-control'], mode + ', no-cache')
+        for bad in ('/entity-image?kind=playlist&id=31', '/entity-image?kind=performer&id=741',
+                    '/logo?studio=missing', '/link-mark?id=905'):
+            self.assertEqual((await self.client.get(bad, headers=auth)).status_code, 404)
+
+    async def test_cached_site_marks_are_scoped_to_the_library_that_owns_the_link(self):
+        from peach import link_marks, routes_media
+
+        asked = self._archive_links(lambda _: None)
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE entity_link SET metadata_json=? WHERE id=901",
+                         ('{"gone":{"at":"2026-09-26","note":"HTTP 404"}}',))
+        foreign = self.root / 'other-library'
+        for root, data in [(foreign, b'other'), (self.candidate_root, b'current')]:
+            path = link_marks.cached_path(root / 'site-marks', 'https://ones-double.com/people/a/')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        with patch.object(routes_media, 'GENERATED_DIR', foreign, create=True):
+            auth = {'X-Token': 'secret'}
+            answer = await self.client.get('/link-mark?id=901', headers=auth)
+            self.assertEqual((answer.status_code, answer.content), (200, b'current'))
+            path.unlink()
+            empty = await self.client.get('/link-mark?id=901', headers=auth)
+            self.assertEqual(empty.status_code, 404)
+        self.assertEqual(asked, [])
+
+    async def test_a_mark_cache_mapped_outside_the_active_library_is_never_used_or_refreshed(self):
+        from peach import link_marks, native_stream
+        from support.native_stream import link_directory
+
+        asks = self._archive_links(lambda _: 'green')
+        outside = self.root / 'other-marks'
+        outside.mkdir()
+        path = link_marks.cached_path(outside, 'https://ones-double.com/people/a/')
+        path.write_bytes(b'foreign library')
+        link_directory(self.candidate_root / 'link-marks', outside)
+        for module in (None, native_stream.extension()):
+            with self.subTest(built=module is not None), patch.object(native_stream, 'extension', return_value=module):
+                response = await self.client.get('/link-mark?id=901', headers={'X-Token': 'secret'})
+                missing = await self.client.get('/link-mark?id=902', headers={'X-Token': 'secret'})
+                self.assertEqual((response.status_code, missing.status_code), (404, 404))
+                self.assertEqual(asks, [])
+                self.assertEqual(list(outside.iterdir()), [path])
+                self.assertEqual(path.read_bytes(), b'foreign library')
 
     async def test_archived_links_of_two_sites_get_two_marks(self):
         """存档链接的圆标按快照保存的原站缓存，两家关了门的公司不共用 web.archive.org 那一枚。"""
@@ -3111,6 +3222,122 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["cache-control"], "public, max-age=31536000, immutable")
         self.assertEqual((await self.client.get("/vendor/missing.js")).status_code, 404)
 
+    async def test_native_playback_checks_auth_scope_and_cancel_before_opening_local_media(self):
+        from peach import native_stream
+        from peach.mp4repair import RepairedHeader
+        native = await asyncio.to_thread(playback_module)
+        module = SimpleNamespace(Reader=Mock(wraps=native.Reader), ranges=Mock(wraps=native.ranges))
+        self.enterContext(patch.object(native_stream, 'extension', return_value=module))
+        endpoint = '/stream?id=1&original=1'
+        headers = {'X-Token': 'secret', 'Range': 'bytes=2-5'}
+        self.assertEqual((await self.client.get(endpoint)).status_code, 401)
+        self.assertEqual((await self.client.get('/stream?id=987', headers=headers)).status_code, 404)
+        await self.client.post('/api/stream-cancel?session=stopped', headers={'X-Token': 'secret'})
+        self.assertEqual((await self.client.get(endpoint + '&session=stopped', headers=headers)).status_code, 410)
+        fs = self.app.state.media_engine.filesystem
+        with patch.object(fs, '_declared_roots', (self.snapshot_root,)):
+            denied = await self.client.get(endpoint, headers=headers)
+            self.assertEqual(denied.status_code, 404)
+        module.Reader.assert_not_called()
+        module.ranges.assert_not_called()
+        direct = await self.client.get(endpoint + '&session=local', headers=headers)
+        self.assertEqual((direct.status_code, direct.content), (206, b'2345'))
+        module.Reader.assert_called_once()
+        module.ranges.assert_called_once_with('bytes=2-5', 10, 100, False)
+        self.assertEqual(self.app.state.stream_sessions.active_count('local'), 0)
+        self.assertEqual(direct.headers['cache-control'], 'no-store')
+        virtual = RepairedHeader(b'new', 2, 7, b'end')
+        with patch.object(self.app.state.header_repairs, 'lookup', return_value=virtual):
+            repair = await self.client.get(endpoint, headers=headers)
+            self.assertEqual((repair.status_code, repair.content), (206, b'w234'))
+            module.ranges.assert_called_with('bytes=2-5', 11, 1, True)
+        head = await self.client.head(endpoint, headers=headers)
+        self.assertEqual((head.status_code, head.content, head.headers['content-range']), (206, b'', 'bytes 2-5/10'))
+
+    async def test_native_playback_cannot_send_a_replacement_or_take_over_a_remote_mount(self):
+        from peach import native_stream
+        native = await asyncio.to_thread(playback_module)
+
+        def swap(root, relative, identity, splice):
+            path = root / relative
+            replacement = path.with_name('other.mp4')
+            replacement.write_bytes(b'9876543210')
+            os.utime(replacement, ns=(identity[1],) * 2)
+            os.replace(replacement, path)
+            return native.Reader(root, relative, identity, splice)
+
+        module = SimpleNamespace(Reader=Mock(side_effect=swap), ranges=native.ranges)
+        self.enterContext(patch.object(native_stream, 'extension', return_value=module))
+        endpoint = '/stream?id=1&original=1&session=try'
+        headers = {'X-Token': 'secret', 'Range': 'bytes=0-'}
+        changed = await self.client.get(endpoint, headers=headers)
+        self.assertEqual((changed.status_code, changed.json()), (404, {'error': 'unavailable'}))
+        self.assertEqual(self.app.state.stream_sessions.active_count('try'), 0)
+        module.Reader.assert_called_once()
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE asset SET location='115' WHERE id=1")
+            db.commit()
+        remote = await self.client.get(endpoint, headers=headers)
+        self.assertEqual((remote.status_code, remote.content), (206, b'9876543210'))
+        module.Reader.assert_called_once()
+
+    async def test_native_stream_rejects_a_link_from_an_allowed_root_to_another_library(self):
+        from peach import native_stream
+        native = await asyncio.to_thread(playback_module)
+        other = self.root / 'second-library'
+        other.mkdir()
+        (other / 'clip.mp4').write_bytes(b'separate library')
+        link = self.media_root / 'linked'
+        await asyncio.to_thread(link_directory, link, other)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute('UPDATE asset SET path=? WHERE id=1', (str(link / 'clip.mp4'),))
+            db.commit()
+        for module in (native, None):
+            with patch.object(native_stream, 'extension', return_value=module), \
+                    patch.object(self.app.state.header_repairs, 'lookup', return_value=None) as lookup:
+                for method in ('GET', 'HEAD'):
+                    with self.subTest(reader=bool(module), method=method):
+                        response = await self.client.request(method, '/stream?id=1&original=1',
+                                                             headers={'X-Token': 'secret'})
+                        self.assertEqual(response.status_code, 404)
+                        self.assertNotIn(b'separate library', response.content)
+                        self.assertNotIn('content-range', response.headers)
+                        lookup.assert_not_called()
+
+    async def test_external_playback_and_pointer_plan_use_the_same_scoped_reader(self):
+        from peach import external_playback, native_stream
+        native = await asyncio.to_thread(playback_module)
+        module = Mock(wraps=native)
+        self.enterContext(patch.object(native_stream, 'extension', return_value=module))
+        origin = 'http://127.0.0.1:18889'
+        url = '/external-stream/1'
+        params = {'origin': origin, 'ticket': 'expired'}
+        self.assertEqual((await self.client.get(url, params=params)).status_code, 401)
+        module.Reader.assert_not_called()
+        module.external_valid.assert_called_once()
+        params['ticket'] = external_playback.issue(self.app.state.external_playback_key, 1, origin=origin)
+        result = await self.client.get(url, params=params, headers={'Range': 'bytes=3-4'})
+        self.assertEqual((result.status_code, result.content), (206, b'34'))
+        self.assertEqual(result.headers['referrer-policy'], 'no-referrer')
+        module.Reader.assert_called_once()
+        module.external_issue.assert_called_once()
+        self.assertEqual(module.external_valid.call_count, 2)
+        pointer = self.media_root / 'clip.strm'
+        pointer.write_text('#EXTM3U\nhttps://media.invalid/demo.m3u8?a=private', encoding='utf-8')
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute('UPDATE asset SET path=?,name=? WHERE id=1', (str(pointer), pointer.name))
+            conn.commit()
+        plan = await self.client.get('/api/stream-plan?id=1&session=player', headers={'X-Token': 'secret'})
+        self.assertEqual((plan.status_code, plan.json()['protocol']), (200, 'hls'))
+        self.assertNotIn('media.invalid', plan.text)
+        self.assertNotIn('private', plan.text)
+        self.assertEqual(module.Reader.call_count, 2)
+        module.pointer.assert_called_once()
+        pointer.write_bytes(b'\xff')
+        unavailable = await self.client.get(url, params=params)
+        self.assertEqual(unavailable.status_code, 400)
+        self.assertEqual(module.Reader.call_count, 3)
+
     async def test_standard_range_and_head_contract(self):
         headers = {"X-Token": "secret"}
         full = await self.client.get("/stream?id=1", headers=headers)
@@ -4224,6 +4451,74 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan["protocol"], "range")
         self.assertEqual(playlist.status_code, 404)
 
+    async def test_an_old_playlist_cannot_serve_a_replaced_local_file_even_if_the_new_slice_is_cached(self):
+        from contextlib import closing
+        from peach import native_stream
+
+        movie = self.media_root / 'planned.avi'
+        movie.write_bytes(b'first')
+        module = await asyncio.to_thread(playback_module)
+        with closing(sqlite3.connect(self.db)) as con:
+            con.execute("UPDATE asset SET location='local', duration=14, size=5, path=? WHERE id=1", (str(movie),))
+            con.commit()
+        service = self.app.state.hls_service
+        with patch.object(native_stream, 'extension', return_value=module):
+            url = '/stream/hls/1/index.m3u8?session=switched&transcode=1&t=secret'
+            playlist = await self.client.get(url)
+            self.assertEqual(playlist.status_code, 200)
+            replacement = movie.with_suffix('.new')
+            replacement.write_bytes(b'other')
+            replacement.replace(movie)
+            target = service.cached_path(movie, 1, 0, transcode=True, max_height=service.hardware.max_height())
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b'belongs to another movie')
+            path = '/stream/hls/1/0.ts?session=switched&transcode=1&t=secret'
+            old = await self.client.get(path)
+            self.assertEqual(old.status_code, 410)
+            self.assertNotIn(b'belongs to another movie', old.content)
+            current = await self.client.get(path.replace('switched', 'new'))
+            self.assertEqual(current.status_code, 200)
+            self.assertEqual(current.content, b'belongs to another movie')
+
+    async def test_transcode_cache_and_ts_segments_use_the_cancellable_native_reader(self):
+        from contextlib import closing
+        from peach import native_stream
+
+        module = await asyncio.to_thread(playback_module)
+        with closing(sqlite3.connect(self.db)) as con:
+            con.execute("UPDATE asset SET location='115', duration=13.5, path=? WHERE id=1",
+                        (str(self.hls_file),))
+            con.commit()
+        segment = self.root / 'piece.ts'
+        cached = self.root / 'whole.mp4'
+        segment.write_bytes(b'one segment')
+        cached.write_bytes(b'whole movie')
+        opened = []
+        original = native_stream.Source.open
+
+        def read(source, header):
+            opened.append(source.path)
+            return original(source, header)
+
+        with patch.object(native_stream, 'extension', return_value=module), \
+             patch.object(native_stream.Source, 'open', read), \
+             patch.object(self.app.state.hls_service, 'generate', return_value=segment), \
+             patch.object(self.app.state.transcode_service, 'browser_path', return_value=(cached, True)):
+            for url, expected, marker in [
+                ('/stream/hls/1/1.ts?session=cache&t=secret', b'ne s', 'x-peach-hls-segment'),
+                ('/stream?id=1&session=cache&t=secret', b'hole', 'x-peach-transcoded'),
+            ]:
+                response = await self.client.get(url, headers={'Range': 'bytes=1-4'})
+                self.assertEqual(response.status_code, 206)
+                self.assertEqual(response.content, expected)
+                self.assertEqual(response.headers[marker], '1')
+                self.assertEqual(self.app.state.stream_sessions.active_count('cache'), 0)
+            self.assertEqual(opened, [segment, cached])
+            self.app.state.stream_sessions.cancel('cache')
+            late = await self.client.get('/stream/hls/1/1.ts?session=cache&t=secret')
+            self.assertEqual(late.status_code, 410)
+            self.assertEqual(opened, [segment, cached])
+
     async def test_hls_segment_is_generated_for_one_requested_time_slice(self):
         con = sqlite3.connect(self.db)
         con.execute("UPDATE asset SET location='115', duration=13.5, path=? WHERE id=1",
@@ -4406,6 +4701,68 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status_code, 415)
         self.assertEqual(response.headers["cache-control"], "no-store")
+
+    async def test_picture_headers_and_contents_use_the_same_approved_file_generation(self):
+        from peach import native_stream
+        native = await asyncio.to_thread(playback_module)
+        original = self._seed_photo()
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("UPDATE asset SET location='local' WHERE id=9")
+            conn.commit()
+        cover = self.cover_root / 'ABC-123.jpg'
+        cover.write_bytes(original.read_bytes())
+        sample = self.app.state.sample_cache.root / 'ABC-123'
+        sample.mkdir(parents=True, exist_ok=True)
+        for name in ('1.jpg', '1.thumb.jpg'):
+            (sample / name).write_bytes(original.read_bytes())
+        auth = {'X-Token': 'secret'}
+        module = Mock(wraps=native)
+        for url in ('/thumb?id=1', '/poster?id=1&c=4', '/photo?id=9', '/photo-thumb?id=9',
+                    '/cover?code=ABC-123', '/cover?code=ABC-123&thumb=2',
+                    '/sample-image?code=ABC-123&n=1', '/sample-thumb?code=ABC-123&n=1'):
+            with self.subTest(url=url):
+                with patch.object(native_stream, 'extension', return_value=None):
+                    legacy = await self.client.get(url, headers=auth)
+                self.assertEqual(legacy.status_code, 200)
+                module.reset_mock()
+                with patch.object(native_stream, 'extension', return_value=module):
+                    denied = await self.client.get(url)
+                    self.assertEqual(denied.status_code, 401)
+                    module.Reader.assert_not_called()
+                    actual = await self.client.get(url, headers=auth)
+                    module.Reader.assert_called_once()
+                    head = await self.client.head(url, headers=auth)
+                    window = await self.client.get(url, headers={**auth, 'Range': 'bytes=1-3'})
+                    cached = await self.client.get(url, headers={**auth, 'If-None-Match': actual.headers['etag']})
+                self.assertEqual((actual.status_code, actual.content), (200, legacy.content))
+                self.assertEqual((head.status_code, head.content), (200, b''))
+                for name in ('content-type', 'content-length', 'etag', 'last-modified', 'cache-control',
+                             'x-content-type-options', 'content-security-policy'):
+                    self.assertEqual(actual.headers.get(name), legacy.headers.get(name))
+                    self.assertEqual(head.headers.get(name), legacy.headers.get(name))
+                self.assertEqual((window.status_code, window.content), (206, legacy.content[1:4]))
+                self.assertEqual((cached.status_code, cached.content), (304, b''))
+
+    async def test_replacing_an_image_between_stat_and_open_cannot_send_unvalidated_content(self):
+        from peach import native_stream
+        native = await asyncio.to_thread(playback_module)
+        cover = self.cover_root / 'ABC-123.jpg'
+        cover.write_bytes(b'original')
+        module = Mock(wraps=native)
+
+        def replace_before_open(*args):
+            alt = self.cover_root / 'new.jpg'
+            alt.write_bytes(b'new file')
+            alt.replace(cover)
+            return native.Reader(*args)
+
+        module.Reader.side_effect = replace_before_open
+        with patch.object(native_stream, 'extension', return_value=module):
+            response = await self.client.get('/cover?code=ABC-123', headers={'X-Token': 'secret'})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {'error': 'unavailable'})
+        module.Reader.assert_called_once()
+        self.assertEqual(cover.read_bytes(), b'new file')
 
     async def test_cached_visual_assets_and_thumbnail(self):
         headers = {"X-Token": "secret"}
@@ -4790,6 +5147,35 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
             connection.commit()
         payload = (await self.client.get("/api/item?id=11", headers={"X-Token": "secret"})).json()
         self.assertEqual(payload["sample_images"], [])
+
+    async def test_a_changed_sample_rebuilds_locally_after_restart_even_when_its_url_is_gone(self):
+        from peach import sample_images
+        from PIL import Image
+
+        cache = self.app.state.sample_cache
+        raw = io.BytesIO()
+        Image.new('RGB', (800, 400), 'red').save(raw, 'BMP')
+        cache.fetch('ABC-123', 3, 'fixture', lambda _: raw.getvalue(), thumb=True)
+        auth = {'X-Token': 'secret'}
+        url = '/sample-thumb?code=ABC-123&n=3'
+        before = await self.client.get(url, headers=auth)
+        self.assertEqual(before.status_code, 200)
+        path = cache.cached('ABC-123', 3, thumb=False)
+        replacement = path.with_suffix('.tmp')
+        Image.new('RGB', (800, 400), 'blue').save(replacement, 'BMP')
+        self.assertEqual(path.stat().st_size, replacement.stat().st_size)
+        replacement.replace(path)
+        self.app.state.sample_cache = sample_images.SampleCache(cache.root)
+        with patch.object(sample_images, 'downloader', side_effect=AssertionError('样张原图仍在本机')):
+            after = await self.client.get(url, headers={**auth, 'If-None-Match': before.headers['etag']})
+            self.assertEqual(after.status_code, 200)
+            self.assertNotEqual(after.content, before.content)
+            with Image.open(io.BytesIO(after.content)) as card:
+                self.assertGreater(card.getpixel((300, 150))[2], 240)
+            (path.parent / '3.thumb.jpg').unlink()
+            rebuilt = await self.client.get(url, headers=auth)
+            self.assertEqual(rebuilt.status_code, 200)
+            self.assertEqual(rebuilt.content, after.content)
 
     async def test_a_sample_is_downloaded_on_first_view_and_then_served_from_cache(self):
         from PIL import Image

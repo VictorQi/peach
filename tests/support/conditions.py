@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import NoReturn
 import unittest
@@ -26,6 +27,7 @@ def missing_prerequisite(reason: str) -> NoReturn:
 #: 跨平台用例应将 Windows 格式的前缀填入 `[media.locations]`，将临时媒体目录填入
 #: `[media.mounts]`，按产品的路径转换规则验证。
 windows_ledger_roots = unittest.skipUnless(os.name == "nt", "数据库中的目录前缀是 Windows 盘符")
+desktop_playback = unittest.skipUnless(sys.platform in ("win32", "darwin"), "原生桌面播放器与进程回收")
 
 
 #: 容量闸的默认保留值按真实磁盘总量算（最多 40 GiB）。不测容量闸的用例不该随本机磁盘余量变红：

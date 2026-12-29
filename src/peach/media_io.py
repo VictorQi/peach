@@ -884,7 +884,7 @@ def probe(paths):
     return [[os.path.exists(path), os.path.isfile(path)] for path in paths]
 
 
-def move(source, target, case_only=False, rename=True):
+def move(source, target, case_only=False, rename=True, expected=None):
     """把 `source` 改名成 `target`：源不在答 `missing`，目标已被别的文件占着答 `taken`，改成了答 `ok`；
     `rename` 为假时只判不改，可以改答 `ready`。
 
@@ -894,6 +894,9 @@ def move(source, target, case_only=False, rename=True):
         source_stat = os.stat(source)
     except FileNotFoundError:
         return 'missing'
+    from .file_identity import fingerprint
+    if not stat.S_ISREG(source_stat.st_mode) or (expected is not None and fingerprint(source_stat) != expected):
+        return 'changed'
     try:
         target_stat = os.stat(target)
     except FileNotFoundError:
@@ -921,6 +924,7 @@ SERVED = {
     'layout': ('peach.mp4repair', 'read_layout'),
     'stage': ('peach.mp4recover', 'stage_replacement'),
     'swap': ('peach.mp4recover', 'swap_in'),
+    'restore_repair': ('peach.mp4recover', 'restore_original'),
     'unstage': ('peach.mp4recover', 'discard_staged'),
 }
 

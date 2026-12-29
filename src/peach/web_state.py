@@ -19,7 +19,7 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 
 from collections import OrderedDict
@@ -46,6 +46,7 @@ from .jobs import BackgroundJob
 from .media import normalized_path
 # `previews` 是取图那一侧，不是 web 域处理器：依赖方向仍然只有一个走法。落盘名的
 # 规则必须和 `/logo` 用的是同一个函数，否则可用性判定迟早和取图对不上。
+from . import native_stream
 from .previews import ENTITY_IMAGE_KINDS, LOGO_VARIANTS, entity_image_key, logo_key
 from .repository import LedgerDatabase, writing_in_background
 from .task_runs import TaskRunStore
@@ -283,6 +284,7 @@ class WebContract:
             "PeachResourceScanJob", "resource-scan", id_key="scan_id")
         self.link_check = self._job("PeachLinkCheckJob", "link-check", id_key="check_id")
         self._fts_available: bool | None = None
+        self._catalog_read = threading.local()
         self.database.after_commit = self.cache_bust
 
     def _job(self, name: str, task_key: str, *, id_key: str = "job_id") -> BackgroundJob:
@@ -554,7 +556,25 @@ class WebContract:
                 self.foreground_generation = self.cache_generation
 
     def read_connection(self):
-        return self.database.read_connection()
+        current = getattr(self._catalog_read, "connection", None)
+        return nullcontext(current) if current is not None else self.database.read_connection()
+
+    @contextmanager
+    def catalog_snapshot(self):
+        """一个同步馆藏请求复用只读快照，避免后台入库使列表与总数错位。"""
+        current = getattr(self._catalog_read, "connection", None)
+        if current is not None:
+            yield current
+            return
+        with self.database.read_connection() as connection, revision_snapshot():
+            connection.execute("BEGIN")
+            self._catalog_read.connection = connection
+            token = _FRESH_AGGREGATES.set(True)
+            try:
+                yield connection
+            finally:
+                _FRESH_AGGREGATES.reset(token)
+                del self._catalog_read.connection
 
     def write_transaction(self, *, notify: bool = True):
         """`notify=False` 的写入不清缓存，给只改观看进度的播放心跳用（`LedgerDatabase.write_transaction`）。"""
@@ -830,6 +850,12 @@ class WebContract:
         版本是这个厂牌几份变体里最新的修改时间：复核批准是原地替换，地址不带版本时同一页
         里看到的还是旧标识。内置那批随版本分发、不在本机替换，版本是空串。
         """
+        if (module := native_stream.extension()) is not None:
+            try:
+                versions = module.logo_index(self.logo_root, self.marks_root)
+            except OSError:
+                return dict.fromkeys(brand_marks.installed_stems(LOGO_VARIANTS, self.marks_root), "")
+            return {key.casefold(): value for key, value in versions.items()}
         keys: dict[str, str] = dict.fromkeys(
             brand_marks.installed_stems(LOGO_VARIANTS, self.marks_root), "")
         try:
@@ -886,6 +912,12 @@ class WebContract:
         浏览器直接复用内存里那张旧图，不刷新就看不到新的。Windows 上 `entry.stat()`
         取自目录枚举本身，不多一次系统调用。
         """
+        if (module := native_stream.extension()) is not None:
+            try:
+                files, ids = module.avatar_index(self.avatar_root)
+            except OSError:
+                return AvatarRootIndex({}, frozenset())
+            return AvatarRootIndex({name.casefold(): version for name, version in files.items()}, frozenset(ids))
         entity_images: dict[str, str] = {}
         generated: set[int] = set()
         try:

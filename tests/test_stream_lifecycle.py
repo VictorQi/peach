@@ -495,6 +495,17 @@ class MediaResponseLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AvatarPickThreadTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    @contextmanager
+    def connection():
+        database = sqlite3.connect(":memory:")
+        try:
+            database.executescript("CREATE TABLE entity(id INTEGER PRIMARY KEY, kind TEXT);"
+                                   "INSERT INTO entity VALUES(1,'performer');")
+            yield database
+        finally:
+            database.close()
+
     async def test_concurrent_confirmations_keep_each_installed_file_in_one_image_transaction(self):
         images = []
         for color, image_format in (("red", "PNG"), ("blue", "JPEG")):
@@ -517,7 +528,7 @@ class AvatarPickThreadTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             state = SimpleNamespace(candidate_root=root / "generated", avatar_root=root / "avatars",
-                                    cache_bust=mock.Mock())
+                                    cache_bust=mock.Mock(), read_connection=self.connection)
             requests = [SimpleNamespace(
                 headers={"content-type": mime}, query_params={"id": "1", "name": f"image-{index}"},
                 body=mock.AsyncMock(return_value=body),
@@ -561,12 +572,11 @@ class AvatarPickThreadTests(unittest.IsolatedAsyncioTestCase):
         @contextmanager
         def connection():
             record()
-            database = sqlite3.connect(":memory:")
             try:
-                yield database
+                with self.connection() as database:
+                    yield database
             finally:
                 record()
-                database.close()
 
         def resolve(ref, database, *args, **kwargs):
             record()

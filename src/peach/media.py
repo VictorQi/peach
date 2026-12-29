@@ -128,6 +128,34 @@ class MediaOffline(MediaUnavailable):
         self.root_id = ""
 
 
+def _stat_scoped(path, root, asset, thumbnail=False):
+    """一次受限挂载读取内完成大小写匹配与本地目录核验。"""
+    try:
+        found = os.stat(path)
+    except TimeoutError:
+        raise
+    except (OSError, ValueError):
+        found = None
+    if found is None or not S_ISREG(found.st_mode):
+        matched = _case_insensitive_match(str(path.parent), path.name)
+        if matched is None:
+            return None
+        path, found = path.parent / matched, None
+    # Windows 的 abspath 会保留目录联接。先拒绝跨根指向，避免修复、预读和转码接触外部文件。
+    # 云盘仍沿用盘符访问，不能把网络重定向器的最终 UNC 路径交给后续读取。
+    if os.name == 'nt' and (thumbnail or asset.location == 'local'):
+        try:
+            resolved = Path(os.path.realpath(path, strict=True))
+            base = Path(os.path.realpath(root, strict=True))
+        except TimeoutError:
+            raise
+        except (OSError, ValueError):
+            raise MediaUnavailable(asset.id) from None
+        if not within_root(resolved, base):
+            raise MediaUnavailable(asset.id)
+    return path, found, root
+
+
 class FilesystemBackend:
     """原生文件 backend；路径授权和存在性检查集中在这里。
 
@@ -179,6 +207,10 @@ class FilesystemBackend:
         return self.located(asset, thumbnail=thumbnail)[0]
 
     def located(self, asset: MediaAsset, thumbnail: bool = False) -> tuple[Path, os.stat_result | None]:
+        path, found, _ = self.scoped(asset, thumbnail)
+        return path, found
+
+    def scoped(self, asset: MediaAsset, thumbnail: bool = False):
         """`file_for` 外加确认存在时那一次 stat 的结果，供送流一路往下传。
 
         片源在网盘上时每次 stat 都是一趟网络往返；一个 Range 请求原先在这里、头修复查询、
@@ -195,7 +227,7 @@ class FilesystemBackend:
                 raise MediaUnavailable(asset.id)
             try:
                 if remote.is_file():
-                    return remote, None
+                    return remote, None, None
             except OSError:
                 raise MediaOffline(asset.id, remote.root_id) from None
             raise MediaUnavailable(asset.id)
@@ -205,21 +237,12 @@ class FilesystemBackend:
         root = next((root for root in roots if within_root(path, root)), None)
         if root is None:
             self._raise_unavailable(asset.id, raw, thumbnail)
-        key = media_io.mount_key(root)
         try:
-            found = media_io.bounded(key, os.stat, path)
+            result = media_io.bounded(media_io.mount_key(root), _stat_scoped, path, root, asset, thumbnail)
         except TimeoutError:
             raise self._offline(asset.id, raw) from None
-        except (OSError, ValueError):
-            found = None
-        if found is not None and S_ISREG(found.st_mode):
-            return path, found
-        try:
-            matched = media_io.bounded(key, _case_insensitive_match, str(path.parent), path.name)
-        except TimeoutError:
-            raise self._offline(asset.id, raw) from None
-        if matched is not None:
-            return path.parent / matched, None
+        if result is not None:
+            return result
         self._raise_unavailable(asset.id, raw, thumbnail)
 
     def _normalized(self, asset_id: int, raw: str, thumbnail: bool) -> Path:

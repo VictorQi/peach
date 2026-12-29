@@ -40,7 +40,7 @@ import uuid
 from filelock import FileLock
 
 from . import distribution, interface_text, ledger_backups, settings_file
-from .fsutil import atomic_write_text
+from .fsutil import atomic_write_text, cache_paths_safe
 from .user_messages import (UserFacingError, UserInterruptedError, UserOSError, UserRuntimeError, UserTimeoutError,
                             UserValueError, message_fields, nested_message)
 
@@ -272,7 +272,7 @@ def _backup_plan(live: Path, directory: Path, *, apply: bool = False) -> ledger_
 def _remove(path: Path, *, allocations: list[int | None] | None = None) -> tuple[int, int, int]:
     """删一个文件或整个目录，返回 (删掉的文件数, 字节, 删不掉的文件数)。"""
     removed = size = failed = 0
-    if path.is_symlink() or path.is_junction():
+    if not cache_paths_safe(path) or path.is_symlink() or path.is_junction():
         return 0, 0, 0
     if path.is_dir() and not path.is_symlink():
         folders = []
@@ -322,6 +322,21 @@ def _clean_allocation(path, info):
         return None
 
 
+def _clean_backups(config) -> dict:
+    live = config.directory("database") / "ledger.db"
+    removed = size = 0
+    for directory in backup_directories(config):
+        decided = _backup_plan(live, directory, apply=True)
+        if decided.refused:
+            raise UserValueError("errors.dataStorage.backupNotCleaned", {"reason": decided.refused})
+        removed += len(decided.remove) + len(decided.orphans)
+        size += decided.removable_bytes
+    if removed:
+        from .storage_budget import invalidate_measurements
+        invalidate_measurements(config)
+    return {"files": removed, "bytes": size, "failed": 0}
+
+
 def clean(config, category: str) -> dict:
     """清理一类可重建的产物，返回删掉的文件数、字节和删不掉的数量。"""
     if category not in CLEANABLE:
@@ -329,32 +344,21 @@ def clean(config, category: str) -> dict:
     generated = config.directory("generated")
     targets: list[Path] = []
     if category == "backups":
-        live = config.directory("database") / "ledger.db"
-        removed = size = 0
-        for directory in backup_directories(config):
-            decided = _backup_plan(live, directory, apply=True)
-            if decided.refused:
-                raise UserValueError("errors.dataStorage.backupNotCleaned", {"reason": decided.refused})
-            removed += len(decided.remove) + len(decided.orphans)
-            size += decided.removable_bytes
-        if removed:
-            from .storage_budget import invalidate_measurements
-            invalidate_measurements(config)
-        return {"files": removed, "bytes": size, "failed": 0}
+        return _clean_backups(config)
     if category == "playback":
         transcodes, segments = generated / "transcodes", generated / "stream-segments"
-        if transcodes.is_dir():
+        if cache_paths_safe(transcodes) and transcodes.is_dir():
             targets += [path for path in transcodes.iterdir() if path.is_file() and _TRANSCODE.match(path.name)]
-        if segments.is_dir():
+        if cache_paths_safe(segments) and segments.is_dir():
             targets += list(segments.iterdir())
     elif category == "thumbnails":
         from .previews import cover_thumb_root, entity_thumb_root
         for folder in (cover_thumb_root(generated / "covers"), entity_thumb_root(generated / "avatars")):
-            if folder.is_dir():
+            if cache_paths_safe(folder) and folder.is_dir():
                 targets += list(folder.iterdir())
     elif category == "logs":
         logs = config.directory("logs")
-        if logs.is_dir():
+        if cache_paths_safe(logs) and logs.is_dir():
             targets += [path for path in logs.iterdir() if path.is_file() and _ROTATED_LOG.match(path.name)]
     totals = [0, 0, 0]
     allocations = [] if category in {'playback', 'thumbnails'} else None

@@ -1299,6 +1299,7 @@
       "discNeedsExternalPlayer": "ISO 原盘请使用作品详情中的外部播放器打开",
       "coverMissing": "这个番号没有封面",
       "coverUnreadable": "这张封面读不出来",
+      "coverChanged": "封面或取景已更改，请刷新后重新框选。",
       "invalidCropBox": "框选的区域不成立",
       "socialAvatarUnavailable": "社媒头像暂不可用，来源查询可能失败或正在等待重试",
       "mediaIndexMissing": "媒体序号不存在",

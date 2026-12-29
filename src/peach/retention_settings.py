@@ -14,6 +14,7 @@ from pathlib import Path
 
 from filelock import FileLock
 
+from . import native_stream
 from .fsutil import atomic_write_text
 from .user_messages import UserValueError
 
@@ -32,8 +33,12 @@ _FIELDS = {
 }
 
 
-def _valid(value, choices: tuple[int, ...]) -> bool:
-    return type(value) is int and value in choices
+def _choice(value, choices, default, *, strict):
+    if module := native_stream.extension():
+        return module.cleanup_retention(value, list(choices), default, strict)
+    if type(value) is int and value in choices:
+        return value
+    return None if strict else default
 
 
 def read(state_root: Path) -> dict:
@@ -43,7 +48,7 @@ def read(state_root: Path) -> dict:
     except (OSError, ValueError):
         payload = {}
     payload = payload if isinstance(payload, dict) else {}
-    return {key: payload[key] if _valid(payload.get(key), choices) else default
+    return {key: _choice(payload.get(key), choices, default, strict=False)
             for key, (choices, default) in _FIELDS.items()}
 
 
@@ -58,9 +63,9 @@ def log_retention(state_root: Path) -> timedelta:
 def save(state_root: Path, body: dict) -> dict:
     """合并写入请求里出现的项，返回写完后的两项。不在档位里的值整次拒收。"""
     patch = {}
-    for key, (choices, _default) in _FIELDS.items():
-        if key in (body or {}):
-            if not _valid(body[key], choices):
+    for key, (choices, default) in _FIELDS.items():
+        if isinstance(body, dict) and key in body:
+            if _choice(body[key], choices, default, strict=True) is None:
                 raise UserValueError("errors.retentionSettings.choiceInvalid",
                                      {"key": key, "choices": "/".join(map(str, choices))})
             patch[key] = body[key]

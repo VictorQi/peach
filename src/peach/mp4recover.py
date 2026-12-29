@@ -14,12 +14,15 @@
 from __future__ import annotations
 
 import os
+import math
 import shutil
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
+from . import native_stream
 from .mp4repair import RepairUnavailable, _top_level
 from .ffmpeg import bundled_tools_root
 from .task_control import run as run_task_process
@@ -94,6 +97,12 @@ def pick_references(broken: str, candidates: list[str], limit: int = REFERENCE_L
     路径是账本口径（Windows 形态）。坏片自己不在候选里。
     """
     target = PureWindowsPath(broken)
+    module = native_stream.extension()
+    if module is not None and limit >= 0:
+        paths = [PureWindowsPath(raw) for raw in candidates]
+        keys = [(str(path).casefold(), path.parent == target.parent) for path in paths]
+        indexes = module.repair_references(str(target).casefold(), keys, limit)
+        return [candidates[i] for i in indexes]
     ordered = sorted({*candidates, broken}, key=lambda raw: str(PureWindowsPath(raw)).casefold())
     rank = {raw: index for index, raw in enumerate(ordered)}
     others = [raw for raw in candidates if raw != broken]
@@ -110,6 +119,8 @@ def _run(command: list[str], timeout: float) -> subprocess.CompletedProcess:
 def _stream_durations(ffprobe: Path, path: Path) -> dict[str, float]:
     completed = _run([str(ffprobe), "-v", "error", "-show_entries", "stream=codec_type,duration",
                       "-of", "csv=p=0", str(path)], 120)
+    if completed.returncode:
+        return {}
     durations: dict[str, float] = {}
     for line in completed.stdout.decode("utf-8", "replace").splitlines():
         kind, _, value = line.strip().partition(",")
@@ -125,6 +136,8 @@ def _decode_errors(ffmpeg: Path, path: Path) -> int:
     completed = _run([str(ffmpeg), "-v", "error", *(ffmpeg_options() or ['-threads', '0']),
                       "-i", str(path), "-f", "null", "-"],
                      RUN_TIMEOUT_SECONDS)
+    if completed.returncode:
+        return DECODE_ERROR_LIMIT + 1
     lines = completed.stderr.decode("utf-8", "replace").splitlines()
     return sum(1 for line in lines if "error while decoding" in line or "corrupt" in line)
 
@@ -132,10 +145,13 @@ def _decode_errors(ffmpeg: Path, path: Path) -> int:
 def acceptable(durations: dict[str, float], errors: int) -> bool:
     """修出来的片子能不能收：有视频、解码几乎不报错、音画时长对得上。"""
     video = durations.get("video", 0.0)
-    if video < 1 or errors > DECODE_ERROR_LIMIT:
+    module = native_stream.extension()
+    if module is not None:
+        return module.repair_acceptable(video, durations.get("audio"), errors, DECODE_ERROR_LIMIT, DURATION_DRIFT)
+    if not math.isfinite(video) or video < 1 or not 0 <= errors <= DECODE_ERROR_LIMIT:
         return False
     audio = durations.get("audio")
-    return audio is None or abs(audio - video) <= DURATION_DRIFT * video
+    return audio is None or math.isfinite(audio) and audio >= 0 and abs(audio - video) <= DURATION_DRIFT * video
 
 
 def recover(source: Path, references: list[Path], *, untrunc: Path, ffmpeg: Path, ffprobe: Path,
@@ -192,48 +208,100 @@ def replace_original(source: Path, repaired: Path) -> Path:
 
 def _kept(source: Path) -> Path:
     kept = source.with_name(f".{source.name}{ORIGINAL_SUFFIX}")
-    if kept.exists():
+    if os.path.lexists(kept):
         raise RepairUnavailable("errors.mp4recover.backupExists", {"name": kept.name})
     return kept
 
 
+def _staged(source: Path) -> Path:
+    return source.with_name(f".{source.name}.peach-repair.tmp")
+
+
+def identity(info):
+    return [getattr(info, 'st_dev', 0), getattr(info, 'st_ino', 0), info.st_size, info.st_mtime_ns,
+            getattr(info, 'st_birthtime_ns', 0)]
+
+
+def matches(info, expected, previous=None):
+    actual = identity(info)
+    if actual == expected:
+        return True
+    # Windows can retain the old name's creation time after a same-directory replacement.
+    return (os.name == "nt" and previous is not None and bool(actual[1])
+            and actual[:4] == expected[:4] and actual[4] == previous[4])
+
+
+def _check_copy(path, expected, previous=None):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or path.is_symlink()
+            or expected is not None and not matches(info, expected, previous)):
+        raise UserOSError("errors.mp4recover.stagedSizeMismatch")
+    return info
+
+
 def stage_replacement(source, repaired, progress=None) -> str:
-    """把修好的文件完整写到原片同目录的临时名，返回临时名；`progress` 收已写字节数。"""
+    """独占创建同目录暂存文件，中途失败只清理本次创建的副本。"""
     source, repaired = Path(source), Path(repaired)
     _kept(source)
-    staged = source.with_name(f".{source.name}.peach-repair.tmp")
-    try:
-        with open(repaired, 'rb') as reader, open(staged, 'wb') as writer:
-            while chunk := reader.read(STAGE_CHUNK):
-                writer.write(chunk)
-                if progress is not None:
-                    progress(writer.tell())
-        if staged.stat().st_size != repaired.stat().st_size:
-            raise UserOSError("errors.mp4recover.stagedSizeMismatch")
-    except BaseException:
-        staged.unlink(missing_ok=True)
-        raise
+    staged = _staged(source)
+    with open(repaired, 'rb') as reader:
+        writer = open(staged, 'xb')
+        try:
+            with writer:
+                while chunk := reader.read(STAGE_CHUNK):
+                    writer.write(chunk)
+                    if progress is not None:
+                        progress(writer.tell())
+                writer.flush()
+                os.fsync(writer.fileno())
+            if staged.stat().st_size != os.fstat(reader.fileno()).st_size:
+                raise UserOSError("errors.mp4recover.stagedSizeMismatch")
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
     return str(staged)
 
 
-def discard_staged(source) -> None:
-    """删掉 `stage_replacement` 没写完的临时名（暂存中途取消或超时留下的）。"""
-    Path(source).with_name(f".{Path(source).name}.peach-repair.tmp").unlink(missing_ok=True)
+def discard_staged(source, expected=None) -> None:
+    path = _staged(Path(source))
+    try:
+        info = _check_copy(path, expected)
+    except FileNotFoundError:
+        return
+    if info.st_nlink <= 1:
+        path.unlink(missing_ok=True)
 
 
-def swap_in(source, staged) -> str:
-    """原片改成留档名、临时名改成原片名；第二步失败就把原片改回去。返回留档名。"""
+def restore_original(source, expected, replacement):
+    """账本提交失败或换名中断。只恢复本次留档，外部换片时保留两份供复核。"""
+    source = Path(source)
+    kept = source.with_name(f".{source.name}{ORIGINAL_SUFFIX}")
+    if not os.path.lexists(kept):
+        return
+    _check_copy(kept, expected)
+    if os.path.lexists(source):
+        _check_copy(source, replacement, expected)
+    os.replace(kept, source)
+
+
+def swap_in(source, staged, expected=None, replacement=None) -> str:
+    """只接受原片旁由本次修复暂存的普通文件，出错时保留原件。"""
     source, staged = Path(source), Path(staged)
+    if staged != _staged(source) or _check_copy(staged, replacement).st_nlink > 1:
+        raise UserOSError("errors.mp4recover.stagedSizeMismatch")
     try:
         kept = _kept(source)
+        _check_copy(source, expected)
         os.replace(source, kept)
     except BaseException:
-        staged.unlink(missing_ok=True)
+        discard_staged(source, replacement)
         raise
     try:
+        _check_copy(kept, expected)
         os.replace(staged, source)
     except BaseException:
-        os.replace(kept, source)
-        staged.unlink(missing_ok=True)
+        if not os.path.lexists(source):
+            os.replace(kept, source)
+        discard_staged(source, replacement)
         raise
     return str(kept)

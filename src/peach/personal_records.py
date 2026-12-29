@@ -11,10 +11,13 @@
 """
 from __future__ import annotations
 
+import json
 import threading
 from collections import Counter
 from collections.abc import Iterable
 from contextlib import contextmanager
+
+from . import native_stream
 
 #: 构成个人记录的六张表。任一张有指向这一行的记录，或行上四列记过，这一行就算「带个人记录」。
 PERSONAL_RECORD_TABLES = (
@@ -87,6 +90,9 @@ def delete_asset_rows(connection, asset_ids: Iterable[int]) -> None:
     资料候选键是 `asset:<编号>:<字段>`，资产删了，这些复核决定就没有可指的东西（#486）。
     """
     wanted = sorted({int(asset_id) for asset_id in asset_ids})
+    if module := native_stream.extension():
+        module.cleanup_delete(connection, wanted)
+        return
     for batch in _chunks(wanted):
         marks = ",".join("?" * len(batch))
         connection.execute(f"UPDATE playlist SET current_asset_id=NULL WHERE current_asset_id IN ({marks})", batch)
@@ -145,6 +151,8 @@ def mark_vanished(connection, asset_ids: Iterable[int], stamp: float) -> list[in
     `feedback_at` 记下标的时刻，和移入回收站同一列：孤儿记录列表按它排新旧。
     """
     wanted = sorted({int(asset_id) for asset_id in asset_ids})
+    if module := native_stream.extension():
+        return module.cleanup_mark(connection, json.dumps(wanted), stamp, True)
     changed: list[int] = []
     for batch in _chunks(wanted):
         marks = ",".join("?" * len(batch))

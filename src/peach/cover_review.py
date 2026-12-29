@@ -13,7 +13,7 @@ import httpx
 from filelock import FileLock, Timeout
 from PIL import Image, ImageChops, ImageStat, UnidentifiedImageError
 
-from . import jav_cover_fetch as fetch
+from . import jav_cover_fetch as fetch, native_stream
 from .catalog_rules import code_letter_stem
 from .fsutil import atomic_write_text
 from .scraping_access import SourceBudgetExhausted, SourcePaused
@@ -236,32 +236,40 @@ def stock_search_needed(target, evidence, size, status):
                 and fetch.is_streaming_image(url))
 
 
-def preferred(image, old, candidate, old_url):
+def _compared_cover(image, candidate):
     dvd = fetch.is_package_image(candidate.url) and image.width > image.height
-    if dvd and not fetch.legible_dvd(image):
-        return False
-    if old is None:
-        return True
-    old_candidate = fetch.candidate_for(old_url)
-    if candidate.kind == fetch.PREVIEW_IMAGE and old_candidate.kind != fetch.PREVIEW_IMAGE:
-        return False
+    return (*image.size, candidate.kind == fetch.PREVIEW_IMAGE, dvd, not dvd or fetch.legible_dvd(image))
+
+
+def _panel_choice(image, old):
     a, b = _panels(image), _panels(old)
     if a and b and max(a[0], b[0]) > .72 and min(a[0], b[0]) < .48:
         diff = ImageStat.Stat(ImageChops.difference(a[1], b[1])).mean
         if max(diff) < 22:
             return a[0] < b[0]
+    return None
+
+
+def preferred(image, old, candidate, old_url):
+    new = _compared_cover(image, candidate)
+    prior = _compared_cover(old, fetch.candidate_for(old_url)) if old is not None else None
+    panels = _panel_choice(image, old) if old is not None else None
+    if module := native_stream.extension():
+        return module.cover_preferred(new, prior, panels)
+    if not new[4]:
+        return False
+    if prior is None:
+        return True
+    if new[2] and not prior[2]:
+        return False
+    if panels is not None:
+        return panels
     if (image.width < image.height) != (old.width < old.height):
-        # 横版和独立竖版分开保存，避免把已有横封换成竖图。
         return image.width >= image.height
-    if candidate.kind != fetch.PREVIEW_IMAGE and old_candidate.kind == fetch.PREVIEW_IMAGE:
+    if (not new[2] and prior[2]) or not prior[4]:
         return True
-    if fetch.is_package_image(old_url) and old.width > old.height:
-        if not fetch.legible_dvd(old):
-            return True
-        if not dvd:
-            return False
-    elif dvd:
-        return True
+    if new[3] != prior[3]:
+        return new[3]
     return image.width * image.height > old.width * old.height
 
 

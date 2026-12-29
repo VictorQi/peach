@@ -752,6 +752,37 @@ describe('整理', () => {
     expect(host.textContent).toContain('ABC-001.mp4');
   });
 
+  it('回滚请求带上确认时的批次名', async () => {
+    confirmWith(true);
+    const status = { ...organizeIdle, last_batch: 'organize-1.json' };
+    const server = organizeServer(status);
+    queryClient.setQueryData(['organize'], status);
+    const host = await wrap(<OrganizeCard toast={vi.fn()} failure={vi.fn()} />);
+    await click(buttonNamed('回滚上一批', host));
+    await settle();
+    expect(server.posts('/api/organize/rollback')).toEqual([{ confirm: true, batch: 'organize-1.json' }]);
+  });
+
+  it('执行时交回预览凭据', async () => {
+    confirmWith(true);
+    const status = { ...organizeIdle, last_batch: 'organize-previous.json' };
+    const server = serve({
+      '/api/organize': { ...status, status: 'running' },
+      '/api/organize/preview': { ...plan, token: 'reviewed' },
+      '/api/organize/apply': { status: 'running', job_id: 'reviewed' },
+      '/api/settings': { ok: true },
+    });
+    queryClient.setQueryData(['organize'], status);
+    const host = await wrap(<OrganizeCard toast={vi.fn()} failure={vi.fn()} />);
+    await click(buttonNamed('预览', host));
+    await settle();
+    await click(buttonNamed('执行整理', host));
+    await settle();
+    expect(server.posts('/api/organize/apply')).toEqual([
+      { location: 'local', path: '', file_template: '{code}', dir_template: '', confirm: true, token: 'reviewed' },
+    ]);
+  });
+
   it('执行先确认，确认了才发 apply，起跑后存下这次的模板', async () => {
     const seen = confirmWith(true);
     const server = organizeServer();

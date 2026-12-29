@@ -55,6 +55,7 @@ export interface OrganizeData extends OrganizeJob {
 export interface OrganizePlanRow { current_path: string; target_path: string; action: string }
 
 export interface OrganizePlan {
+  token?: string;
   path?: string;
   counts: { change?: number; unchanged?: number; [key: string]: number | undefined };
   reasons: Record<string, number>;
@@ -69,7 +70,7 @@ export interface OrganizePlan {
 export interface OrganizeRequest { location: string; file_template: string; dir_template: string; path: string }
 
 /** 执行还是回滚。两条都起同一个后台任务，结果落在同一格里。 */
-export type OrganizeCommand = { kind: 'apply'; request: OrganizeRequest } | { kind: 'rollback' };
+export type OrganizeCommand = { kind: 'apply'; request: OrganizeRequest; token?: string } | { kind: 'rollback'; batch?: string };
 
 export const fetchOrganize = (signal?: AbortSignal) =>
   apiGet<OrganizeData>(`${ORGANIZE_URL}?${new URLSearchParams({ language: interfaceLanguage })}`, signal);
@@ -85,8 +86,8 @@ export const pickOrganizeFolder = async (initial: string) => ({ path: await pick
   body => apiSend<FolderReply>(PICK_FOLDER_URL, body)) });
 
 export const startOrganize = (command: OrganizeCommand) => command.kind === 'apply'
-  ? apiSend<OrganizeJob>(ORGANIZE_APPLY_URL, { ...command.request, confirm: true })
-  : apiSend<OrganizeJob>(ORGANIZE_ROLLBACK_URL, { confirm: true });
+  ? apiSend<OrganizeJob>(ORGANIZE_APPLY_URL, { ...command.request, confirm: true, token: command.token })
+  : apiSend<OrganizeJob>(ORGANIZE_ROLLBACK_URL, { confirm: true, batch: command.batch });
 
 /** 确认执行的那一刻存下模板：下次进这一页看到的是自己上次执行用的那两行，而不是又一次
  *  空框。预览不存，试过又放弃的模板不会顶掉上一次的。存不进去不该挡住已经起跑的整理，所以失败不报。 */

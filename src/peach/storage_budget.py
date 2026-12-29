@@ -19,8 +19,8 @@ import time
 
 from filelock import FileLock
 
-from . import interface_text
-from .fsutil import atomic_write_text
+from . import interface_text, native_stream
+from .fsutil import atomic_write_text, cache_paths_safe
 from .jobs import DiskSpaceDenied
 from .platform import system_volume
 from .user_messages import UserFacingError, UserOSError, UserValueError, nested_message
@@ -592,6 +592,8 @@ def _measure_part(config, policy, part) -> dict:
 
 
 def reserve_bytes(policy, total):
+    if module := native_stream.extension():
+        return module.cleanup_reserve(policy.enabled, policy.minimum_free_gib, total)
     if not policy.enabled:
         return 0
     return policy.minimum_free_gib * GIB if policy.minimum_free_gib else max(GIB, min(40 * GIB, total // 20))
@@ -689,6 +691,16 @@ def _rebuildable(config):
                 yield 2, path, info, True
 
 
+def _eviction_order(config, recent):
+    entries = list(_rebuildable(config))
+    if module := native_stream.extension():
+        keys = [(i, tier, info.st_mtime, os.path.normcase(str(path)))
+                for i, (tier, path, info, _) in enumerate(entries)]
+        return (entries[i] for i in module.cleanup_cache_order(keys, recent))
+    return sorted((entry for entry in entries if entry[2].st_mtime < recent),
+                  key=lambda entry: (entry[0], entry[2].st_mtime, entry[1]))
+
+
 def _clean_rebuildable(config, needed):
     """分层、层内按修改时间从旧到新删，凑够 `needed` 字节为止。
 
@@ -698,16 +710,18 @@ def _clean_rebuildable(config, needed):
     from .previews import _generate_lock
     freed = 0
     recent = time.time() - RECENT_SECONDS
-    for _, _, path, thumbnail in sorted((tier, info.st_mtime, path, thumbnail)
-                                        for tier, path, info, thumbnail in _rebuildable(config)
-                                        if info.st_mtime < recent):
+    for _, path, observed, thumbnail in _eviction_order(config, recent):
         if freed >= needed:
             break
         lock = _generate_lock(path) if thumbnail else None
         if lock is not None and not lock.acquire(blocking=False):
             continue
         try:
+            if not cache_paths_safe(path):
+                continue
             current = path.stat(follow_symlinks=False)
+            if not os.path.samestat(current, observed) or current.st_mtime_ns != observed.st_mtime_ns:
+                continue
             amount = allocated_bytes(path, current) if current.st_nlink == 1 else 0
             path.unlink()
             freed += amount

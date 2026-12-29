@@ -32,6 +32,20 @@
 
 FFprobe 和 FFmpeg 沿用 Peach 选择的工具。Tokio 负责子进程、并发排空管道和超时。Serde 与 serde_json 处理有限长的请求和回执，保留浮点往返精度。image 只启用 JPEG，限制尺寸和解码内存，避免把损坏帧当成功。regex-automata 匹配原有的色彩错误类别。这里不引入通用 HTTP 服务、第二套数据库或 FFmpeg 原生链接。取舍见 [ADR-0198](../adr/0198-native-media-worker.md)。
 
+本地直放通过 [目录句柄](https://crates.io/crates/cap-std) 限制文件访问范围，Windows 用 winapi-util 从打开的句柄提取卷号和文件编号。PyO3 和 pyo3-build-config 仅供过渡扩展绑定与链接使用。选择 CPython 3.14 的稳定 ABI，便于与现有 Windows 包一起部署。检查安装目录中的扩展、目标平台许可和加载路径。最终原生宿主直接使用 `peach-read`，届时移除绑定和构建依赖。取舍见 [ADR-0199](../adr/0199-native-direct-playback.md)。
+
+[图片处理](../adr/0200-native-picture-cache.md) 复用锁定的 image 0.25.9，按需开启 JPEG、PNG、GIF、BMP 和 WebP。原产品的有损 WebP 需要保留质量参数与编码方法，image 的无损写入器无法设置这两项。webpx 0.5.1 仅开启标准库和编码，构建使用 libwebp-sys 0.14.5 随附的 C 源码。打包检查上游许可、专利授权和封装库许可。升级时重新核对锁定源码、目标平台构建和许可文本，运行原生内存检查。
+
+[原生播放](../adr/0201-native-playback.md) 复用现有 peach-read 与 Tokio 1.54.2，启用 sync 以发送一次性取消信号。沿用现有 FFmpeg 和 FFprobe，未新增外部编码器、分发包或常驻进程。
+
+字幕解码沿用参考工程锁定的 [encoding_rs 0.8.44](https://crates.io/crates/encoding_rs/0.8.44)。严格解码拒绝无法映射的字节，补齐原有 GBK、Big5、Shift_JIS 对未分配区间与标点的处理。时间戳与样式复用现有 regex-automata 0.4.19。两者均可在目标平台直接编译，无需安装系统编解码器或启动其他服务。随包声明同时收录实现和 WHATWG 数据许可。
+
+静态 DASH 网格使用参考工程锁定的 [roxmltree 0.21.3](https://crates.io/crates/roxmltree/0.21.3)（MIT 或 Apache-2.0）。直接解析命名空间，限制文档大小和节点数，关闭 DTD 和外部解析。复用已有 Serde 读取本地 Jellyfin 数据。
+
+外部播放器沿用 HMAC-SHA-256，使用 RustCrypto 的 hmac 0.13.0 与参考工程同版 sha2 0.11.3（MIT 或 Apache-2.0）。关闭 sha2 默认特性。沿用原实例密钥和消息格式，直接调用库的校验接口，不额外启动服务。
+
+实体图沿用相同的目录权限与图像依赖。启用 image 已有的 ICO 读取功能以测量厂牌图标。peach-picture 复用 peach-read 按目录句柄打开图片与类型旁车，不增加第三方依赖。
+
 ## 许可证兼容
 
 Peach 以 AGPL-3.0-or-later 发布。现行做法：

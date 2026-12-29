@@ -28,6 +28,7 @@ from .http import HttpRequest, HttpxTransport
 from .scripting import HostLimiter, USER_AGENT, host_under, hostname_of
 from .fsutil import atomic_write_text
 from .metadata import RelayableError
+from . import native_stream
 from .user_messages import UserValueError
 from .western_artwork import SCENE_SOURCE, SITES as WESTERN_SCENE_SITES
 from . import western_catalog, western_tpdb
@@ -225,6 +226,15 @@ def paused_until(root: Path, source: str) -> float:
     return until if until > time.time() else 0.0
 
 
+def _cooldown(now, blocks, limit, retry=None):
+    blocks = min(max(int(blocks), 0), 2**32 - 1)
+    if module := native_stream.extension():
+        return module.source_cooldown(now, blocks, FIRST_BLOCKED_PAUSE, limit, retry)
+    if retry is not None:
+        return now + max(0.0, retry), blocks
+    return now + min(FIRST_BLOCKED_PAUSE * 2 ** min(blocks, 63), limit), min(2**32 - 1, blocks + 1)
+
+
 def pause_source(root: Path, source: str, *, refused: bool = False,
                  retry_after: float | None = None, via: str = VIA_HTTP) -> float:
     """按现成的两档把来源停下，返回冷却到几点。
@@ -235,13 +245,10 @@ def pause_source(root: Path, source: str, *, refused: bool = False,
     冷却细档（`SourceTransport.hold`）都从这里进，与 `SourceTransport` 读写同一份记录。
     `via` 是这次请求走的路；记录是另一条路写下的，就从第一档重新数。
     """
-    until, blocks = _state_for(root, source, via)
-    if refused:
-        blocks += 1
-        limit = SOURCES.get(source, {}).get("blocked_pause") or 24 * 3600
-        until = time.time() + min(FIRST_BLOCKED_PAUSE * 2 ** (blocks - 1), limit)
-    else:
-        until = time.time() + max(0.0, float(retry_after if retry_after is not None else 900))
+    _, blocks = _state_for(root, source, via)
+    limit = SOURCES.get(source, {}).get("blocked_pause") or 24 * 3600
+    retry = None if refused else float(retry_after if retry_after is not None else 900)
+    until, blocks = _cooldown(time.time(), blocks, limit, retry)
     _pause(cooldown_path(root, source), until, blocks, via)
     return until
 
@@ -400,6 +407,12 @@ def _save_api_key(root, source, values, body):
 def describe(root: Path, source: str) -> dict:
     values = values_for(root, source)
     until = paused_until(root, source)
+    if module := native_stream.extension():
+        flags = module.source_public(source, values.get("network") == "direct",
+                                     bool(values.get("cookie") or values.get("cookies_text")),
+                                     until, bool(values.get("api_key")) if source in KEY_SOURCES else None)
+        return {"source": source, **coded("label", SOURCES[source]["label"]),
+                "login": SOURCES[source]["login"], "accepts_cookie": bool(SOURCES[source].get("cookie")), **flags}
     key_status = {"accepts_api_key": True, "api_key_saved": bool(values.get("api_key"))} if source in KEY_SOURCES else {}
     return {"source": source, **coded("label", SOURCES[source]["label"]),
             "login": SOURCES[source]["login"], "accepts_cookie": bool(SOURCES[source].get("cookie")),
@@ -520,12 +533,27 @@ def _javdb_login_required(response, requested_url: str) -> bool:
 def _rate_limit_until(retry_after: str, now: float) -> float:
     """Retry-After 支持秒数和 HTTP 日期，缺失时按 15 分钟冷却。"""
     try:
-        return now + max(0, int(retry_after))
-    except ValueError:
+        return _cooldown(now, 0, 0, max(0, int(retry_after)))[0]
+    except (ValueError, OverflowError):
         try:
             return parsedate_to_datetime(retry_after).timestamp()
         except (ValueError, TypeError, OverflowError):
             return now + 900
+
+
+def _redirect_headers(request, status, https, allowed, cross_origin):
+    if module := native_stream.extension():
+        try:
+            strip, get = module.source_redirect(https, allowed, cross_origin, status, list(request.headers))
+        except ValueError as error:
+            raise UserValueError(str(error)) from error
+        return {k: v for i, (k, v) in enumerate(request.headers.items()) if i not in strip}, get
+    if not https:
+        raise UserValueError("errors.scrapingAccess.redirectNotHttps")
+    if not allowed:
+        raise UserValueError("errors.scrapingAccess.redirectOutsideSource")
+    private = {"cookie", "authorization", "host", "apikey", "proxy-authorization"}
+    return {k: v for k, v in request.headers.items() if not cross_origin or k.lower() not in private}, status == 303
 
 
 class SourceTransport:
@@ -597,28 +625,28 @@ class SourceTransport:
                 return response
             target = urljoin(request.url, response.headers["location"])
             target_url = urlsplit(target)
-            if target_url.scheme != "https":
-                raise UserValueError("errors.scrapingAccess.redirectNotHttps")
-            if self.redirect_hosts is not None and target_url.hostname not in self.redirect_hosts:
-                raise UserValueError("errors.scrapingAccess.redirectOutsideSource")
+            cross_origin = target_url.netloc != urlsplit(request.url).netloc
+            allowed = self.redirect_hosts is None or target_url.hostname in self.redirect_hosts
+            headers, get = _redirect_headers(request, response.status, target_url.scheme == "https",
+                                             allowed and target_url.username is None, cross_origin)
             if self._javdb_fallback_request(request) and sends_cookie("javdb") and not _javdb_web_url(target):
                 raise UserValueError("errors.scrapingAccess.redirectOutsideSource")
-            cross_origin = target_url.netloc != urlsplit(request.url).netloc
             module = KEY_SOURCES.get(source_for(request.url))
             if module is not None:
                 keyed = any(k.lower() in {"apikey", "authorization"} for k in request.headers)
                 if (keyed and cross_origin) or not module.allowed_image_url(target):
                     raise UserValueError("errors.westernCatalog.redirect", {"source": module.LABEL})
-            headers = {k: v for k, v in request.headers.items()
-                       if not cross_origin or k.lower() not in {"cookie", "authorization", "host"}}
-            request = HttpRequest("GET" if response.status == 303 else request.method,
-                                  target, headers, None if response.status == 303 else request.body)
+            request = HttpRequest("GET" if get else request.method, target, headers, None if get else request.body)
         raise UserValueError("errors.scrapingAccess.tooManyRedirects")
 
     def exhausted(self) -> str:
         """本趟预算到顶时返回那一句说明的 code（`BUDGET_SPENT` 的值），没到顶返回空串。
 
         到顶之后这个传输再也发不出请求，调用方据此整趟停下，不必逐项去撞同一句话。"""
+        if module := native_stream.extension():
+            left = self.deadline - time.monotonic() if self.deadline else None
+            kind = module.source_budget((self.requests, self.bytes), (self.max_requests, self.max_bytes), left)
+            return BUDGET_SPENT[kind] if kind else ''
         if self.max_requests and self.requests >= self.max_requests:
             return BUDGET_SPENT['requests']
         if self.deadline and self.deadline <= time.monotonic():
@@ -675,8 +703,7 @@ class SourceTransport:
         blocked_pause = SOURCES.get(source or "", {}).get("blocked_pause")
         if response.status == 403 and blocked_pause and not (
                 self._javdb_fallback_request(request) and _javdb_login_required(response, request.url)):
-            blocks += 1
-            until = time.time() + min(FIRST_BLOCKED_PAUSE * 2 ** (blocks - 1), blocked_pause)
+            until, blocks = _cooldown(time.time(), blocks, blocked_pause)
             _pause(cooldown, until, blocks, via)
             # 裸 403 分不清原因：请求太频繁、出口被拦，或贴过的 Cookie（`cf_clearance`）过期都会这样回。
             # 只在这次真带了 Cookie 时把它列为可能之一，没带就不让人去贴；要登录、要过验证各有自己的报错。
@@ -721,9 +748,9 @@ class SourceTransport:
             _pause(cooldown, time.time() + FIRST_BLOCKED_PAUSE, blocks, via)
             raise SourceRefused("errors.scrapingAccess.geoRestricted",
                                 {"label": label, "minutes": FIRST_BLOCKED_PAUSE // 60}, reason.value)
-        blocks += 1
         limit = SOURCES.get(source or "", {}).get("blocked_pause") or 24 * 3600
-        _pause(cooldown, time.time() + min(FIRST_BLOCKED_PAUSE * 2 ** (blocks - 1), limit), blocks, via)
+        until, blocks = _cooldown(time.time(), blocks, limit)
+        _pause(cooldown, until, blocks, via)
         raise SourceRefused("errors.scrapingAccess.ipBanned", {"label": label}, reason.value)
 
     def hold(self, source: str, action: str) -> None:

@@ -4,7 +4,10 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+import shutil
 import struct
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -14,8 +17,8 @@ from pathlib import Path
 from filelock import FileLock
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from .avatar_face import FaceProbe, drop_sidecar, write_sidecar
-from .fsutil import atomic_write_bytes
+from .avatar_face import FaceProbe, sidecar_path, write_sidecar
+from .fsutil import atomic_write_bytes, cache_paths_safe
 from . import interface_text
 from .images import CROP_JPEG_QUALITY
 from .user_messages import UserFacingError
@@ -94,17 +97,27 @@ class AvatarProvenance:
 
 def inspect_avatar(data: bytes) -> InspectedAvatar | None:
     """完整解码可保存的头像，按字节确定格式和尺寸。"""
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            width, height = image.size
-            image_format = (image.format or "").upper()
-            if image_format not in SUPPORTED_FORMATS:
+    from . import native_stream, picture
+
+    module = native_stream.extension()
+    with picture.DECODE_SLOTS:
+        if module is not None and isinstance(data, bytes) and len(data) <= module.thumbnail_limit():
+            inspected = module.inspect_avatar(data)
+            if inspected is None:
                 return None
-            image.verify()
-        with Image.open(io.BytesIO(data)) as image:
-            image.load()
-    except (OSError, SyntaxError, ValueError, EOFError, struct.error, Image.DecompressionBombError):
-        return None
+            width, height, image_format = inspected
+        else:
+            try:
+                with Image.open(io.BytesIO(data)) as image:
+                    width, height = image.size
+                    image_format = (image.format or "").upper()
+                    if image_format not in SUPPORTED_FORMATS:
+                        return None
+                    image.verify()
+                with Image.open(io.BytesIO(data)) as image:
+                    image.load()
+            except (OSError, SyntaxError, ValueError, EOFError, struct.error, Image.DecompressionBombError):
+                return None
     media = SUPPORTED_FORMATS.get(image_format)
     if media is None:
         return None
@@ -134,6 +147,60 @@ def file_sha256(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+class UserAvatarKept(OSError):
+    """A manual selection won while an automatic request was in flight."""
+
+
+def _avatar_files(image: Path) -> tuple[Path, Path, Path, Path]:
+    return image, Path(f"{image}.ct"), sidecar_path(image), Path(f"{image}.provenance.json")
+
+
+def _check_replacement(destination: Path, provenance: dict) -> None:
+    from . import native_stream
+
+    if not destination.exists():
+        return
+    try:
+        previous = json.loads(Path(f"{destination}.provenance.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        previous = {}
+    except ValueError:
+        previous = None
+    manual = not isinstance(previous, dict) or previous.get("user_selected") is True
+    selected = provenance.get("user_selected") is True
+    module = native_stream.extension()
+    allowed = module.avatar_replace(manual, selected) if module is not None else selected or not manual
+    if not allowed:
+        raise UserAvatarKept("manual avatar retained")
+
+
+def _publish_avatar(staged: Path, destination: Path) -> None:
+    targets = _avatar_files(destination)
+    if not cache_paths_safe(*targets):
+        raise OSError("redirected avatar")
+    saved = staged.parent / "previous"
+    saved.mkdir()
+    for path in targets:
+        if path.exists():
+            shutil.copy2(path, saved / path.name)
+    changed = []
+    try:
+        for source, path in zip(_avatar_files(staged), targets, strict=True):
+            if source == sidecar_path(staged) and not source.exists():
+                path.unlink(missing_ok=True)
+            else:
+                os.replace(source, path)
+            changed.append(path)
+    except BaseException:
+        for path in reversed(changed):
+            prior = saved / path.name
+            if prior.exists():
+                os.replace(prior, path)
+            else:
+                path.unlink(missing_ok=True)
+        raise
+
+
 def install_entity_avatar(avatar_root: Path, kind: str, entity_id: int, body: bytes,
                           content_type: str, provenance: dict,
                           face: dict | None = None, *, probe_face: bool = True) -> Path:
@@ -150,22 +217,29 @@ def install_entity_avatar(avatar_root: Path, kind: str, entity_id: int, body: by
     """
     from .previews import entity_image_key
 
-    destination = avatar_root / f"{entity_image_key(kind, entity_id)}.img"
+    destination = avatar_root.absolute() / f"{entity_image_key(kind, entity_id)}.img"
+    lock = destination.with_suffix(".install.lock")
+    if not cache_paths_safe(lock, *_avatar_files(destination)):
+        raise OSError("redirected avatar")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with FileLock(destination.with_suffix('.install.lock'), timeout=30):
-        atomic_write_bytes(destination, body)
-        Path(f"{destination}.ct").write_text(content_type, encoding="utf-8")
-        record = FaceProbe()(destination) if probe_face and face is None else face
-        if record:
-            write_sidecar(destination, record)
-        else:
-            drop_sidecar(destination)
-        Path(f"{destination}.provenance.json").write_text(
-            json.dumps({**provenance,
-                        "imported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                        "purpose": "local performer identity cache"},
-                       ensure_ascii=False, indent=2),
-            encoding="utf-8")
+    with FileLock(lock, timeout=30):
+        if not cache_paths_safe(*_avatar_files(destination)):
+            raise OSError("redirected avatar")
+        _check_replacement(destination, provenance)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+            staged = Path(folder) / destination.name
+            staged.write_bytes(body)
+            Path(f"{staged}.ct").write_text(content_type, encoding="utf-8")
+            record = FaceProbe()(staged) if probe_face and face is None else face
+            if record:
+                write_sidecar(staged, record)
+            Path(f"{staged}.provenance.json").write_text(
+                json.dumps({**provenance,
+                            "imported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                            "purpose": "local performer identity cache"},
+                           ensure_ascii=False, indent=2),
+                encoding="utf-8")
+            _publish_avatar(staged, destination)
     return destination
 
 

@@ -9,7 +9,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from . import distribution, playback_tracking as tracking
+from . import distribution, native_stream, playback_tracking as tracking
 from .media import bounded_normalized_path
 from .user_messages import UserValueError
 
@@ -79,6 +79,36 @@ def _tracked_command(key: str, program: str, path: Path) -> tuple[list[str], Cal
     return None
 
 
+def _native_open(module, path, key, program, track, extra_args):
+    mac = sys.platform == 'darwin'
+    address = loopback = None
+    if track and (key == 'mpv' or key == 'iina' and mac):
+        address = tracking.mpv_address(secrets.token_hex(12))
+    elif track and key == 'vlc' and not mac:
+        loopback = tracking.free_port(), secrets.token_urlsafe(18)
+    mode, command = module.player_command(key, mac, program, address, loopback)
+    if mode == 'association':
+        os.startfile(str(path), 'open')
+        return False
+    if mode == 'open':
+        subprocess.run([*command, str(path)], check=True, timeout=10, capture_output=True)
+        return False
+    if mode == 'track':
+        if mac:
+            command[0] = str(Path(command[0]))
+        command.extend(extra_args)
+    process = subprocess.Popen([*command, str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, cwd=str(Path(command[0]).parent))
+    if mode == 'process':
+        return False
+
+    def connect():
+        if address:
+            return tracking.MpvProbe(tracking.connect_mpv(address))
+        return tracking.VlcProbe(*loopback, path.name)
+    return track(connect, lambda: process.poll() is None)
+
+
 def open_media(path: Path, player: str = 'default', *, track: Track | None = None,
                extra_args: Sequence[str] = ()) -> bool:
     """打开文件；`track` 给了且播放器能回报进度时接上跟踪，返回是否接上。
@@ -91,6 +121,8 @@ def open_media(path: Path, player: str = 'default', *, track: Track | None = Non
     if player != 'default' and chosen is None:
         raise UserValueError("errors.localPlayback.playerMissing")
     program = chosen[1] if chosen else None
+    if (module := native_stream.extension()) is not None:
+        return _native_open(module, path, player, program, track, extra_args)
     tracked = _tracked_command(player, program, path) if program and track else None
     if tracked:
         command, connect = tracked
@@ -117,7 +149,10 @@ def open_custom_media(path: Path) -> bool:
         valid = program.suffix.lower() == '.exe' and program.is_file()
     if not program.is_absolute() or not valid:
         raise UserValueError("errors.localPlayback.invalidCustomPlayer")
-    _open_untracked(path, str(program))
+    if (module := native_stream.extension()) is not None:
+        _native_open(module, path, 'custom', str(program), None, ())
+    else:
+        _open_untracked(path, str(program))
     return True
 
 
@@ -126,7 +161,9 @@ def _media_path(path: Path) -> Path:
         raise UserValueError("errors.localPlayback.deploymentUnsupported")
     from . import media_io
     path = bounded_normalized_path(path)
-    if (not isinstance(path, Path) or path.suffix.lower() not in FILE_EXTENSIONS
+    module = native_stream.extension()
+    if (not isinstance(path, Path)
+            or not (module.player_file(path) if module else path.suffix.lower() in FILE_EXTENSIONS)
             or not media_io.bounded(media_io.mount_key(path), path.is_file)):
         raise UserValueError("errors.localPlayback.fileUnsupported")
     return path

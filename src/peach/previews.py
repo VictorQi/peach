@@ -7,15 +7,13 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
-from .smb_media import input_url, SmbResource
-from contextlib import nullcontext
+from .smb_media import input_url
 
-from PIL import Image, ImageOps
+from PIL import Image
 
-from . import brand_marks, artifact_rules, upgrade_rules
+from . import brand_marks, artifact_rules, native_media, native_stream, picture, upgrade_rules
 from .ffmpeg import FFmpegResolver
 from .fsutil import atomic_path
-from .media import normalized_path
 from .metadata import RelayableError
 from .repository import LedgerRepository
 
@@ -122,6 +120,24 @@ def relink_logo_files(old_name: str, new_name: str, logo_root: Path
 ENTITY_IMAGE_KINDS = ("performer", "studio", "creator", "series", "agency")
 
 
+def _stored_type(path: Path, default: str) -> str:
+    """未构建原生扩展的源码安装仍可读取旧图。损坏的旁车不能成为响应头。"""
+    sidecar = Path(str(path) + ".ct")
+    if not sidecar.is_file() or sidecar.is_symlink():
+        return default
+    with sidecar.open("rb") as file:
+        data = file.read(4097)
+    if len(data) <= 4096:
+        mime = data.decode("utf-8", errors="replace").strip().split(";")[0].strip().lower()
+        if mime in brand_marks.CONTENT_TYPES.values() or mime in {"image/vnd.microsoft.icon", "image/jpg", "image/tiff"}:
+            return mime
+    try:
+        with Image.open(path) as image:
+            return Image.MIME.get(image.format, default)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return default
+
+
 def entity_image_key(kind: str, entity_id: int) -> str:
     """实体图的落盘名。
 
@@ -183,7 +199,6 @@ class PreviewService:
         if artifact_rules.current(destination, source=source):
             return destination
         ffmpeg = self._ffmpeg()
-        col, row = cell % 3, cell // 3
         self.poster_root.mkdir(parents=True, exist_ok=True)
         with _generate_lock(destination):
             source = self._snapshot(asset_id)
@@ -191,16 +206,31 @@ class PreviewService:
                 return destination
             stamp = artifact_rules.fingerprint(source)
             with atomic_path(destination) as temporary:
-                self._run([
-                    str(ffmpeg), "-y", "-v", "error", "-i", input_url(source),
-                    "-vf", f"crop=iw/3:ih/3:iw/3*{col}:ih/3*{row},scale='min(640,iw)':-2",
-                    "-q:v", "4", str(temporary),
-                ])
+                self._poster_cell(ffmpeg, source, cell, temporary)
                 if stamp != artifact_rules.fingerprint(source):
                     raise _unavailable('snapshotChanged')
             if not artifact_rules.remember(destination, source=source, source_fingerprint=stamp):
                 raise _unavailable('snapshotChanged')
         return destination
+
+    def _poster_cell(self, ffmpeg: Path, source: Path, cell: int, temporary: Path) -> None:
+        worker = native_media.executable() if ffmpeg.is_absolute() else None
+        if worker is not None:
+            try:
+                native_media.poster(worker, ffmpeg, self.snapshot_root, source, cell, temporary)
+            except InterruptedError:
+                raise
+            except (OSError, ValueError, subprocess.TimeoutExpired, native_media.WorkerError) as exc:
+                from .error_reporting import subprocess_failure
+                subprocess_failure('preview', tool=str(ffmpeg), error=exc, timeout_seconds=30)
+                raise _unavailable("ffmpegFailed") from exc
+            return
+        col, row = cell % 3, cell // 3
+        self._run([
+            str(ffmpeg), "-y", "-v", "error", "-i", input_url(source),
+            "-vf", f"crop=iw/3:ih/3:iw/3*{col}:ih/3*{row},scale='min(640,iw)':-2",
+            "-q:v", "4", str(temporary),
+        ])
 
     def avatar(self, asset_id: int) -> Path:
         destination = self.avatar_root / f"{asset_id}.jpg"
@@ -215,49 +245,63 @@ class PreviewService:
             return destination
         ffmpeg = self._ffmpeg()
         self.avatar_root.mkdir(parents=True, exist_ok=True)
-        candidates: list[tuple[Path, float]] = []
         with _generate_lock(destination):
             source = self._snapshot(asset_id)
             if artifact_rules.current(destination, source=source):
                 return destination
             stamp = artifact_rules.fingerprint(source)
-            try:
-                for col, row in ((1, 1), (0, 0), (1, 2), (2, 0), (0, 2), (2, 2)):
-                    temporary = destination.with_name(f"{destination.stem}.{col}{row}.tmp.jpg")
-                    self._run([
-                        str(ffmpeg), "-y", "-v", "error", "-i", input_url(source),
-                        "-vf", f"crop=iw/3:ih/3:iw/3*{col}:ih/3*{row},"
-                               "scale=160:160:force_original_aspect_ratio=increase,crop=160:160",
-                        "-q:v", "4", str(temporary),
-                    ])
-                    try:
-                        raw = subprocess.run(
-                            [str(ffmpeg), "-v", "error", "-i", str(temporary), "-vf", "scale=1:1",
-                             "-f", "rawvideo", "-pix_fmt", "gray", "-"],
-                            capture_output=True, timeout=20, check=False,
-                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-                        ).stdout
-                    except (OSError, subprocess.TimeoutExpired):
-                        raw = b""
-                    brightness = float(raw[0]) if raw else 0.0
-                    candidates.append((temporary, brightness))
-                    if brightness >= 60:
-                        break
-                if not candidates:
-                    raise _unavailable("avatarFailed")
-                best, brightness = max(candidates, key=lambda item: item[1])
-                if brightness < 12:
-                    raise _unavailable("snapshotTooDark")
+            with atomic_path(destination) as temporary:
+                self._avatar_crop(ffmpeg, source, temporary)
                 if stamp != artifact_rules.fingerprint(source):
                     raise _unavailable('avatarSnapshotChanged')
-                os.replace(best, destination)
-                if not artifact_rules.remember(destination, source=source, source_fingerprint=stamp):
-                    raise _unavailable('avatarSnapshotChanged')
-            finally:
-                for path, _ in candidates:
-                    if path.exists() and path != destination:
-                        path.unlink(missing_ok=True)
+            if not artifact_rules.remember(destination, source=source, source_fingerprint=stamp):
+                raise _unavailable('avatarSnapshotChanged')
         return destination
+
+    def _avatar_crop(self, ffmpeg: Path, source: Path, output: Path) -> None:
+        worker = native_media.executable() if ffmpeg.is_absolute() else None
+        if worker is not None:
+            try:
+                bright = native_media.avatar(worker, ffmpeg, self.snapshot_root, source, output)
+            except InterruptedError:
+                raise
+            except (OSError, ValueError, subprocess.TimeoutExpired, native_media.WorkerError) as exc:
+                from .error_reporting import subprocess_failure
+                subprocess_failure('preview', tool=str(ffmpeg), error=exc, timeout_seconds=300)
+                raise _unavailable('ffmpegFailed') from exc
+            if not bright:
+                raise _unavailable('snapshotTooDark')
+            return
+        candidates: list[tuple[Path, float]] = []
+        try:
+            for col, row in ((1, 1), (0, 0), (1, 2), (2, 0), (0, 2), (2, 2)):
+                temporary = output.with_name(f"{output.stem}.{col}{row}.tmp.jpg")
+                self._run([
+                    str(ffmpeg), "-y", "-v", "error", "-i", input_url(source),
+                    "-vf", f"crop=iw/3:ih/3:iw/3*{col}:ih/3*{row},"
+                           "scale=160:160:force_original_aspect_ratio=increase,crop=160:160",
+                    "-q:v", "4", str(temporary),
+                ])
+                try:
+                    raw = subprocess.run(
+                        [str(ffmpeg), "-v", "error", "-i", str(temporary), "-vf", "scale=1:1",
+                         "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                        capture_output=True, timeout=20, check=False,
+                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                    ).stdout
+                except (OSError, subprocess.TimeoutExpired):
+                    raw = b""
+                brightness = float(raw[0]) if raw else 0.0
+                candidates.append((temporary, brightness))
+                if brightness >= 60:
+                    break
+            best, brightness = max(candidates, key=lambda item: item[1])
+            if brightness < 12:
+                raise _unavailable("snapshotTooDark")
+            os.replace(best, output)
+        finally:
+            for path, _ in candidates:
+                path.unlink(missing_ok=True)
 
     def logo(self, studio: str, variant: str = "") -> tuple[Path, str]:
         """厂牌标识；`variant` 只在这个厂牌真的存了两份时才分岔。
@@ -271,6 +315,14 @@ class PreviewService:
         safe = logo_key(studio)
         if not safe:
             raise _unavailable("emptyStudio")
+        if (module := native_stream.extension()) is not None:
+            try:
+                found = module.logo(self.logo_root, self.marks_root, safe, variant, RING_MIN_EDGE)
+            except (OSError, ValueError) as exc:
+                raise _unavailable("logoUnavailable") from exc
+            if found is None:
+                raise _unavailable("logoUnavailable")
+            return Path(found[0]), found[1]
         listing = list(self.logo_root.iterdir()) if self.logo_root.is_dir() else []
         if variant == LOGO_RING:
             variant = self._ring_variant(listing, safe)
@@ -320,23 +372,18 @@ class PreviewService:
         candidates = [self.logo_root / name]
         candidates.extend(path for path in listing if path.name.lower() == name.lower())
         for path in candidates:
-            if path.is_file():
+            if path.is_file() and not path.is_symlink():
                 return path
         # 内置资源带真实扩展名（`Attackers.png`），缓存名是 `Attackers.img`，所以按主名找。
         stem = name[:-len(".img")] if name.endswith(".img") else name
-        return brand_marks.find(stem, self.marks_root)
+        builtin = brand_marks.find(stem, self.marks_root)
+        return builtin if builtin and not builtin.is_symlink() else None
 
     def _logo_content_type(self, path: Path) -> str:
         """落盘时记在 `.ct` 边车里的类型；没有边车按 ico 处理，和加边车之前一致。"""
-        sidecar = Path(str(path) + ".ct")
-        if sidecar.is_file():
-            detected = sidecar.read_text(encoding="utf-8").strip().split(";")[0]
-            if detected:
-                return detected
-        # 内置资源不带 `.ct`：扩展名是落盘时按字节嗅探定的，反查得到的类型和字节一致。
         if path.suffix.lower() in brand_marks.CONTENT_TYPES:
             return brand_marks.content_type(path)
-        return "image/x-icon"
+        return _stored_type(path, "image/x-icon")
 
     def _logo_clarity(self, path: Path) -> tuple[int, int]:
         """(是否矢量, 像素量)。矢量放多大都清晰，排在所有位图前面。
@@ -370,22 +417,28 @@ class PreviewService:
         """返回已缓存的高清实体图；抓取与版权溯源由离线导入任务负责。"""
         if kind not in ENTITY_IMAGE_KINDS:
             raise _unavailable("invalidEntityKind")
-        path = self.avatar_root / f"{entity_image_key(kind, entity_id)}.img"
-        if not path.is_file():
-            raise _unavailable("entityImageUnavailable")
-        content_type = "image/jpeg"
-        sidecar = Path(str(path) + ".ct")
-        if sidecar.is_file():
-            detected = sidecar.read_text(encoding="utf-8").strip().split(";")[0]
-            content_type = detected or content_type
-        return path, content_type
+        key = entity_image_key(kind, entity_id)
+        path = self.avatar_root / f"{key}.img"
+        if (module := native_stream.extension()) is not None:
+            try:
+                mime = module.entity_image(self.avatar_root, key)
+            except (OSError, ValueError) as exc:
+                raise _unavailable("entityImageUnavailable") from exc
+            if mime is not None:
+                return path, mime
+        elif path.is_file() and not path.is_symlink():
+            return path, _stored_type(path, "image/jpeg")
+        raise _unavailable("entityImageUnavailable")
 
     def _snapshot(self, asset_id: int) -> Path:
         asset = self.repository.media_asset(asset_id)
         if asset is None or not asset.snapshot_path:
             raise _unavailable("snapshotUnavailable")
-        path = normalized_path(asset.snapshot_path)
-        if not (path == self.snapshot_root or self.snapshot_root in path.parents) or not path.is_file():
+        try:
+            path = Path(os.path.realpath(asset.snapshot_path, strict=True))
+        except (OSError, ValueError):
+            raise _unavailable("snapshotUnavailable") from None
+        if self.snapshot_root not in path.parents or not path.is_file():
             raise _unavailable("snapshotUnavailable")
         return path
 
@@ -503,18 +556,9 @@ class PhotoThumbnailService:
             if artifact_rules.current(destination, source=source):
                 return destination
             try:
-                stamp = artifact_rules.fingerprint(source)
-                with atomic_path(destination) as temporary:
-                    with (source.open() if isinstance(source, SmbResource) else nullcontext(source)) as readable, Image.open(readable) as opened:
-                        image = ImageOps.exif_transpose(opened)
-                        if image.mode not in {"RGB", "L"}:
-                            image = image.convert("RGB")
-                        image.thumbnail((self.width, self.width * 8), Image.LANCZOS)
-                        image.save(temporary, "JPEG", quality=82, optimize=True)
-                    if stamp != artifact_rules.fingerprint(source):
-                        raise _unavailable('photoChanged')
-                if not artifact_rules.remember(destination, source=source, source_fingerprint=stamp):
-                    raise _unavailable('photoChanged')
+                picture.publish_thumbnail(source, destination, self.width)
+            except picture.SourceChanged as exc:
+                raise _unavailable('photoChanged') from exc
             except (OSError, ValueError, Image.DecompressionBombError) as exc:
                 raise _unavailable("photoThumbnailFailed") from exc
         return destination
@@ -527,7 +571,6 @@ ENTITY_THUMB_EDGE = 640
 
 #: 派生图的格式与画质。索引页一屏 120 格，实测 182 张抽样：原件均 159 KB，
 #: 这一档均 26.7 KB，一屏从 18.7 MB 降到 3.1 MB。
-ENTITY_THUMB_FORMAT = "WEBP"
 ENTITY_THUMB_TYPE = "image/webp"
 ENTITY_THUMB_QUALITY = 80
 
@@ -613,20 +656,7 @@ class DerivedImageService:
             with _generate_lock(destination):
                 if artifact_rules.current(destination, source=source):
                     return destination
-                stamp = artifact_rules.fingerprint(source)
-                with atomic_path(destination) as temporary:
-                    with (source.open() if isinstance(source, SmbResource) else nullcontext(source)) as readable, Image.open(readable) as opened:
-                        image = ImageOps.exif_transpose(opened)
-                        if image.mode not in {"RGB", "L"}:
-                            image = image.convert("RGB")
-                        # `thumbnail` 只缩不放：本来就比这一档小的图原样重编码，不上采样。
-                        image.thumbnail((self.edge, self.edge), Image.LANCZOS)
-                        image.save(temporary, ENTITY_THUMB_FORMAT,
-                                   quality=self.quality, method=4)
-                    if stamp != artifact_rules.fingerprint(source):
-                        raise ValueError('image changed during thumbnail generation')
-                if not artifact_rules.remember(destination, source=source, source_fingerprint=stamp):
-                    return None
+                picture.publish_thumbnail(source, destination, self.edge, self.quality)
         except (OSError, ValueError, Image.DecompressionBombError,
                 Image.UnidentifiedImageError):
             return None

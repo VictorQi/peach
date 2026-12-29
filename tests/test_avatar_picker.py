@@ -1682,6 +1682,44 @@ class CoverCropRouteTests(unittest.TestCase):
         return json.loads(
             jav_poster_crop.sidecar_path(self.cover).read_text(encoding="utf-8"))
 
+    def test_an_edit_for_a_replaced_cover_or_an_older_crop_preserves_the_newer_selection(self):
+        from peach import images
+
+        real = images.measure_image_size
+        for change in ('cover', 'box'):
+            with self.subTest(change=change):
+                previous = jav_poster_crop.manual_record(800, 540, dict(x0=1, y0=2, x1=300, y1=500))
+                newest = jav_poster_crop.manual_record(800, 540, dict(x0=11, y0=8, x1=457, y1=505))
+                jav_poster_crop.write_sidecar(self.cover, previous)
+
+                def switch(data, change=change, newest=newest):
+                    if change == 'cover':
+                        replacement = self.cover.with_suffix('.next.jpg')
+                        replacement.write_bytes(picture(800, 540, 'red'))
+                        replacement.replace(self.cover)
+                    else:
+                        jav_poster_crop.write_sidecar(self.cover, newest)
+                    return real(data)
+
+                with mock.patch.object(images, 'measure_image_size', side_effect=switch):
+                    result = self.client.post('/api/cover-crop?t=secret', json={
+                        'code': 'ABW-232', 'box': {'x0': 330, 'y0': 0, 'x1': 800, 'y1': 540}})
+                self.assertEqual(result.status_code, 409)
+                self.assertIn('error', result.json())
+                self.assertEqual(self.sidecar(), newest if change == 'box' else previous)
+
+    def test_only_an_explicit_null_can_restore_a_manual_cover(self):
+        current = jav_poster_crop.manual_record(800, 540, dict(x0=1, y0=2, x1=300, y1=500))
+        sidecar = jav_poster_crop.write_sidecar(self.cover, current)
+        before = sidecar.read_bytes()
+        for values in [{}, *[{'box': dict(x0=0, y0=1, x1=bad, y1=540)}
+                              for bad in ('Infinity', '-inf', 'NaN', '1e309', 10 ** 310)]]:
+            with self.subTest(values=values):
+                result = self.client.post('/api/cover-crop?t=secret', json={'code': 'ABW-232', **values})
+                self.assertEqual(result.status_code, 400)
+                self.assertEqual(sidecar.read_bytes(), before)
+                self.assertEqual(self.cover.read_bytes(), self.before)
+
     def test_a_hand_drawn_box_is_written_as_the_framing_and_read_back(self):
         response = self.client.post("/api/cover-crop?t=secret", json={
             "code": "ABW-232", "box": {"x0": 300, "y0": 20, "x1": 700, "y1": 520}})

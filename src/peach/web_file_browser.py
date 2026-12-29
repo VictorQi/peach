@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from filelock import FileLock
 
-from . import media_io
+from . import media_io, native_stream
 from .discovery_rules import FILE_BROWSER_TRASH, file_browser_trash_path, system_directory
 from .fsutil import atomic_write_text
 from .media_folders import path_predicate
@@ -117,30 +117,55 @@ def _rows(connection, location, original, directory):
         f'SELECT a.id,a.path,a.disposal,a.disposal_reason FROM asset a WHERE {clause} ORDER BY a.id', values)]
 
 
-def _with_path_change(contract, root, changed, source, target, directory, operation, previous=None):
+def _changes(before, original, destination, directory, operation, previous):
+    """先校验可恢复状态并构造完整写集，避免物理移动后才发现坏记录。"""
+    try:
+        prior = {}
+        if operation == 'restore':
+            if not isinstance(previous, dict):
+                raise ValueError
+            for key, status in previous.items():
+                if (not isinstance(status, (tuple, list)) or len(status) != 2
+                        or any(value is not None and not isinstance(value, str) for value in status)):
+                    raise ValueError
+                prior[key] = tuple(status)
+        rows = [(asset_id, PureWindowsPath(path).relative_to(original).parts if directory else (), (disposal, reason))
+                for asset_id, path, disposal, reason in before]
+        if module := native_stream.extension():
+            return module.directory_changes(operation, destination, rows, prior)
+    except (TypeError, ValueError, OverflowError):
+        raise UserValueError('api.fileBrowser.changed') from None
+    result = []
+    for asset_id, tail, (disposal, reason) in rows:
+        if '..' in tail:
+            raise UserValueError('api.fileBrowser.changed')
+        new_path = str(PureWindowsPath(destination).joinpath(*tail))
+        if operation == 'trash':
+            disposal, reason = 'trash', 'manual'
+        elif operation == 'restore':
+            disposal, reason = prior.get(str(asset_id), (None, None))
+        result.append((new_path, ntpath.basename(new_path), disposal, reason, asset_id))
+    return result
+
+
+def _with_path_change(contract, root, changed, source, target, directory, operation, previous=None, *, recorded=None):
     original, destination = _location(root, source), _location(root, target)
     same_name = original.casefold() == destination.casefold()
     with contract.read_connection() as connection:
         before = _rows(connection, root['location'], original, directory)
+        if recorded is not None and before != recorded:
+            raise UserValueError('api.fileBrowser.changed')
         if not same_name and _rows(connection, root['location'], destination, directory):
             raise UserValueError('api.fileBrowser.catalogConflict')
+    updates = _changes(before, original, destination, directory, operation, previous)
     changed('move', source, target, directory)
     try:
-        if before:
-            with contract.write_transaction() as connection:
-                if before != _rows(connection, root['location'], original, directory) or (
-                        not same_name and _rows(connection, root['location'], destination, directory)):
-                    raise UserValueError('api.fileBrowser.changed')
-                for asset_id, path, disposal, reason in before:
-                    tail = PureWindowsPath(path).relative_to(PureWindowsPath(original)).parts if directory else ()
-                    new_path = str(PureWindowsPath(destination).joinpath(*tail))
-                    if operation == 'trash':
-                        disposal, reason = 'trash', 'manual'
-                    elif operation == 'restore':
-                        disposal, reason = previous.get(str(asset_id), (None, None))
-                    connection.execute('UPDATE asset SET path=?,name=?,disposal=?,disposal_reason=? WHERE id=?',
-                                       (new_path, ntpath.basename(new_path), disposal, reason, asset_id))
-    except (sqlite3.Error, UserFacingError) as cause:
+        with contract.write_transaction() as connection:
+            if before != _rows(connection, root['location'], original, directory) or (
+                    not same_name and _rows(connection, root['location'], destination, directory)):
+                raise UserValueError('api.fileBrowser.changed')
+            connection.executemany('UPDATE asset SET path=?,name=?,disposal=?,disposal_reason=? WHERE id=?', updates)
+    except (sqlite3.Error, UserFacingError, OSError) as cause:
         try:
             changed('move', target, source, directory)
         except (OSError, UserFacingError) as error:
@@ -207,7 +232,7 @@ def _trash(contract, root, folder, changed, source, directory):
               'at': time.time(), 'ready': False, 'previous': {str(i): [disposal, reason] for i, _, disposal, reason in rows}}
     _save(folder, identity, record)
     try:
-        _with_path_change(contract, root, changed, source, target, directory, 'trash')
+        _with_path_change(contract, root, changed, source, target, directory, 'trash', recorded=rows)
     except (FileExistsError, FileNotFoundError, PermissionError, UserValueError):
         (folder / f'{identity}.json').unlink()
         raise

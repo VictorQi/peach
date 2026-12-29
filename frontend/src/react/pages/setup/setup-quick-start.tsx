@@ -47,7 +47,7 @@ export function SetupQuickStart({ setup, onDone, onAdvanced, onRestore }: {
       <div className="flex min-w-0 flex-col gap-4">
         <p className="text-body-2-regular text-text-secondary">{t('shell:setupQuick.details')}</p>
         {manual ? <form onSubmit={submit} className="flex min-w-0 flex-col gap-3">
-          <Input label={t('shell:setupQuick.folderPath')} aria-label={t('shell:setupQuick.folderPath')} value={path} onChange={setPath} placeholder={t('shell:setupQuick.fullPath')} />
+          <Input label={t('shell:setupQuick.folderPath')} value={path} onChange={setPath} placeholder={t('shell:setupQuick.fullPath')} />
           <Button type="submit" disabled={!!action.busy || !path.trim()}>{t('shell:setupQuick.addAndStart')}</Button>
         </form> : <div className="flex flex-wrap gap-2">
           <Button leadingIcon={RiFolderAddLine} disabled={!!action.busy} onClick={pick}>{t('shell:setupQuick.addFolder')}</Button>

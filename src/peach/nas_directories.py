@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 from stat import FILE_ATTRIBUTE_REPARSE_POINT
+from . import native_stream
 
 from .platform import is_windows_path, system_volume
 from .discovery_rules import FILE_BROWSER_TRASH
@@ -180,7 +181,7 @@ def _natural_name(name):
     return tuple(int(part) if index % 2 else part for index, part in enumerate(re.split(r'([0-9]+)', name.casefold())))
 
 
-def _directory_row(entry, folder, metadata, metrics):
+def _directory_row(entry, folder, metadata, metrics, native):
     duration, width, height = metrics.get(entry.name, (None, None, None)) if not folder else (None, None, None)
     fields = {key: getattr(metadata, attr, None) for key, attr in _STAT_FIELDS.items()}
     if folder:
@@ -188,23 +189,29 @@ def _directory_row(entry, folder, metadata, metrics):
     fields.update(duration=duration if duration and duration > 0 else None,
                   type='folder' if folder else (Path(entry.name).suffix[1:].upper() or 'file'),
                   resolution=f'{width}×{height}' if width and height else 'none')
-    return {'entry': entry, 'folder': folder, 'name': (_natural_name(entry.name), entry.name),
+    return {'entry': entry, 'folder': folder, 'name': None if native else (_natural_name(entry.name), entry.name),
             'metadata': metadata, 'pixels': width * height if width and height else None, **fields}
 
 
-def _ordered_page(target, offset, focus_name, *, sort, descending, term, limit, metrics, selected=None):
-    rows = []
-    selected = selected or {}
-    read_metadata = any(key in _STAT_FIELDS for key in (*selected, sort))
-    with os.scandir(target) as entries:
-        for entry in entries:
-            if term not in entry.name.casefold() or entry.name.casefold() == FILE_BROWSER_TRASH:
-                continue
-            folder = entry.is_dir(follow_symlinks=False)
-            if not folder and not entry.is_file(follow_symlinks=False):
-                continue
-            metadata = _entry_metadata(entry) if read_metadata else None
-            rows.append(_directory_row(entry, folder, metadata, metrics))
+def _native_page(module, rows, selected, options):
+    values = [(row['entry'].name, row['entry'].name.casefold(), row['folder'], row['type'], row['resolution'],
+               row['size'], row['modified'], row['created'], row['duration'], row['pixels']) for row in rows]
+    choices, ranges = {}, {}
+    for key, selection in selected.items():
+        if key in DIRECTORY_RANGES:
+            bounds = selection['range']
+            ranges[key] = bounds.get('min'), bounds.get('max')
+        elif isinstance(selection, dict):
+            choices[key] = True, set(selection['exclude'])
+        else:
+            choices[key] = False, set(selection)
+    page, total, offset, kinds, resolutions = module.directory_page(values, options, choices, ranges)
+    facets = {key: [{'id': k, 'count': n} for k, n in counts.items()]
+              for key, counts in (('type', kinds), ('resolution', resolutions))}
+    return [rows[i] for i in page], total, offset, facets
+
+
+def _python_page(rows, selected, sort, descending, focus_name, offset, limit):
     included, facets = filter_selected_rows(
         rows, selected, {key: (lambda row, key=key: (row[key],)) for key in DIRECTORY_CHOICES},
         ranges={key: (lambda row, key=key: row[key]) for key in DIRECTORY_RANGES}, range_kinds=DIRECTORY_RANGES)
@@ -218,8 +225,30 @@ def _ordered_page(target, offset, focus_name, *, sort, descending, term, limit, 
         offset = index // limit * limit
     elif offset >= len(ordered):
         offset = max(0, (len(ordered) - 1) // limit * limit)
+    return ordered[offset:offset + limit], len(ordered), offset, facets
+
+
+
+def _ordered_page(target, offset, focus_name, *, sort, descending, term, limit, metrics, selected=None):
+    module = native_stream.extension()
+    rows = []
+    selected = selected or {}
+    read_metadata = any(key in _STAT_FIELDS for key in (*selected, sort))
+    with os.scandir(target) as entries:
+        for entry in entries:
+            if term not in entry.name.casefold() or entry.name.casefold() == FILE_BROWSER_TRASH:
+                continue
+            folder = entry.is_dir(follow_symlinks=False)
+            if not folder and not entry.is_file(follow_symlinks=False):
+                continue
+            metadata = _entry_metadata(entry) if read_metadata else None
+            rows.append(_directory_row(entry, folder, metadata, metrics, module is not None))
+    if module:
+        page, total, offset, facets = _native_page(module, rows, selected, (sort, descending, focus_name, offset, limit))
+    else:
+        page, total, offset, facets = _python_page(rows, selected, sort, descending, focus_name, offset, limit)
     directories, file_rows = [], []
-    for selected_row in ordered[offset:offset + limit]:
+    for selected_row in page:
         entry = selected_row['entry']
         metadata = selected_row['metadata'] if read_metadata else _entry_metadata(entry)
         row = {'name': entry.name, **_entry_times(metadata)}
@@ -227,6 +256,6 @@ def _ordered_page(target, offset, focus_name, *, sort, descending, term, limit, 
             directories.append(row)
         else:
             file_rows.append({**row, 'size': getattr(metadata, 'st_size', None)})
-    return {'directories': directories, 'files': file_rows, 'total': len(ordered), 'offset': offset, 'facets': facets,
-            'next_offset': offset + limit if offset + limit < len(ordered) else None,
+    return {'directories': directories, 'files': file_rows, 'total': total, 'offset': offset, 'facets': facets,
+            'next_offset': offset + limit if offset + limit < total else None,
             'read_only': bool(os.statvfs(target).f_flag & os.ST_RDONLY) if hasattr(os, 'statvfs') else None}

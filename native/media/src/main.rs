@@ -19,6 +19,30 @@ enum Request {
         source: PathBuf,
         meter: bool,
     },
+    Avatar {
+        tool: PathBuf,
+        source: PathBuf,
+        meter: bool,
+        root: PathBuf,
+    },
+    Poster {
+        tool: PathBuf,
+        source: PathBuf,
+        meter: bool,
+        root: PathBuf,
+        cell: u8,
+    },
+    Timeline {
+        tool: PathBuf,
+        source: PathBuf,
+        root: PathBuf,
+        meter: bool,
+        duration: f64,
+        interval: u32,
+        page: u32,
+        threads: Option<u8>,
+        decode: Vec<String>,
+    },
     Sheet {
         tool: PathBuf,
         source: PathBuf,
@@ -47,6 +71,24 @@ fn run() -> io::Result<()> {
             source,
             meter,
         }
+        | Request::Avatar {
+            tool,
+            source,
+            meter,
+            ..
+        }
+        | Request::Poster {
+            tool,
+            source,
+            meter,
+            ..
+        }
+        | Request::Timeline {
+            tool,
+            source,
+            meter,
+            ..
+        }
         | Request::Sheet {
             tool,
             source,
@@ -60,7 +102,18 @@ fn run() -> io::Result<()> {
     if !source.is_file() {
         return event(json!({"unavailable":true}));
     }
-    let Ok(source) = File::open(source) else {
+    let opened = match &request {
+        Request::Avatar { root, .. }
+        | Request::Poster { root, .. }
+        | Request::Timeline { root, .. } => {
+            let relative = source
+                .strip_prefix(root)
+                .map_err(|_| io::ErrorKind::InvalidInput)?;
+            peach_read::reader::open_beneath(root, relative)
+        }
+        Request::Probe { .. } | Request::Sheet { .. } => File::open(source),
+    };
+    let Ok(source) = opened else {
         return event(json!({"unavailable":true}));
     };
     let mut worker = Tool {
@@ -73,6 +126,16 @@ fn run() -> io::Result<()> {
     };
     match &request {
         Request::Probe { .. } => probe(&mut worker),
+        Request::Avatar { .. } => sheet::avatar(&mut worker),
+        Request::Poster { cell, .. } => sheet::poster(&mut worker, *cell),
+        Request::Timeline {
+            duration,
+            interval,
+            page,
+            threads,
+            decode,
+            ..
+        } => sheet::timeline(&mut worker, *duration, *interval, *page, *threads, decode),
         Request::Sheet {
             duration,
             threads,

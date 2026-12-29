@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import PureWindowsPath, PurePosixPath
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from . import native_stream
 from .user_messages import UserValueError
 
 #: 媒体库处理方式（ADR-0116）。`auto` 是默认值，配置里不写；`custom` 另存所选步骤。
@@ -24,6 +25,9 @@ def path_key(path):
 def library_stages(library):
     """一个媒体库在处理时要做的步骤。自动补全全做，仅使用本地资料不联网，自定义按所选。"""
     policy = library.get("policy") or "auto"
+    if module := native_stream.extension():
+        selection = ",".join(stage for stage in library.get("stages", "").split(",") if stage in STAGES)
+        return frozenset(module.root_steps(policy, selection))
     if policy == "local":
         return _LOCAL_STAGES
     if policy == "custom":
@@ -42,12 +46,31 @@ def _legacy_value(mapping, root, default=""):
     return next((value for key, value in mapping.items() if path_key(key) == path_key(root)), default)
 
 
+def _native_legacy(module, config, icons):
+    records, values = [], []
+    for location, paths in config.locations.items():
+        mounts = getattr(config, "mounts", {}).get(location, ())
+        for index, path in enumerate(paths):
+            root = str(path)
+            name = _legacy_value(getattr(config, "library_names", {}), root) or PureWindowsPath(root).name or root
+            records.append((path_key(root), name, _legacy_value(getattr(config, "library_icons", {}), root)))
+            values.append(dict(root=root, location=location, mount=str(mounts[index]) if index < len(mounts) else "",
+                               cost=_legacy_value(getattr(config, "media_costs", {}), root)))
+    owners, groups = module.legacy_roots(records, set(icons), lambda key: str(uuid5(NAMESPACE_URL, key)))
+    libraries = {key: dict(name=name, icon=icon) for key, name, icon in groups}
+    roots = {key: dict(value, library_id=owner) for (key, owner), value in zip(owners, values, strict=True)}
+    return libraries, roots
+
+
+
 def catalog(config):
     """已有身份直接读取；路径配置按同名分组执行确定性升级。"""
     if getattr(config, "storage_roots", None):
         return (dict(getattr(config, "library_catalog", {})),
                 {key: dict(value) for key, value in config.storage_roots.items()})
     from .media_libraries import LIBRARY_ICONS
+    if module := native_stream.extension():
+        return _native_legacy(module, config, LIBRARY_ICONS)
     groups, roots, libraries = {}, {}, {}
     for location, paths in config.locations.items():
         mounts = getattr(config, "mounts", {}).get(location, ())
@@ -75,6 +98,13 @@ def project(config, libraries=None, roots=None):
     """按根目录身份生成扫描、挂载、名称及成本兼容投影。"""
     if libraries is None:
         libraries, roots = catalog(config)
+    if module := native_stream.extension():
+        rows = []
+        for value in roots.values():
+            library = libraries[value["library_id"]]
+            rows.append((value["location"], value["root"], value.get("mount", ""), library["name"],
+                         library.get("icon", ""), value.get("cost", "")))
+        return replace(config, library_catalog=libraries, storage_roots=roots, **module.project_roots(rows))
     locations, mounts, names, icons, costs = {}, {}, {}, {}, {}
     for value in roots.values():
         root, location = value["root"], value["location"]
@@ -116,9 +146,41 @@ def _validate_library(value):
         raise UserValueError("errors.mediaIdentity.stagesInvalid")
 
 
+def _components(path):
+    return [part.lower() for part in path.parts] if isinstance(path, PureWindowsPath) else list(path.parts)
+
+
+def _native_call(function, *args):
+    try:
+        return function(*args)
+    except ValueError as exc:
+        if not str(exc).startswith("errors.mediaIdentity."):
+            raise
+        raise UserValueError(str(exc)) from exc
+
+
+
+def _validated_mount(value, path):
+    """解析实际挂载位置，SMB 地址按共用的规范化规则比较。"""
+    mount = value.get("mount", "")
+    transport = value.get("transport", "filesystem")
+    if transport == "smb":
+        from .smb_media import canonical
+        return PurePosixPath(canonical(mount))
+    if transport != "filesystem":
+        raise UserValueError("errors.mediaIdentity.transportInvalid")
+    if not mount:
+        return path
+    actual = PureWindowsPath(mount) if len(mount) > 1 and mount[1] == ":" else PurePosixPath(mount)
+    if not actual.is_absolute() or ".." in actual.parts:
+        raise UserValueError("errors.mediaIdentity.mountNotAbsolute")
+    return actual
+
+
 def validate_catalog(libraries, roots):
     """拒绝损坏身份、悬空归属及跨库重叠。"""
     from .platform import is_windows_path
+    module = native_stream.extension()
     seen, mounted = [], []
     for key, value in libraries.items():
         UUID(key)
@@ -132,22 +194,17 @@ def validate_catalog(libraries, roots):
             raise UserValueError("errors.mediaIdentity.rootPathNotWindows")
         if not value.get("location") or value.get("cost", "") not in ("", "free", "metered"):
             raise UserValueError("errors.mediaIdentity.rootSourceInvalid")
-        if any(overlaps(path, other) for other in seen):
+        if not module and any(overlaps(path, other) for other in seen):
             raise UserValueError("errors.mediaIdentity.rootOverlap")
         seen.append(path)
-        mount = value.get("mount", "")
-        actual = (PureWindowsPath(mount) if len(mount) > 1 and mount[1] == ":" else PurePosixPath(mount)) if mount else path
-        from .smb_media import canonical
-        smb = value.get('transport') == 'smb'
-        if value.get('transport', 'filesystem') not in {'filesystem', 'smb'}:
-            raise UserValueError('errors.mediaIdentity.transportInvalid')
-        if smb:
-            canonical(mount)
-        if not smb and (not actual.is_absolute() or ".." in actual.parts):
-            raise UserValueError("errors.mediaIdentity.mountNotAbsolute")
-        if any(overlaps(actual, other) for other in mounted):
+        actual = _validated_mount(value, path)
+        if not module and any(overlaps(actual, other) for other in mounted):
             raise UserValueError("errors.mediaIdentity.mountOverlap")
         mounted.append(actual)
+    if module:
+        return _native_call(module.root_positions, [
+            (_components(root), _components(actual), isinstance(actual, PureWindowsPath))
+            for root, actual in zip(seen, mounted, strict=True)])
     for index, actual in enumerate(mounted):
         if isinstance(actual, PureWindowsPath) and any(
                 (index != other_index or actual != other) and overlaps(actual, other)
@@ -169,7 +226,7 @@ def _match_root(row, root, previous, by_path, *, windows):
     if old:
         if row["location"] != old["location"] or path_key(root) != path_key(old["root"]):
             raise UserValueError("errors.mediaIdentity.rootIdentityFixed")
-        old_path = old.get("mount") or (root if windows else "")
+        old_path = _mount_path(old.get("mount") or (root if windows else ""))
         equal = path_key(path) == path_key(old_path) if windows else path == old_path
         # 原来没有实际目录的根第一次填上目录，不算重定位。
         if old_path and not equal and row.get("change_mode") != "relocate":
@@ -194,19 +251,43 @@ def _library_value(row, known, name):
     return value
 
 
-def configure_sources(config, sources, *, windows):
-    """更新根目录与媒体库；既有根的来源和账本前缀保持稳定。"""
-    from .media_sources import cost_for
-    libraries, previous = catalog(config)
-    libraries = {key: dict(value) for key, value in libraries.items()}
+def _mount_path(path):
+    from .smb_media import canonical, is_address
+    return canonical(path) if is_address(path) else path
+
+
+def _native_selection(module, previous, libraries, sources, windows):
+    def actual(path):
+        return path_key(path) if path and windows else path
+
+    stored = [(key, row["library_id"], row["location"], path_key(row["root"]),
+               actual(_mount_path(row.get("mount") or (row["root"] if windows else ""))))
+              for key, row in previous.items()]
+    edits = []
+    for row in sources:
+        root = PureWindowsPath(row.get("root") or row["path"])
+        fields = {name: str(row[key]) for name, key in (("icon", "library_icon"), ("color", "library_color"),
+                  ("policy", "library_policy"), ("stages", "library_stages")) if key in row}
+        if row.get("library"):
+            fields["name"] = str(row["library"])
+        edits.append((str(row.get("root_id") or ""), path_key(root), row["location"], actual(row["path"]),
+                      row.get("change_mode") == "relocate", str(row.get("library_id") or ""),
+                      root.name or str(root), fields))
+    return _native_call(module.configure_roots, stored, libraries, edits, lambda: str(uuid4()))
+
+
+def _legacy_selection(previous, libraries, sources, windows):
+    libraries = libraries.copy()
     by_path = {path_key(value["root"]): key for key, value in previous.items()}
-    roots, declared_libraries = {}, {}
+    declared_libraries = {}
+    roots = set()
     for row in sources:
         path = row["path"]
         root = str(PureWindowsPath(row.get("root") or path))
         root_id, old = _match_root(row, root, previous, by_path, windows=windows)
         if root_id in roots:
             raise UserValueError("errors.mediaIdentity.rootDuplicate")
+        roots.add(root_id)
         library_id = str(row.get("library_id") or (old or {}).get("library_id") or uuid4())
         UUID(library_id)
         name = str(row.get("library") or libraries.get(library_id, {}).get("name") or PureWindowsPath(root).name or root).strip()
@@ -214,6 +295,25 @@ def configure_sources(config, sources, *, windows):
         if library_id in declared_libraries and declared_libraries[library_id] != value:
             raise UserValueError("errors.mediaIdentity.libraryMismatch")
         declared_libraries[library_id] = value
+        libraries[library_id] = value
+        yield root_id, library_id, value
+
+
+
+def configure_sources(config, sources, *, windows):
+    """更新根目录与媒体库；既有根的来源和账本前缀保持稳定。"""
+    from .media_sources import cost_for
+    libraries, previous = catalog(config)
+    libraries = {key: dict(value) for key, value in libraries.items()}
+    sources = [dict(row, path=_mount_path(row["path"])) for row in sources]
+    if module := native_stream.extension():
+        selections = _native_selection(module, previous, libraries, sources, windows)
+    else:
+        selections = _legacy_selection(previous, libraries, sources, windows)
+    roots = {}
+    for row, (root_id, library_id, value) in zip(sources, selections, strict=True):
+        path = row["path"]
+        root = str(PureWindowsPath(row.get("root") or path))
         libraries[library_id] = value
         roots[root_id] = dict(root=root, location=row["location"], library_id=library_id,
                               mount=path if not windows or path_key(path) != path_key(root) else "",

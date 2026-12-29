@@ -120,15 +120,94 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 - **Python lint**：开发依赖 Ruff 随每个正式测试域扫描全仓自有 Python 文件（应用、脚本、测试与打包入口）。规则集见 `pyproject.toml` 的 `[tool.ruff.lint]`：Pyflakes、Ruff 支持的 Pylint 错误规则、可变默认参数、`finally` 跳转、无效表达式、循环闭包与无效转义。命名、行数、空行和复杂度偏好不在这套规则里。生成的 `downloads_clouddrive_pb2.py` 排除；公开导出的导入用显式同名别名声明；Windows 路径用原始字符串或双反斜杠。
 - **文档与文案**：seiso 稳定规则与最终状态检查，用法见[文档与界面文案](WRITING.md#检查与复核)。seiso 由开发依赖固定，运行 Peach 不需要它。
 
-## 本地扫描的原生媒体测试
+## 本地扫描与直放的原生媒体测试
 
-媒体域的 `test_native_media` 通过正式入口调用锁定的 Cargo 工作区测试和构建。开发机需要支持 Rust 2024 的稳定版工具链、可用的链接器以及支持 `fd:` 的 FFmpeg 和 FFprobe。Windows 页面用例还需要 PowerShell 7、Node、前端依赖和 Chrome。使用原应用的浏览器测试配置，所有文件和账本均为临时样本。
+媒体域的 `test_native_media` 通过正式入口调用锁定的 Cargo 工作区测试和构建。开发机需要支持 Rust 2024 的稳定版工具链、可用的链接器以及支持 `fd:` 的 FFmpeg 和 FFprobe。Windows 与 macOS 的原页面用例都需要 Node、前端依赖和 Chrome。Windows 还需要 PowerShell 7。使用原应用的浏览器测试配置，所有文件和账本均为临时样本。
 
 扫描重跑对照使用两种像素比合成片的九格 OCR 记录，逐张检查拆图和尺寸。Windows 原页面用例默认运行原命令行程序。只有系统明确报告缺少简体中文 OCR 语言包时，才在测试子进程中回放这些识别结果，仍执行同一 CLI、真实媒体处理和账本提交。另有反向用例验证识别失败时任务保留部分失败和可重试条目，已经发布的九宫格仍可读。测试记录不随产品发布。
 
 ```powershell
 & .\scripts\test.ps1 -Focus test_native_media,test_media_probe,test_processing_control
+& .\scripts\test.ps1 -Focus test_native_stream,test_streaming,test_stream_lifecycle
+& .\scripts\test.ps1 -Focus test_native_picture,test_previews,test_sample_images,test_avatar_picker,test_fastapi_api
+& .\scripts\test.ps1 -Focus test_native_portrait,test_studio_icon_variants,test_entity_redirect,test_fastapi_api
+& .\scripts\test.ps1 -Focus test_native_playback,test_segments,test_mkvindex,test_streaming,test_stream_lifecycle,test_transcodes,test_hardware_transcode
+& .\scripts\test.ps1 -Focus test_native_captions,test_subtitles,test_subtitle_search,test_subtitle_memory,frontend/e2e/player-subtitles.test.ts
+& .\scripts\test.ps1 -Focus test_native_timeline,test_native_indexes,test_timeline_sources,test_timeline_sheets,test_bif,test_web_timeline_thumbnails
+& .\scripts\test.ps1 -Focus test_native_resume,test_native_loudness,test_subtitle_memory,test_ledger_revision,frontend/e2e/playback-resume.test.ts
+& .\scripts\test.ps1 -Focus test_native_players,test_native_player_files,test_external_playback,test_interaction,frontend/e2e/external-playback.test.ts
+& .\scripts\test.ps1 -Focus test_native_catalog,test_rm_web,test_search_suggest,test_media_libraries,test_media_folders,test_web_library_shortcuts
+& .\scripts\test.ps1 -Focus test_native_versions,test_related,test_rm_web,test_custom_metadata,test_web_links
+& .\scripts\test.ps1 -Focus test_native_entities,test_native_portrait,test_native_picture,test_agency_entity,test_label_maker
+& .\scripts\test.ps1 -Focus test_native_lists,test_web_library_shortcuts,frontend/test/react/playlists.test.tsx
+& .\scripts\test.ps1 -Focus test_native_stats,test_native_taste,frontend/test/react/taste.test.tsx
+& .\scripts\test.ps1 -Focus test_native_folder_save,test_native_folders,test_native_directory,test_native_media
+& .\scripts\test.ps1 -Focus test_native_jobs,test_task_runs,test_task_control,test_task_center_integration,test_followups,test_update_tasks,test_downloads_retry
+& .\scripts\test.ps1 -Focus test_native_scan,test_scan,test_record_rehome,test_processing_inventory,test_processing_traffic,test_media_probe,test_media_io
+& .\scripts\test.ps1 -Focus test_native_personal,test_native_lists,test_web_library_shortcuts,test_interaction
+& .\scripts\test.ps1 -Focus test_native_edit,test_native_user_cover,test_native_relations,test_native_tags
+& .\scripts\test.ps1 -Focus test_native_cleanup,test_native_maintenance
+& .\scripts\test.ps1 -Focus test_native_organize
+& .\scripts\test.ps1 -Focus test_native_repair
+& .\scripts\test.ps1 -Focus test_native_sidecar
+& .\scripts\test.ps1 -Focus test_native_scrape
+& .\scripts\test.ps1 -Focus test_native_avatarpick
 ```
+
+`test_native_stream` 在临时目录构建调试扩展，与原实现逐字节核对普通文件、虚拟 MP4、SMB 区间和 STRM 文本。并发用例占满送流线程，再取消同样数量的排队请求，核验文件打开次数和清理。Windows 与 macOS 的原播放器用例在登录后加载发布扩展，验证音轨解码、全屏、字幕、拖动、续播、关闭和句柄释放。开发时可在已同步的 Windows 环境执行 `& .\scripts\build_native_media.ps1 -TargetDirectory target` 同时构建两个原生组件。
+
+在 macOS 上按[隔离验证](NATIVE_MAC.md)准备临时数据根和合成样片。测试从 Windows 路径快照恢复影片记录，通过目录挂载映射读取文件。用 `lsof` 核对回环服务进程的发布扩展。浏览器验证音频解码，默认静音。物理听音另验。用以下命令构建带许可的组件并运行定向回归。
+
+```sh
+.venv/bin/python -X utf8 scripts/build_native_media.py --target-directory target
+./scripts/test.sh auto --focus test_native_media --focus test_native_stream --focus test_native_playback --focus test_macos_media
+```
+
+`test_native_picture` 比较原程序与扩展的像素坐标、方向、格式及九个预览格。12 个请求同时打开同一张样张，分别核对下载成功与失败次数。原件替换期间旧结果必须作废。Windows 原页面使用合成封面与两张照片，检查灯箱切换、关闭、手工取景、重新打开、恢复自动取景及文件释放。原件和临时账本均在测试目录内。
+
+`test_native_portrait` 的 Windows 浏览器用例访问艺人索引和五个实体资料页。合成账本使用正式的实体关联与事务所成员登记。独立的目录对照验证手工安装优先、标识变体、坏旁车、重新生成和过暗错误。站点图标用替身传输，不请求真实网站。
+
+在 Windows 和 macOS 上，`test_native_playback` 从原搜索页播放合成影片，核对两个分片、音频解码、拖动、全屏、切换字幕和续播。仅使用回环端口。测试直接对照 4096 组浏览器与轨道组合、320 组设备参数，检查进程取消、长缓存目录、MKV 边界、整片快速起播和同路径替换。使用已有扩展时，PowerShell 入口在导入前同步构建，避免 Windows 锁住旧 DLL。
+
+`test_native_captions` 对照全部双字节输入、4096 条生成字节序列、字节序标记、1024 份生成字幕与同目录配对。覆盖读取长度、目录联接、挂载无响应和并发保存进度。Windows 浏览器用例从原播放器导入 UTF-16 编码 ASS，延后 500 毫秒，关闭后通过真实的记忆和字幕接口恢复。
+
+`test_native_indexes` 对照本地索引时间、格子和错误。 `test_native_timeline` 核对抽帧结果、并发去重、取消保留旧图、目录授权变化和原页面悬停与拖动。
+
+`test_native_resume` 用两份隔离账本和清单比较进度、字幕、转向、倍速、观看心跳和通知中心。本机浏览器用第 6 秒检查原页面续播。`test_native_loudness` 对照单声道、立体声和静音，检查取消后不写缓存。
+
+`test_native_players` 对照原地址、播放器命令和进度序列，模拟账本拒绝首次回执后重试。`test_native_player_files` 检查文件定位、管道背压和两种播放器回执。原页面样本仅在回环请求，截图遮盖地址。
+
+`test_native_catalog` 让两个临时账本按相同条件搜索、筛选、分页并生成播放队列。第三个账本在原首页按入库时间升序，滚动续页、查询艺人别名并刷新。
+
+`test_native_versions` 对照两份账本的详情、分卷、版本、候选排序和推荐理由。在原页面从一个作品切到 1080p 整片和 720p 分卷，按实际解码宽度核验。
+
+`test_native_entities` 用隔离账本对照别名冲突、合并、分组统计、成员、子厂牌和照片分页。原页面从别名进入资料、访问事务所、点选成员，再查看标签下的作品。
+
+`test_native_lists` 比较两份账本的列表、头像、收藏和命名筛选。在原页面跳过已消失项，切换到第三项，关闭并刷新后验证续播。
+
+`test_native_stats` 在汇总期间提交扫描结果，通过原页面打开有番号和无番号清单。`test_native_taste` 在隔离的合成浏览器配置中切换时间范围，核对刷新一次、断点续跑及无效范围拒绝。
+
+`test_native_folder_save` 注入配置、请求和重载发布失败。`test_native_folders` 对照身份和挂载。`test_native_directory` 比较 96 组排序筛选、480 组路径以及移动与回收，原页面确认一部可写、一部受保护。`test_native_media` 核对前三个根的身份与第四根的任务、搜索和播放。
+
+`test_native_jobs` 对照独立账本的 1,024 组命令、501 条后继之前的中断任务、重启和失败重试。原任务中心在第 1 项完成后暂停，重开仅跑第 2、3 项。并发结算在活动页与通知轮询中分别核对。
+
+`test_native_scan` 在两份临时账本中对照中断和恢复、单文件登记、1,024 个伴随文件名和 512 组时长候选。注入凭据写入与撤回失败。原页面执行全量、改名和移回后两次增量，核对三个任务与一条影片记录，用手工标题搜到新文件并播放。
+
+`test_native_personal` 回放 96 次有种子的列表操作，验证跨用户、并发、稀疏排序、超限和事务失败。原页面保存稍后观看、喜欢理由、两部影片、重排与筛选，重启后再次打开并核对账本。
+
+`test_native_edit`、`test_native_user_cover`、`test_native_relations` 和 `test_native_tags` 对照原库字段保护、过期版本、封面失败恢复、同数量换片、旧 ID、深层厂牌、任务期间标签快照及撤销。临时原页面编辑并恢复封面，重启后仅交回标题，再从档案页确认归并，核对合并备份与外键。
+
+`test_native_cleanup` 和 `test_native_maintenance` 检查同数换片、确认后的人工排除、过期撤销、文件替换、恢复失败、目录离线、链接变化与缓存占用。临时原页面接回评分、喜欢和播放记录，重启再播放，核对外键与转移次数。
+
+`test_native_organize` 对照 1,024 组模板输入与 20 组计划，复核确认后换片、改名竞态、重复行、写入中断与回滚。原页面执行改名，重启后回滚并重新播放，逐字节核对媒体并检查评分、外键、批次和备份。
+
+`test_native_repair` 对照片头与媒体时间表，检查替换与失败恢复。原维护页修复带 B 帧的合成影片，核对 300 帧与重启送流。设置 `PEACH_UNTRUNC` 指向已校验的随包工具后，同一命令还会实际恢复截去索引的副本，核对留档并重启续播。
+
+`test_native_sidecar` 对照 105 份跨编码资料和 128 组目录。原采集页分别处理有号、无号影片，核对海报、待审标题、手工修改和重启后再采集。
+
+`test_native_scrape` 对照候选、跳转、限流、重试和封面判定，验证样张中断回滚。原采集页与详情页在隔离临时库复用合成封面和两张样张，重启再看，核对没有外发。来源响应和站标均为测试数据。
+
+`test_native_avatarpick` 以临时账本对照别名冲突、候选和取景，注入来源写入中断、改归属及别名批次失败。原页面测试使用已核验的随包模型目录 `PEACH_FACE_MODELS`，先选封面，再从合成视频选择九宫格第五帧。重启后核对在用头像和历史候选，后台补图不得覆盖。
 
 源码运行前执行 `cargo build --release --locked -p peach-media --target-dir target`，扫描入口会使用 `target/release` 下的程序。Windows 打包入口调用 `scripts/build_native_media.ps1`，核对程序与目标依赖许可后放入 `tools/native`。定向验证不签发交付记录。流程与剩余 Python 依赖见[迁移矩阵](NATIVE_MIGRATION.md)。
 

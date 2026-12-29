@@ -1013,6 +1013,7 @@ def _install_performer_avatar(contract: ReviewContract, entity_id: str) -> int:
             else "performer")
     install_entity_avatar(contract.avatar_root, kind, target, body, content_type, {
         "source": "performer avatar review",
+        "user_selected": True,
         "provider": candidate.get("provider") or "",
         "source_url": candidate.get("source_url") or "",
         "external_id": candidate.get("external_id") or "",

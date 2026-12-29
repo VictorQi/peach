@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import avatar_picker
+from .avatar_provider import UserAvatarKept
 from .entities import canonicalize_entity_name, normalize_entity_name, resolve_entity
 from .http import HttpxTransport
 from .library_processing import describe_failure, phrase
@@ -198,6 +199,8 @@ def enrich_performer_profiles(database, groups, avatar_root: Path,
                      "upstream_url": profile["avatar_url"]},
                 )
                 result["avatars"] += 1
+            except UserAvatarKept:
+                pass  # 手工头像在请求返回前已确认，照常报告进度。
             except Exception as error:  # 网络、解码或可选人脸模型失败都只影响这一张头像。
                 result["failed"] += 1
                 # 只记一个数的话，界面上是「补齐 0 张」而没有任何可查的原因。

@@ -42,7 +42,7 @@ from pathlib import Path
 
 from . import avatar_cover_face, avatar_picker, face_match, gfriends
 from .avatar_provider import (
-    MIN_LONG_SIDE, MIN_SHORT_SIDE, AvatarCandidateCache, InspectedAvatar, acceptable_avatar,
+    MIN_LONG_SIDE, MIN_SHORT_SIDE, AvatarCandidateCache, InspectedAvatar, UserAvatarKept, acceptable_avatar,
 )
 from .followups import Attempts, Followup, FollowupType, attempts_root, register
 from .task_outcomes import codes, is_outcome, joined, outcome_parts, part, said
@@ -272,7 +272,10 @@ def run(contract, key: str, handle) -> dict:
     不取决于她的作品和名字，记下来就要等到她多一部作品才会再试。账号此刻没有本人身份
     依据的那一次（`NO_IDENTITY`）同样不记。
     """
-    summary = _run(contract, key, handle)
+    try:
+        summary = _run(contract, key, handle)
+    except UserAvatarKept:
+        return said("hasAvatar")
     _kind, entity_id = parse_key(key)
     refresher = getattr(contract, "gfriends_index", None)
     if (_kind == "performer" and refresher is not None and refresher.error

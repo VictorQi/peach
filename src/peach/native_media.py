@@ -75,6 +75,9 @@ def _invoke(tool, source, request, *, timeout, directory=None, progress=None):
             elif 'cell' in event and progress:
                 checkpoint('frame')
                 progress()
+            elif 'missed' in event and request['op'] == 'timeline':
+                from .error_reporting import subprocess_failure
+                subprocess_failure('frame-capture', tool=str(tool), timeout_seconds=20, **event['missed'])
             elif 'failure' in event:
                 raise CaptureFailure(event['failure'])
             elif 'unavailable' in event:
@@ -109,10 +112,44 @@ def probe(tool, source, timeout):
     raise WorkerError('Invalid media metadata')
 
 
-def sheet(tool, source, duration, decode, output, *, timeout, progress):
+def avatar(worker, tool, root, source, output):
+    request = dict(op='avatar', root=str(root))
+    with bind(worker), tempfile.TemporaryDirectory(prefix='peach-avatar-') as temporary:
+        # 最多六格。每格允许抽图 30 秒，测量 20 秒。
+        status = _invoke(tool, source, request, timeout=300, directory=temporary)
+        if status == 'dark':
+            return False
+        if status is not True:
+            raise WorkerError('Invalid avatar response')
+        shutil.copyfile(Path(temporary) / 'avatar.jpg', output)
+        return True
+
+
+def poster(worker, tool, root, source, cell, output):
+    request = dict(op='poster', root=str(root), cell=cell)
+    with bind(worker), tempfile.TemporaryDirectory(prefix='peach-poster-') as temporary:
+        if _invoke(tool, source, request, timeout=30, directory=temporary) is not True:
+            raise WorkerError('Invalid poster response')
+        shutil.copyfile(Path(temporary) / 'poster.jpg', output)
+
+
+def _threads():
     control = current_control()
-    threads = {'low': 1, 'standard': 2}.get(control.mode) if control else None
-    request = dict(op='sheet', duration=duration, decode=list(decode), threads=threads)
+    return {'low': 1, 'standard': 2}.get(control.mode) if control else None
+
+
+def timeline_page(worker, tool, source, root, duration, interval, page, decode, directory, progress):
+    request = dict(op='timeline', root=str(root), duration=duration, interval=interval,
+                   page=page, decode=list(decode), threads=_threads())
+    with bind(worker):
+        slots = _invoke(tool, source, request, timeout=100 * 20 + 60, directory=directory, progress=progress)
+    if type(slots) is not int or not 0 <= slots <= 100:
+        raise WorkerError('Invalid timeline page')
+    return slots
+
+
+def sheet(tool, source, duration, decode, output, *, timeout, progress):
+    request = dict(op='sheet', duration=duration, decode=list(decode), threads=_threads())
     with tempfile.TemporaryDirectory(prefix='peach-native-') as temporary:
         if _invoke(tool, source, request, timeout=timeout, directory=temporary, progress=progress) is not True:
             raise ValueError('Invalid media sheet')

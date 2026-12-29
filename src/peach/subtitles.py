@@ -9,9 +9,7 @@
   `last_seen` 与可变字段；消失的行不删，沿用 `asset` 的约定。
 - **即时发现**（`discover_sidecars`）只读当前视频目录，复用配对判据，不进入子目录或写账本。
 - **出口**（`decode`、`to_webvtt`）把磁盘上的 srt/ass/ssa/vtt 换成浏览器唯一认识的
-  WebVTT。这一段在 Python 里做而不是叫 FFmpeg：每请求一次字幕就起一个子进程，代价
-  落在挂载网盘的目录遍历上；而且 FFmpeg 解码失败只给一个退出码，界面要说的是
-  「这份字幕的编码认不出来」，两者不是同一件事。
+  WebVTT。预构建应用在进程内调用 Rust，保留每种拒绝原因，目录配对复用同一份语言词表。
 
 本模块不 import `scan`：方向是 `scan` → `subtitles`。哪些扩展名算视频是扫描层的
 判断，调用方传入视频文件名或视频扩展名集合。
@@ -28,9 +26,10 @@ import time
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
-from . import interface_text
+from . import interface_text, native_stream
 from .catalog_rules import VERSION_TAIL_TOKENS, release_code_from_filename
 from .content_words import SUBTITLE_LANGUAGE_WORDS
 from .user_messages import UserFacingError
@@ -124,6 +123,8 @@ def language_of(name: str) -> str:
     只看末尾几个 token，不扫整个文件名：`日本人妻.chs.srt` 里的「日本」是标题的一部分，
     按整串搜关键词会把它读成日语字幕。
     """
+    if (module := native_stream.extension()) is not None:
+        return _rules(module).directory([name.casefold()], [])[0][0]
     stem = _stem(name)
     for _ in range(_MAX_STRIPS):
         head, tail = _split_tail(stem)
@@ -178,6 +179,9 @@ def pair(name: str, videos: Sequence[str]) -> tuple[str | None, str]:
     判据按先后取第一个成立的，同一判据下有多个视频命中时取文件名排序最前的那个：
     分卷片的每一卷都能配上同一条字幕，挂给第一卷至少是可复现的选择。
     """
+    if (module := native_stream.extension()) is not None:
+        _, video, kind, _ = next(_pair_rows([name], videos, module))
+        return video, kind
     ordered = sorted(videos, key=str.casefold)
     stem = _stem(name).casefold()
     for video in ordered:
@@ -198,6 +202,42 @@ def pair(name: str, videos: Sequence[str]) -> tuple[str | None, str]:
     return None, ORPHAN
 
 
+@lru_cache(maxsize=2)
+def _rules(module):
+    return module.CaptionRules(LANGUAGE_TOKENS, _STRIPPABLE)
+
+
+def _pair_rows(names, videos, module):
+    ordered = sorted(videos, key=str.casefold)
+    matched = _rules(module).directory([name.casefold() for name in names],
+                                       [name.casefold() for name in ordered])
+    codes = None
+    for name, (language, index, kind) in zip(names, matched, strict=True):
+        if index is not None:
+            yield name, ordered[index], kind, language
+            continue
+        code = release_code_from_filename(_stem(name))
+        if code:
+            if codes is None:
+                codes = {}
+                for video in ordered:
+                    codes.setdefault(release_code_from_filename(video), video)
+            if code in codes:
+                yield name, codes[code], CODE, language
+                continue
+        yield name, None, ORPHAN, language
+
+
+def _paired_names(names, videos):
+    files = [name for name in sorted(names, key=str.casefold) if subtitle_format(name)]
+    if (module := native_stream.extension()) is not None:
+        yield from _pair_rows(files, videos, module)
+        return
+    for name in files:
+        video, reason = pair(name, videos)
+        yield name, video, reason, language_of(name)
+
+
 def directory_sidecars(
     ledger_dir: PureWindowsPath | str, stats: Mapping[str, tuple[int, str]],
     videos: Sequence[str],
@@ -209,14 +249,11 @@ def directory_sidecars(
     """
     root = PureWindowsPath(ledger_dir)
     found: list[Sidecar] = []
-    for name in sorted(stats, key=str.casefold):
+    for name, video, pairing, language in _paired_names(stats, videos):
         fmt = subtitle_format(name)
-        if not fmt:
-            continue
-        video, pairing = pair(name, videos)
         size, mtime = stats[name]
         found.append(Sidecar(
-            path=str(root / name), name=name, format=fmt, language=language_of(name),
+            path=str(root / name), name=name, format=fmt, language=language,
             pairing=pairing, video=str(root / video) if video else None,
             size=size, mtime=mtime,
         ))
@@ -272,7 +309,7 @@ def file_key(name: str) -> str:
     return "local:" + hashlib.sha256(name.casefold().encode("utf-8")).hexdigest()
 
 
-def discover_sidecars(video: Path, video_suffixes: set[str]) -> list[dict]:
+def discover_sidecars(video: Path, video_suffixes: set[str], root: Path | None = None) -> list[dict]:
     """读取正片所在目录，返回配给当前视频的字幕，不写账本。"""
     from .smb_media import SmbResource
 
@@ -284,6 +321,11 @@ def discover_sidecars(video: Path, video_suffixes: set[str]) -> list[dict]:
             # SMB 共享上的作品不是操作系统路径，经共享列目录；传输层错误已映射为 OSError。
             return [entry.name for entry in video.parent.scandir()
                     if wanted(entry.name) and not entry.is_dir and not entry.is_symlink]
+        if root is not None:
+            if (module := native_stream.extension()) is not None:
+                return module.caption_list(root, video.relative_to(root), video_suffixes | SUBTITLE_FORMATS.keys())
+            if not video.parent.resolve(strict=True).is_relative_to(root.resolve(strict=True)):
+                return []
         with os.scandir(video.parent) as entries:
             return [entry.name for entry in entries
                     if wanted(entry.name) and entry.is_file(follow_symlinks=False)]
@@ -298,15 +340,12 @@ def discover_sidecars(video: Path, video_suffixes: set[str]) -> list[dict]:
         return []
     videos = [name for name in names if Path(name).suffix.lower() in video_suffixes]
     found = []
-    for name in sorted(names, key=str.casefold):
+    for name, paired, pairing, language in _paired_names(names, videos):
         fmt = subtitle_format(name)
-        if not fmt:
-            continue
-        paired, pairing = pair(name, videos)
         if not paired or paired.casefold() != video.name.casefold():
             continue
         found.append({"id": file_key(name), "path": str(video.parent / name),
-                      "name": name, "language": language_of(name), "format": fmt,
+                      "name": name, "language": language, "format": fmt,
                       "size": None, "pairing": pairing})
     return found
 
@@ -324,18 +363,18 @@ class SidecarListings:
 
     def __init__(self, *, ttl: float = SIDECAR_LISTING_TTL, limit: int = 256, clock=time.monotonic):
         self.ttl, self.limit, self.clock = ttl, limit, clock
-        self._rows: OrderedDict[str, tuple[float, list[dict]]] = OrderedDict()
+        self._rows: OrderedDict[tuple[str, str], tuple[float, list[dict]]] = OrderedDict()
         self._lock = threading.Lock()
 
-    def discover(self, video: Path, video_suffixes: set[str]) -> list[dict]:
-        key = str(video)
+    def discover(self, video: Path, video_suffixes: set[str], root: Path | None = None) -> list[dict]:
+        key = str(root), str(video)
         now = self.clock()
         with self._lock:
             hit = self._rows.get(key)
             if hit is not None and now - hit[0] < self.ttl:
                 self._rows.move_to_end(key)
                 return [dict(row) for row in hit[1]]
-        rows = discover_sidecars(video, video_suffixes)
+        rows = discover_sidecars(video, video_suffixes, root)
         with self._lock:
             self._rows[key] = (now, rows)
             self._rows.move_to_end(key)
@@ -362,6 +401,11 @@ _BOMS = (
 
 def decode(data: bytes) -> str:
     """字幕字节 → 文本。BOM 优先，其次按 `ENCODINGS` 逐个严格试。"""
+    if (module := native_stream.extension()) is not None:
+        text = module.caption_decode(data)
+        if text is None:
+            raise SubtitleUndecodable("errors.subtitles.encodingUnknown")
+        return text
     for bom, encoding in _BOMS:
         if data.startswith(bom):
             try:
@@ -478,6 +522,11 @@ def to_webvtt(data: bytes, fmt: str) -> str:
     """字幕字节 → WebVTT 文本。格式不可播或编码认不出来都抛异常。"""
     if not is_playable_format(fmt):
         raise SubtitleUndecodable("errors.subtitles.imageSubtitle")
+    if (module := native_stream.extension()) is not None:
+        text = module.caption_vtt(data, fmt)
+        if text is None:
+            raise SubtitleUndecodable("errors.subtitles.encodingUnknown")
+        return text
     text = decode(data)
     if fmt == "vtt":
         return vtt_passthrough(text)

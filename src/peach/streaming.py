@@ -6,7 +6,7 @@ import os
 import threading
 from collections.abc import Awaitable, MutableSet
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -27,6 +27,7 @@ class StreamSessionRegistry:
         self._cancelled: dict[str, float] = {}
         self._tombstone_seconds = tombstone_seconds
         self._lock = threading.RLock()
+        self.open_slots = asyncio.BoundedSemaphore(STREAM_THREADS)
 
     def _prune(self, now: float) -> None:
         expired = [
@@ -171,7 +172,7 @@ async def _send_until_disconnect(inner, scope: Scope, receive: Receive, send: Se
         await Response(status_code=204)(scope, receive, send)
 
 
-class BufferedFileResponse(FileResponse):
+class _FileBody(FileResponse):
     """按 1 MiB 读文件再发，客户端一断开就停止读。
 
     Starlette 默认每次读 64 KiB，浏览器缓冲一段 Range 要向 CloudDrive 发几十次小读；
@@ -232,15 +233,6 @@ class BufferedFileResponse(FileResponse):
         else:
             await self._send_chunks(send, start, end)
 
-    def _is_cancelled(self) -> bool:
-        return False
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await super().__call__(scope, receive, send)
-            return
-        await _send_until_disconnect(super().__call__, scope, receive, send, is_cancelled=self._is_cancelled)
-
     @asynccontextmanager
     async def _open_file(self):
         """读块走送流自己的线程（`STREAM_EXECUTOR`），不和同步端点抢 anyio 默认的 40 个线程。
@@ -253,6 +245,82 @@ class BufferedFileResponse(FileResponse):
             yield _StreamFile(handle)
         finally:
             await asyncio.shield(asyncio.get_running_loop().run_in_executor(STREAM_EXECUTOR, handle.close))
+
+
+class _NativeBody(_FileBody):
+    """每个请求独占一次打开的句柄，多段 Range 复用它，禁止服务器按文件名重开。"""
+
+    def __init__(self, response, reader):
+        super().__init__(response.path, headers=response.headers, status_code=response.status_code,
+                         media_type=response.media_type, stat_result=response.stat_result,
+                         background=response.background)
+        self.source = response.native_source
+        self.reader = reader
+
+    def _parse_range_header(self, http_range, file_size):
+        return self.source.ranges(http_range, file_size, self.max_ranges)
+
+    @asynccontextmanager
+    async def _open_file(self):
+        yield self.reader
+
+    async def _handle_simple(self, send, send_header_only, send_pathsend):
+        await super()._handle_simple(send, send_header_only, False)
+
+
+def image_file(state, path: Path, media_type: str | None, root: Path | None, *,
+                known=None, asset_id: int = 0, background=None):
+    from . import native_stream
+    from .media import MediaUnavailable
+
+    try:
+        known = known or path.stat()
+    except OSError as error:
+        raise MediaUnavailable(asset_id) from error
+    source = native_stream.source(path, known, asset_id, root) if root is not None else None
+    if source is None:
+        return FileResponse(path, media_type=media_type, stat_result=known, background=background)
+    return BufferedFileResponse(path, media_type=media_type, stat_result=known, native_source=source,
+                                registry=getattr(state, 'stream_sessions', None), background=background)
+
+
+class BufferedFileResponse(_FileBody):
+    def __init__(self, path, *args, native_source=None, registry=None, **kwargs):
+        super().__init__(path, *args, **kwargs)
+        self.native_source = native_source
+        self.registry = registry
+
+    def _is_cancelled(self) -> bool:
+        return False
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await super().__call__(scope, receive, send)
+            return
+        inner = super().__call__ if self.native_source is None else self._respond_local
+        await _send_until_disconnect(inner, scope, receive, send, is_cancelled=self._is_cancelled)
+
+    async def _respond_local(self, scope, receive, send):
+        async with _native_reader(self.native_source, self.registry) as reader:
+            await _NativeBody(self, reader)(scope, receive, send)
+
+
+@asynccontextmanager
+async def _native_reader(source, registry, header=None):
+    # 排队时允许直接取消。只在打开期间占用名额，慢客户端不会占住后续打开。
+    loop = asyncio.get_running_loop()
+    opening = None
+    try:
+        async with registry.open_slots if registry is not None else nullcontext():
+            opening = loop.run_in_executor(STREAM_EXECUTOR, source.open, header)
+            await _wait_for_tasks(opening)
+        yield _StreamFile(opening.result())
+    finally:
+        # 取消无法撤回正在执行的 open，等它返回后仍须在送流线程关闭。
+        if opening is not None and not opening.cancelled() and opening.exception() is None:
+            close = loop.run_in_executor(STREAM_EXECUTOR, opening.result().close)
+            await _wait_for_tasks(close)
+            close.result()
 
 
 class _StreamFile:
@@ -303,10 +371,11 @@ class CancellableFileResponse(BufferedFileResponse):
         registry: StreamSessionRegistry,
         media_type: str | None = None,
         stat_result: os.stat_result | None = None,
+        native_source=None,
     ) -> None:
-        super().__init__(path, media_type=media_type, stat_result=stat_result)
+        super().__init__(path, media_type=media_type, stat_result=stat_result,
+                         native_source=native_source, registry=registry)
         self.session = session
-        self.registry = registry
 
     def _is_cancelled(self) -> bool:
         return self.registry.is_cancelled(self.session)
@@ -334,7 +403,7 @@ def _overlap(blob: bytes, base: int, start: int, end: int):
         yield blob[begin - base:stop - base]
 
 
-def _requested_range(scope: Scope, total: int) -> tuple[int, int, bool] | None:
+def _requested_range(scope: Scope, total: int, native_source=None) -> tuple[int, int, bool] | None:
     """解析单段 Range，返回 (起, 止, 是不是按 Range 答的)；要不起的区间返回 None。
 
     末位的布尔值决定回 206 还是 200：整份内容也要回 206，有播放器把 200 读成「这个
@@ -347,6 +416,8 @@ def _requested_range(scope: Scope, total: int) -> tuple[int, int, bool] | None:
         if key.lower() == b"range":
             raw = value.decode("latin-1").strip()
             break
+    if native_source is not None:
+        return native_source.window(raw, total)
     if not raw.startswith(RANGE_PREFIX) or "," in raw:
         return 0, total - 1, False
     first, _, last = raw[len(RANGE_PREFIX):].partition("-")
@@ -381,8 +452,10 @@ class SplicedMp4Response(Response):
         *,
         session: str = "",
         registry: StreamSessionRegistry | None = None,
+        native_source=None,
     ) -> None:
         super().__init__(b"", media_type="video/mp4")
+        self.native_source = native_source
         from .smb_media import SmbResource
         self.path = path if isinstance(path, SmbResource) else Path(path)
         self.header = header
@@ -410,8 +483,15 @@ class SplicedMp4Response(Response):
                 self.registry.unregister(self.session, task)
 
     async def _respond(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self.native_source is None:
+            await self._send_window(scope, receive, send, None)
+        else:
+            async with _native_reader(self.native_source, self.registry, self.header) as reader:
+                await self._send_window(scope, receive, send, reader)
+
+    async def _send_window(self, scope, receive, send, reader):
         total = self.header.size
-        window = _requested_range(scope, total)
+        window = _requested_range(scope, total, self.native_source)
         if window is None:
             await Response(
                 status_code=416,
@@ -435,13 +515,22 @@ class SplicedMp4Response(Response):
         if scope.get("method", "GET").upper() == "HEAD":
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             return
-        stream = self._chunks(start, end)
+        stream = self._chunks(start, end) if reader is None else self._local_chunks(reader, start, end + 1)
         try:
             async for chunk in stream:
                 await send({"type": "http.response.body", "body": chunk, "more_body": True})
         finally:
             await stream.aclose()
         await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async def _local_chunks(self, reader, start, stop):
+        await reader.seek(start)
+        while start < stop:
+            chunk = await reader.read(min(self.chunk_size, stop - start))
+            if not chunk:
+                raise OSError('incomplete media source')
+            start += len(chunk)
+            yield chunk
 
     async def _chunks(self, start: int, end: int):
         """按虚拟文件的坐标取字节：先头、再原文件那一段、最后尾。"""

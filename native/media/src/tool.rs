@@ -5,7 +5,6 @@ use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::runtime::Runtime;
 
@@ -20,14 +19,6 @@ pub struct Output {
     pub status: ExitStatus,
     pub data: Vec<u8>,
     pub log: String,
-}
-
-async fn bounded(reader: impl AsyncRead + Unpin, limit: u64) -> io::Result<Vec<u8>> {
-    let mut data = Vec::new();
-    if reader.take(limit + 1).read_to_end(&mut data).await? as u64 > limit {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(data)
 }
 
 impl Tool<'_> {
@@ -56,37 +47,20 @@ impl Tool<'_> {
     }
 
     pub fn invoke(&self, cmd: &mut Command, budget: Duration, limit: u64) -> io::Result<Output> {
-        if budget.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        // 文件操作和图像解码都在单次调用之间执行，不占用异步调度线程。
-        self.runtime.block_on(async {
-            let mut child = cmd
-                .kill_on_drop(true)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()?;
-            let out = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
-            let err = child.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?;
-            let result = tokio::time::timeout(budget, async {
-                tokio::try_join!(child.wait(), bounded(out, limit), bounded(err, 512 * 1024))
-            })
-            .await;
-            let error = match result {
-                Ok(Ok((status, data, bytes))) => {
-                    return Ok(Output {
-                        status,
-                        data,
-                        log: String::from_utf8_lossy(&bytes).into_owned(),
-                    });
-                }
-                Ok(Err(error)) => error,
-                Err(_) => io::ErrorKind::TimedOut.into(),
-            };
-            if child.try_wait()?.is_none() {
-                child.kill().await?;
-            }
-            Err(error)
+        cmd.stdout(Stdio::piped());
+        let output = self
+            .runtime
+            .block_on(peach_process::run(
+                cmd,
+                budget,
+                limit,
+                std::future::pending::<()>(),
+            ))?
+            .ok_or(io::ErrorKind::Interrupted)?;
+        Ok(Output {
+            status: output.status,
+            data: output.stdout,
+            log: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
 }

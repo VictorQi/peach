@@ -7,12 +7,15 @@ import subprocess
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
+from . import native_stream
 from .smb_media import input_url
 
 from .ffmpeg import FFmpegResolver
+from .fsutil import cache_paths_safe
 from .hardware_transcode import QUALITY_BITRATES, HardwareTranscoder, software_video_output
 from .mp4index import composition_offsets_present
 
@@ -60,8 +63,28 @@ class _MediaProfile:
     codec_tag: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class _Playback:
+    decodable: bool
+    compatible: bool
+    original: bool
+    remux: bool
+    processing: str
+
+
+def _assess(suffix: str, profile: _MediaProfile, decode: frozenset[str] = frozenset()) -> _Playback | None:
+    module = native_stream.extension()
+    if module is None:
+        return None
+    tracks = (profile.video_codec, profile.pixel_format, profile.audio_codec,
+              profile.decode_order_timestamps, profile.codec_tag)
+    return _Playback(*module.playback_profile(suffix, tracks, list(decode)))
+
+
 def parse_decode(raw: str) -> frozenset[str]:
     """`/api/stream-plan` 与 `/stream` 的 `decode=` 参数；不认识的项丢掉，空串就是什么都不报。"""
+    if (module := native_stream.extension()) is not None:
+        return frozenset(module.capabilities(raw or ""))
     return frozenset(part for part in (raw or "").split(",") if part in DECODE_CAPABILITIES)
 
 
@@ -71,6 +94,8 @@ def video_decodes(profile: _MediaProfile, decode: frozenset[str] = frozenset()) 
     H.264 8 位所有浏览器都能解；HEVC 要浏览器在 `decode` 里报了才算，10 位另要 `hevc10`。
     杜比视界和 4:2:2/4:4:4 一律不算。`hev1` 标签放在容器层判断（换封装就能改成 `hvc1`）。
     """
+    if (choice := _assess("", profile, decode)) is not None:
+        return choice.decodable
     if profile.video_codec == "h264":
         return profile.pixel_format in DIRECT_MP4_PIXEL_FORMATS
     if profile.video_codec != "hevc" or "hevc" not in decode or profile.codec_tag in DOLBY_VISION_TAGS:
@@ -83,7 +108,7 @@ def video_decodes(profile: _MediaProfile, decode: frozenset[str] = frozenset()) 
 @dataclass(frozen=True)
 class _TranscodeAttempt:
     name: str
-    command: tuple[str, ...]
+    command: object
 
 
 class TranscodeUnavailable(RuntimeError):
@@ -127,6 +152,60 @@ def _touch(path: Path) -> None:
         pass
 
 
+def _verify_original(source, stat):
+    if not isinstance(stat, os.stat_result):
+        return
+    try:
+        latest = _source_stat(source, None)
+    except OSError as error:
+        raise TranscodeUnavailable("source unavailable") from error
+    if native_stream.file_identity(latest) != native_stream.file_identity(stat):
+        raise TranscodeUnavailable("source changed during conversion")
+
+
+class _NativeProcess:
+    """同步容量检查与异步取消都沿用既有会话。任务占用原来的一个转码槽。"""
+    def __init__(self, pool, job):
+        self.job = job
+        self.result = pool.submit(job.run)
+        self.returncode = None
+
+    def kill(self):
+        self.job.cancel()
+
+    def communicate(self, timeout=None):
+        if not wait([self.result], timeout).done:
+            raise subprocess.TimeoutExpired('native playback', timeout)
+        self.returncode, stdout, stderr = self.result.result()
+        return stdout, stderr
+
+
+@contextmanager
+def _process(command, capture_stdout):
+    if isinstance(command, tuple):
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
+                                   stderr=subprocess.PIPE, creationflags=flags)
+        try:
+            yield process
+        except TranscodeUnavailable:
+            # 这些退出都已由会话完成 kill 和 communicate。
+            raise
+        except BaseException:
+            if process.returncode is None:
+                process.kill()
+                process.communicate()
+            raise
+        return
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='PeachPlayback') as pool:
+        process = _NativeProcess(pool, command)
+        try:
+            yield process
+        finally:
+            process.kill()
+
+
 class TranscodeService:
     """Create immutable browser-playable MP4 cache entries without touching sources."""
 
@@ -147,10 +226,10 @@ class TranscodeService:
         self._locks: dict[int, list] = {}
         self._locks_guard = threading.Lock()
         self._slots = threading.Semaphore(max(1, max_concurrent))
-        self._native_profiles: dict[tuple[str, int, int], _MediaProfile] = {}
+        self._native_profiles: dict[tuple[str, int, int, int, int], _MediaProfile] = {}
         #: 探测失败的文件到冷却结束的时刻（`time.monotonic()`），键同上。
-        self._failed_probes: dict[tuple[str, int, int], float] = {}
-        self._probing: dict[tuple[str, int, int], threading.Lock] = {}
+        self._failed_probes: dict[tuple[str, int, int, int, int], float] = {}
+        self._probing: dict[tuple[str, int, int, int, int], threading.Lock] = {}
 
     @staticmethod
     def needs_transcode(source: Path) -> bool:
@@ -197,6 +276,8 @@ class TranscodeService:
         if suffix not in {".mp4", ".m4v"} | REMUX_SUFFIXES or self.resolver.ffprobe() is None:
             return False
         profile = self._profile_for(source, session, registry, stat)
+        if profile and (choice := _assess(suffix, profile, decode)) is not None:
+            return choice.remux
         if suffix in REMUX_SUFFIXES:
             return bool(profile and video_decodes(profile, decode))
         return bool(profile and profile.video_codec == "hevc" and video_decodes(profile, decode)
@@ -212,6 +293,8 @@ class TranscodeService:
         if self.resolver.ffprobe() is None:
             return "transcode"
         profile = self._profile_for(source, session, registry, stat)
+        if profile and (choice := _assess(source.suffix.lower(), profile)) is not None:
+            return choice.processing
         if (profile is None or profile.video_codec != "h264"
                 or profile.pixel_format not in DIRECT_MP4_PIXEL_FORMATS
                 or profile.decode_order_timestamps):
@@ -229,6 +312,8 @@ class TranscodeService:
         if source.suffix.lower() not in {".mp4", ".m4v", ".mkv"} or self.resolver.ffprobe() is None:
             return False
         profile = self._profile_for(source, session, registry, stat)
+        if profile and (choice := _assess(source.suffix.lower(), profile, decode)) is not None:
+            return choice.original
         return bool(profile and video_decodes(profile, decode)
                     and profile.audio_codec in ORIGINAL_AUDIO_CODECS
                     and not profile.decode_order_timestamps)
@@ -262,7 +347,7 @@ class TranscodeService:
         `stat` 是调用方刚取过的片源 stat：网盘上每次 stat 都是一趟网络往返，给了就不再问。
         """
         stat = _source_stat(source, stat)
-        key = (str(source), stat.st_size, stat.st_mtime_ns)
+        key = (str(source), *native_stream.file_identity(stat))
         with self._locks_guard:
             if (known := self._known_profile(key)) is not _UNKNOWN:
                 return known
@@ -276,7 +361,7 @@ class TranscodeService:
                     return known
             try:
                 profile = self._probe(source, session, registry,
-                                      time.monotonic() + PROBE_TIMEOUT_SECONDS)
+                                      time.monotonic() + PROBE_TIMEOUT_SECONDS, stat)
                 with self._locks_guard:
                     if profile is None:
                         _remember(self._failed_probes, key, time.monotonic() + PROBE_FAILURE_SECONDS)
@@ -313,6 +398,7 @@ class TranscodeService:
         `decode` 是浏览器报的解码能力：报了能解 HEVC，原片直放；只差音轨或 `hev1` 标签时
         整片换封装（视频不重编码），产物文件名带 `-copy`，和转成 H.264 的那份分开存。
         """
+        self._raise_if_cancelled(session, registry)
         if not convert and self.needs_transcode(source):
             try:
                 stat = _source_stat(source, stat)
@@ -335,19 +421,19 @@ class TranscodeService:
             raise TranscodeUnavailable("source unavailable") from exc
 
         max_height = self.hardware.max_height()
-        target = self._cache_target(asset_id, stat, max_height, copy=copy)
-        if target.is_file() and target.stat().st_size:
-            _touch(target)
-            return target, True
-        if not convert:
-            raise TranscodeNeedsSession("conversion needs a stream session")
-        choice = self.resolver.ffmpeg()
-        if choice is None:
-            raise TranscodeUnavailable("ffmpeg unavailable")
-
-        with self._lock_for(asset_id):
+        # 可生成的请求串行检查缓存与发布，避免在另一个请求创建目录时解析到半成品。
+        # 无会话的请求仍然只读已有文件，不在耗时转码后面排队。
+        with self._lock_for(asset_id) if convert else nullcontext():
+            self._raise_if_cancelled(session, registry)
+            target = self._cache_target(asset_id, stat, max_height, copy=copy)
             if target.is_file() and target.stat().st_size:
+                _touch(target)
                 return target, True
+            if not convert:
+                raise TranscodeNeedsSession("conversion needs a stream session")
+            choice = self.resolver.ffmpeg()
+            if choice is None:
+                raise TranscodeUnavailable("ffmpeg unavailable")
             self.cache_root.mkdir(parents=True, exist_ok=True)
             temporary = target.with_name(f"{target.stem}.{uuid.uuid4().hex}.tmp.mp4")
             deadline = time.monotonic() + TRANSCODE_TIMEOUT_SECONDS
@@ -359,9 +445,9 @@ class TranscodeService:
                         profile = self._profile_for(source, session, registry, stat)
                     attempts = self._attempts(
                         choice.path, source, temporary, profile, max_height,
-                        decode if copy else frozenset(), remux_only=remux_only,
+                        decode if copy else frozenset(), remux_only=remux_only, stat=stat,
                     )
-                    self._write_cache(attempts, temporary, target, session=session,
+                    self._write_cache(attempts, temporary, target, source, stat, session=session,
                                       registry=registry, deadline=deadline)
             finally:
                 temporary.unlink(missing_ok=True)
@@ -371,7 +457,7 @@ class TranscodeService:
                     stale.unlink(missing_ok=True)
             return target, True
 
-    def _write_cache(self, attempts, temporary: Path, target: Path, *, session: str, registry, deadline: float):
+    def _write_cache(self, attempts, temporary: Path, target: Path, source, stat, *, session: str, registry, deadline: float):
         """依次尝试可用编码方案，只发布完整的 MP4，全部失败时保留最后一次诊断。"""
         last_detail = ""
         last_diagnostics = {}
@@ -397,6 +483,8 @@ class TranscodeService:
                 continue
             if (returncode == 0 and temporary.is_file()
                     and temporary.stat().st_size):
+                _verify_original(source, stat)
+                self._raise_if_cancelled(session, registry)
                 temporary.replace(target)
                 logger.info("Full transcode finished: %s", attempt.name)
                 return
@@ -437,11 +525,18 @@ class TranscodeService:
             flavor = "-copy"
         else:
             flavor = f"-{max_height}p" if max_height in QUALITY_BITRATES else ""
-        return self.cache_root / f"{asset_id}-{stat.st_size}-{stat.st_mtime_ns}{flavor}.mp4"
+        size, modified, device, inode = native_stream.file_identity(stat)
+        identity = f"-{device:x}-{inode:x}" if inode else ""
+        target = self.cache_root / f"{asset_id}-{size}-{modified}{identity}{flavor}.mp4"
+        if not cache_paths_safe(target.absolute()):
+            raise TranscodeUnavailable("invalid movie cache")
+        return target
 
     @staticmethod
     def _browser_compatible(source: Path, profile: _MediaProfile,
                             decode: frozenset[str] = frozenset()) -> bool:
+        if (choice := _assess(source.suffix.lower(), profile, decode)) is not None:
+            return choice.compatible
         if source.suffix.lower() in {".mp4", ".m4v"}:
             return (video_decodes(profile, decode)
                     and (profile.video_codec != "hevc" or profile.codec_tag != "hev1" or "hev1" in decode)
@@ -454,16 +549,19 @@ class TranscodeService:
                 and profile.audio_codec in {"", "vorbis", "opus"})
 
     def _probe(
-        self, source: Path, session: str, registry, deadline: float,
+        self, source: Path, session: str, registry, deadline: float, stat=None,
     ) -> _MediaProfile | None:
         choice = self.resolver.ffprobe()
         if choice is None:
             return None
-        command = (
-            str(choice.path), "-v", "error", "-show_entries",
-            "stream=codec_type,codec_name,codec_tag_string,pix_fmt,has_b_frames:format=duration",
-            "-of", "json", input_url(source),
-        )
+        if (module := native_stream.local_job(choice.path, source, stat)) is not None:
+            command = module.MediaJob.probe(choice.path, source, native_stream.file_identity(stat))
+        else:
+            command = (
+                str(choice.path), "-v", "error", "-show_entries",
+                "stream=codec_type,codec_name,codec_tag_string,pix_fmt,has_b_frames:format=duration",
+                "-of", "json", input_url(source),
+            )
         try:
             returncode, stdout, _stderr = self._execute(
                 command,
@@ -537,6 +635,21 @@ class TranscodeService:
             return False
         return composition_offsets_present(source) is False
 
+    def _local_attempts(self, module, ffmpeg, source, stat, temporary, profile, max_height, decode, remux_only):
+        codec = profile.video_codec if profile is not None else ''
+        tracks = codec == 'hevc', profile is not None and profile.audio_codec in {'', 'aac'}
+
+        def job(name, encoder=None):
+            request = module.MediaJob.movie(ffmpeg, source, native_stream.file_identity(stat), temporary, tracks,
+                                            SOFTWARE_TRANSCODE_THREADS, encoder)
+            return _TranscodeAttempt(name, request)
+
+        if profile and video_decodes(profile, decode):
+            yield job('video-copy')
+        if not remux_only:
+            for preset in self.hardware.native_attempts(module, ffmpeg, codec, max_height):
+                yield job(preset.name, preset)
+
     def _attempts(
         self,
         ffmpeg: Path,
@@ -544,11 +657,15 @@ class TranscodeService:
         temporary: Path,
         profile: _MediaProfile | None,
         max_height: int = 0,
-        decode: frozenset[str] = frozenset(), *, remux_only: bool = False,
+        decode: frozenset[str] = frozenset(), *, remux_only: bool = False, stat=None,
     ):
         """依次尝试的命令。浏览器解得了视频轨时先只换封装（`video-copy`），HEVC 一律写成
         `hvc1` 标签，Safari 不认 `hev1`。画质上限（`max_height`，0 为原画）只管重编码：
         `video-copy` 不缩放，和能直接播放的片子一样保持原画。"""
+        if (module := native_stream.local_job(ffmpeg, source, stat)) is not None:
+            yield from self._local_attempts(module, ffmpeg, source, stat, temporary, profile,
+                                            max_height, decode, remux_only)
+            return
         prefix = (
             str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
         )
@@ -596,7 +713,7 @@ class TranscodeService:
 
     def _execute(
         self,
-        command: tuple[str, ...],
+        command,
         *,
         session: str,
         registry,
@@ -613,14 +730,11 @@ class TranscodeService:
                 guard.check(force=True)
         except DiskSpaceDenied as error:
             raise TranscodeCapacityDenied(str(error)) from error
-        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        process = subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            creationflags=creationflags,
-        )
+        with _process(command, capture_stdout) as process:
+            return self._monitor(process, session, registry, deadline, label, guard)
+
+    def _monitor(self, process, session, registry, deadline, label, guard):
+        from .jobs import DiskSpaceDenied
         registered = False
         try:
             if registry is not None and session:

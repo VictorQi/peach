@@ -434,6 +434,14 @@ def playback_request(opener, base: str, path: str, body: dict | None = None, met
         return json.load(response)
 
 
+def assert_macos_reader(pid: int, library: Path) -> None:
+    """只检查当前测试服务进程的映射，排除同名开发副本。"""
+    output = subprocess.check_output(["/usr/sbin/lsof", "-nP", "-Fn", "-p", str(pid)],
+                                     text=True, encoding="utf-8", timeout=10)
+    paths = {Path(line[1:]) for line in output.splitlines() if line.startswith("n/") and line.endswith("/" + library.name)}
+    assert paths == {library}, paths
+
+
 def assert_playback_fixture_stream(opener, base: str, asset: int) -> None:
     """Read the original asset bytes after restart without starting a conversion."""
     request = urllib.request.Request(base + f"/stream?id={asset}&original=1", headers={"Range": "bytes=0-15"})

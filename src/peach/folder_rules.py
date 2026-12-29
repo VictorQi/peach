@@ -15,7 +15,7 @@ from .field_owners import owner_of, write_owned_fields
 from .item_edit import performer_removed
 from .media_folders import path_predicate, within
 from .profiles import DEFAULT_PROFILE_ID
-from . import interface_text
+from . import interface_text, native_stream
 from .user_messages import UserFacingError, UserValueError
 
 KEY = 'folderRules'
@@ -56,6 +56,11 @@ def source(rule):
 
 
 def effective(rules, location: str, path: str):
+    if module := native_stream.extension():
+        choices = [(rule['location'], [p.lower() for p in PureWindowsPath(rule['path']).parts], rule['recursive'])
+                   for rule in rules]
+        index = module.directory_rule(choices, location, [p.lower() for p in PureWindowsPath(path).parent.parts])
+        return rules[index] if index is not None else None
     matches = [rule for rule in rules if rule['location'] == location
                and within(path, rule['path'], rule['recursive'])]
     return max(matches, key=lambda rule: len(PureWindowsPath(rule['path']).parts), default=None)
@@ -109,11 +114,19 @@ def _conflict(connection, asset, rule, relations):
         return ''
     field = kind if kind in {'creator', 'studio'} else ''
     own = source(rule)
-    if field and asset[field] and asset[field] != rule['name'] and owner_of(asset['field_owners'], field) != own:
+    owner = owner_of(asset['field_owners'], field)
+    removed = bool(kind == 'performer' and rule.get('entity_id')
+                   and performer_removed(connection, asset['id'], rule['entity_id']))
+    if module := native_stream.extension():
+        reason = module.directory_conflict(kind, rule['name'], own, asset.get(field) or '', owner, removed,
+            [(row['kind'], row['canonical_name'], row['source'] or '') for row in relations])
+        if reason:
+            return reason
+    elif field and asset[field] and asset[field] != rule['name'] and owner != own:
         return 'differentOwner'
-    if field and owner_of(asset['field_owners'], field).startswith(('user:', 'review:')) and owner_of(asset['field_owners'], field) != source(rule):
+    elif removed or (owner.startswith(('user:', 'review:')) and owner != own):
         return 'perItemConfirmed'
-    if any(row['kind'] == kind and row['canonical_name'] != rule['name'] and row['source'] != own for row in relations):
+    elif any(row['kind'] == kind and row['canonical_name'] != rule['name'] and row['source'] != own for row in relations):
         return 'differentIdentity'
     if kind == 'creator' and _creator_attribution_rejected(connection, [rule['name']], asset['id'], asset['path']):
         return 'ownerRejected'
@@ -135,11 +148,18 @@ def plan(connection, rule, data):
         'SELECT a.id,a.path,a.creator,a.studio,a.field_owners,a.mutation_revision,ae.entity_id,ae.role,ae.metadata_json '
         'FROM asset_entity ae JOIN asset a ON a.id=ae.asset_id WHERE ae.source=? ORDER BY a.id,ae.entity_id,ae.role',
         (source(rule),))] if changing else []
-    signature = sha256(json.dumps([rule, data['revision'], rows, previous], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    return {'plan_version': signature, 'total': len(rows), 'withdrawn': len({row['id'] for row in previous}),
-            'applicable': sum(not row['reason'] for row in rows),
+    payload = json.dumps([rule, data['revision'], rows, previous], sort_keys=True, ensure_ascii=False).encode()
+    prior = [row['id'] for row in previous]
+    if module := native_stream.extension():
+        signature, withdrawn, applicable, blocked = module.directory_plan(payload, prior, [bool(row['reason']) for row in rows])
+        conflicts = [rows[i] for i in blocked]
+    else:
+        signature, withdrawn = sha256(payload).hexdigest(), len(set(prior))
+        conflicts = [row for row in rows if row['reason']]
+        applicable = len(rows) - len(conflicts)
+    return {'plan_version': signature, 'total': len(rows), 'withdrawn': withdrawn, 'applicable': applicable,
             'conflicts': [{'id': row['id'], 'name': row['name'], 'reason': row['reason'],
-                           'reason_code': CONFLICT_REASON + row['reason_code']} for row in rows if row['reason']],
+                           'reason_code': CONFLICT_REASON + row['reason_code']} for row in conflicts],
             'sample': [{'id': row['id'], 'name': row['name']} for row in rows[:6]], 'rows': rows}
 
 

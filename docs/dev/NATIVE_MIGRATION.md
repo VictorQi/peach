@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:d9dbf83088d9 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:107df56513b0 -->
 
 # Peach Native migration matrix
 
@@ -13,30 +13,30 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | Phase | Module | User path | Baseline / additional | Requires | Current state |
 | --- | --- | --- | --- | --- | --- |
 | 0–1 | `media` | Scan the fourth folder and publish a nine-frame preview | — | — | Original UI verified |
-| 2 | `read` | Seek and close direct playback | 1 / 3 | media | Pending analysis |
-| 2 | `picture` | View artwork, photos and thumbnails | 13 / 7 | read | Pending analysis |
-| 2 | `portrait` | Load people and organization images | 6 / 12 | picture | Pending analysis |
-| 2 | `hls` | Plan playback, transcode and cancel sessions | 4 / 0 | read | Pending analysis |
-| 2 | `captions` | Switch audio and subtitle tracks | 7 / 3 | hls | Pending analysis |
-| 2 | `timeline` | Preview the timeline and hover cards | 1 / 4 | picture, hls | Pending analysis |
-| 2 | `resume` | Restore playback, volume and watch history | 7 / 0 | captions, timeline | Pending analysis |
-| 2 | `players` | Launch an external player and locate the file | 4 / 3 | read, resume | Pending analysis |
-| 3 | `catalog` | Browse and search within a library | 9 / 1 | players | Pending analysis |
-| 3 | `detail` | Inspect editions, parts and related titles | 7 / 0 | catalog | Pending analysis |
-| 3 | `index` | Browse people, tags and organization membership | 2 / 2 | detail | Pending analysis |
-| 3 | `lists` | Read favorites, queues and playlists | 2 / 0 | catalog | Pending analysis |
-| 3 | `stats` | Review statistics and taste | 7 / 1 | index, lists | Pending analysis |
-| 4 | `folders` | Save folders, mounts and library identities | 15 / 0 | stats | Pending analysis |
-| 4 | `jobs` | Control and recover background jobs | 10 / 0 | folders | Pending analysis |
-| 4 | `scan` | Scan incrementally and reconnect moved files | 5 / 0 | jobs | Pending analysis |
-| 4 | `personal` | Edit playlists, queue and search preferences | 5 / 0 | jobs, lists | Pending analysis |
-| 4 | `edit` | Protect manual edits, tags and cover crops | 18 / 2 | scan | Pending analysis |
-| 4 | `cleanup` | Review duplicates and restore discarded files | 18 / 4 | edit, personal | Pending analysis |
-| 4 | `organize` | Preview, apply and roll back file organization | 5 / 0 | cleanup | Pending analysis |
-| 4 | `repair` | Repair a damaged media file | 2 / 0 | organize | Pending analysis |
-| 5 | `sidecar` | Read local NFO files and sidecar artwork | — | repair | Pending analysis |
-| 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Pending analysis |
-| 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Pending analysis |
+| 2 | `read` | Seek and close direct playback | 1 / 3 | media | Original UI verified |
+| 2 | `picture` | View artwork, photos and thumbnails | 13 / 7 | read | Original UI verified |
+| 2 | `portrait` | Load people and organization images | 6 / 12 | picture | Original UI verified |
+| 2 | `hls` | Plan playback, transcode and cancel sessions | 4 / 0 | read | Original UI verified |
+| 2 | `captions` | Switch audio and subtitle tracks | 7 / 3 | hls | Original UI verified |
+| 2 | `timeline` | Preview the timeline and hover cards | 1 / 4 | picture, hls | Original UI verified |
+| 2 | `resume` | Restore playback, volume and watch history | 7 / 0 | captions, timeline | Original UI verified |
+| 2 | `players` | Launch an external player and locate the file | 4 / 3 | read, resume | Original UI verified |
+| 3 | `catalog` | Browse and search within a library | 9 / 1 | players | Original UI verified |
+| 3 | `detail` | Inspect editions, parts and related titles | 7 / 0 | catalog | Original UI verified |
+| 3 | `index` | Browse people, tags and organization membership | 2 / 2 | detail | Original UI verified |
+| 3 | `lists` | Read favorites, queues and playlists | 2 / 0 | catalog | Original UI verified |
+| 3 | `stats` | Review statistics and taste | 7 / 1 | index, lists | Original UI verified |
+| 4 | `folders` | Save folders, mounts and library identities | 15 / 0 | stats | Original UI verified |
+| 4 | `jobs` | Control and recover background jobs | 10 / 0 | folders | Original UI verified |
+| 4 | `scan` | Scan incrementally and reconnect moved files | 5 / 0 | jobs | Original UI verified |
+| 4 | `personal` | Edit playlists, queue and search preferences | 5 / 0 | jobs, lists | Original UI verified |
+| 4 | `edit` | Protect manual edits, tags and cover crops | 18 / 2 | scan | Original UI verified |
+| 4 | `cleanup` | Review duplicates and restore discarded files | 18 / 4 | edit, personal | Original UI verified |
+| 4 | `organize` | Preview, apply and roll back file organization | 5 / 0 | cleanup | Original UI verified |
+| 4 | `repair` | Repair a damaged media file | 2 / 0 | organize | Original UI verified |
+| 5 | `sidecar` | Read local NFO files and sidecar artwork | — | repair | Original UI verified |
+| 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Original UI verified |
+| 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Pending analysis |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Pending analysis |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Pending analysis |
@@ -62,4 +62,122 @@ The existing settings page sends `POST /api/configuration`. After a revision che
 
 `tests/test_native_media.py` uses independent synthetic inputs to check display size, duration, frame rate, codec, audio, nine sample times and pixels. Separate cases cover invalid files, missing tools, pause, cancellation, timeout, repeat saves, stale results and MP4 recovery. The Windows browser test saves from the original settings page. The harness restarts an isolated server, invokes the tray's first-scan entry, pauses the scan, resumes it from the task center, then searches and plays. Installed tray behavior, real libraries, remote acquisition and system upgrades remain unverified.
 
-Rust currently executes local probes and contact sheets for selected operations. Python owns configuration, access, jobs, classifications, MP4 journals, ledger writes and image publication. Other ingestion paths, remote media, source checkouts without the worker and legacy repairs still call Python. The next path is direct playback and seeking in `read`, starting with Range, HEAD, virtual headers and disconnects.
+The macOS test adds an empty fourth folder in the original settings page and preserves the first three roots and their library IDs. The tray consumes one scan request for the configured folders. Rust probes a synthetic video from a preloaded Windows ledger and generates its contact sheet. During a pause, search, zoom and scroll position survive opening and closing the progress panel. After a server restart, the task center resumes the same run. Search and playback work after completion. The Mac test blocks new asset rows and path changes at runtime. The Windows case covers registering a new file in the fourth folder.
+
+Rust currently executes local probes and contact sheets for selected operations. Python owns configuration, access, jobs, classifications, MP4 journals, ledger writes and image publication. Other ingestion paths, remote media, source checkouts without the worker and legacy repairs still call Python.
+
+## Seek, close and resume
+
+The original player requests a playback plan and `GET /stream`. External tickets are checked by the existing route. The locator supplies the current library root and file identity. The [Rust reader](../adr/0199-native-direct-playback.md) serves direct and virtual MP4 ranges from one read-only handle. The HTTP layer retains HEAD, conditional requests, session cancellation and disconnect handling. Rust also parses SMB ranges and STRM text. Python retains network connections and external request policy.
+
+`tests/test_native_stream.py` compares headers and bodies for separate files, stale validators, unsatisfiable ranges and multipart responses. Negative cases cover replacement, directory escapes, late cancellation and queued opens. The Windows and macOS cases play synthetic video and audio with two subtitle tracks, enter fullscreen, seek, close and reopen. Each checks that the server loads the release extension and releases the media handle. Python still owns resume records, subtitle discovery, transcoding, virtual header generation and the paths for unstable file identities and source installations without a build.
+
+The Mac app ships `peach-media` and `lib_peach_native.dylib` under `Contents/Frameworks/tools/native` and target-specific notices under `Contents/Resources/tools/native`. The bundle check uses synthetic media to verify probing, a nine-frame contact sheet and exact range bytes. A relocated app must load its own extension during authenticated playback after restart. Restore the previous app as a unit to roll back. The ledger schema is unchanged.
+
+## Photos, covers and samples
+
+From the existing card, open the details, adjust the crop, save, reopen and restore automatic framing. From the photo tab, open the lightbox, switch originals and return with Esc. Both cover sizes, the photo wall and samples use [Rust image processing](../adr/0200-native-picture-cache.md). Posters keep the sheet’s cell positions. The original routes serve `/cover`, `/photo`, `/photo-thumb`, `/thumb`, `/poster`, `/sample-image` and `/sample-thumb` in the current session and media scope.
+
+`test_native_picture`, `test_fastapi_api` and `test_avatar_picker` compare dimensions, orientation, alpha, all nine preview cells, framing, concurrent replacement and conditional requests. Concurrent first views share one sample download. A restart can rebuild from a local original. Python still selects roots, authorizes reads, records signatures, publishes files, downloads and verifies samples, computes automatic framing, writes sidecars and handles network resources and other formats.
+
+## Entity portraits
+
+The performer index requests the 640 variant. Performer, creator, series, agency and studio profiles use the original files and existing brand rules. The list and profile share the entity ID and version. Rust chooses local and packaged marks, reads directory versions, inspects candidates and crops representative avatars from preview sheets. See the [image processing decision](../adr/0200-native-picture-cache.md).
+
+`test_native_portrait` and `test_fastapi_api` cover the original UI, five kinds of full and thumbnail images, logo variants, broken type sidecars, library isolation, site marks, old-ID redirects and duplicate generation. Python retains ledger relations, redirects, providers and review, external fetch and refresh, avatar selection and writes, static compression and compatibility for installations without native components.
+
+## Playback plans, conversion and cancellation
+
+Open an MPEG-4 Part 2 movie from the existing search results. The player requests two HLS segments following the [playback decision](../adr/0201-native-playback.md). The page decodes audio, seeks to second 6, enters and leaves fullscreen, switches between English and Simplified Chinese and resumes the saved position. Reusing the closed session returns 410. The source handle and conversion processes are released.
+
+`test_native_playback`, `test_segments` and `test_stream_lifecycle` cover slice and whole-file byte equality, unavailable hardware, cache isolation, slow reads, cancellation and re-entry. Rust owns encoder parameters, processing choices, timestamps, playlists and local media children. Python retains HTTP, device probes, file location and indexing, session and cache publication, remote sources and unbuilt source installations. The temporary ledger and synthetic media do not verify speakers or every GPU.
+
+## Player subtitles
+
+The original player selects a Simplified Chinese sidecar and imports UTF-16 ASS with a comma in the text. Shift it by 500 ms, close and reopen. The player restores the imported track, the actual cue start and the position at second 6. The test also checks the private manifest and exact WebVTT bytes. Container and conversion rules continue to choose the audio stream. There is no separate audio selector in the original player.
+
+`test_native_captions` covers [compatibility](../adr/0201-native-playback.md), input limits, unknown encodings, bitmap subtitles, linked directories and exact-name priority. Rust handles scoped local enumeration and reads, matching, decoding, conversion and preferred Chinese tracks. Python retains authorization, listing caches, shared terms, catalog-code fallback, ledger registration, search, SMB, memory files and unbuilt source installations.
+
+## Timeline and hover previews
+
+Leaving the original card hides the muted preview even when a frame arrives late. Scrubbing shows the expected pictures at two different points. Rust reads local WebVTT, BIF, static DASH, HLS image playlists and Jellyfin tiles, and generates preview pages at the original timestamps. Python retains authorization, source selection, scheduling, cache publication and the unbuilt fallback.
+
+## Resume and viewing history
+
+The original player enables loudness compensation and records one start. After seeking to six seconds and closing, the notification center offers the same position. Rust merges per-video settings, records starts and heartbeats in the active transaction, selects recent videos within the original limits and measures loudness and true peak for single tracks. Python retains authorization, transactions, file locks, manifest publication, card assembly and idle scheduling.
+
+## External playback and file location
+
+The original detail page offers a network playback address. Its playlist, HEAD and partial read identify the same movie. Rust handles the expiring grant, launch arguments, mpv and VLC responses, progress and data-root resolution. Python retains authorization, discovery, desktop activation, process launch, IPC transport, ledger transactions and the source fallback. Loopback and simulated desktop boundaries leave installed players and file managers for device verification.
+
+## Home, search and directories
+
+[Catalog reads](../adr/0202-native-catalog.md) keep the original React application and ledger. Rust owns page order, content filters, completion queries, facets, history reads, folder counts and saved queue filters. Python retains SQLite connections, revision caching, configuration identities, vocabulary, entity resolution, card assembly, recommendation providers and the source fallback. The original page handled 131 records and an alias search. Predecessor batches and remote delivery are still pending.
+
+## Parts, editions and related works
+
+Rust groups versions using file names, duration and resolution, preserves evidenced part order and clusters duplicate copies. Details, recommendation candidates, upgrade goals and link totals use the same connection. Ranking accounts for shared identities and penalizes near duplicates. Rust checks saved source identifiers. Python retains the release vocabulary, title ownership, field validation, card projection, localization, SQLite connections and custom score callbacks. Reverting requires no migration.
+
+## Names, members and galleries
+
+Rust reads identities, redirects, rosters, releases, profiles, galleries and tags. Live IDs take priority, ambiguous aliases remain unresolved, and both agency views omit missing members. Shared photos count once. Invalid suggestion IDs leave valid results intact. Python retains connections, revision caches, classification and name dictionaries, redaction, subscriptions and localization. No schema change is required to revert.
+
+## Playlists, favorites and resume
+
+Rust reads playlists and members within the current profile snapshot and ranks faces by frequency and first appearance. If a bookmark points to a missing file or a different list, cards and details choose the first playable item without writing back. Cards without thumbnails keep the existing placeholder. Favorites coalesce by current identity and ignore invalid IDs. Python retains settings, online tag policy, image availability, card projection and writes. No schema change is required to revert.
+
+## Statistics and taste windows
+
+Inventory, coverage lists, watch totals and recent rows each use one consistent ledger snapshot per request. Disk probes run outside it. Rust counts visible files, deduplicates playback and volumes, and builds time windows, rankings and signal totals. Window validation precedes source discovery. The original task center alone manages refresh jobs and checkpoints. Python retains SQLite connections, browser parsing and identity resolution, local time, text, caches and presentation. Reverting requires no schema change.
+
+## Save a fourth folder, assign a purpose and restore files
+
+When a fourth root is saved, Rust matches existing identities using explicit bindings, legacy identifiers, locations and mounts. Reconnection keeps the prior library. Python still handles platform spelling, credentials and configuration files. The save lock protects the final revision check. The writer backs up the old settings and publishes the reload signal after the configuration and scan request are visible. A publication error restores both. Scan request consumption uses the same lock. A crash between separate file replacements still needs recovery testing.
+
+Directory enumeration stays in the existing interruptible mount worker. Rust handles natural order, range and choice filters, facets and focus before paging. The most specific applicable rule wins. Protected fields and manually removed performers contribute to conflicts. Preview and save compute the same version. Moves prepare all ledger changes ahead of time and check the recycle receipt against the original rows. The original transaction checks both paths again after the move, including an initially unindexed source. A concurrent change triggers a reverse move with a distinct failure response if compensation fails. Python retains the filesystem operations, SQLite commits and rule link and withdrawal writes. Revert this batch and rebuild the extension to roll back. The schema is unchanged.
+
+## Pause, exit and resume from the task center
+
+The task center and scanner keep their run IDs and ledger. Rust handles control intent, pause acknowledgement, restart decisions, retry delays, idle windows, followup deduplication and limits. It issues guarded inserts, claims, suspends, resumes, progress and settlement through the existing transaction. Only a conflict on the active mutex index counts as duplicate work. Progress requires a running row. Suspension retains committed checkpoints. A failed pending cancellation can settle on a repeated request. Startup walks all batches by ID. The task page and poll each read task state in one snapshot.
+
+Python still owns command files, threads and processes, OS probes, domain callbacks, notifications and database connections. The table and atomic file formats stay compatible. Stop admission and let current transactions finish before rolling back this batch and rebuilding the matching extension and host.
+
+## Scanning and returning movies
+
+The original full and incremental scan commands use one background job. Rust `peach-scan` orders directories and cursors, classifies sidecars, groups ambiguous paths, restores missing rows, relocates unambiguous file identities, pairs durations and transfers personal references. Only confirmed insertions enter pending work. Manual trash stays untouched. Each transfer and undo uses a savepoint on the original connection. Undo restores pending work and failed receipts leave no partial edits.
+
+Python retains the mount subprocess, identity observations, platform path normalization, batch commits, subtitle pairing, code and creator matching, snapshot serialization and progress. Only one implementation runs per transaction. Stop work and revert this batch to roll back. No table changes.
+
+## Playlist and personal edits
+
+The original detail, list and queue controls persist watch-later, likes and notes, creation, additions, removal, renaming, order, resume and deletion. Rust `peach-personal` reads scoped members in the existing write transaction, enforces the total limit after deduplication, and compacts ranks through vacant positions without replacing addition times. Favorites, saved filters and shared search history keep their original scopes.
+
+The transitional Python host owns login, command types, local profile selection, online tag lookup, URL validation, settings serialization and commit. A request runs one implementation. Drain writes before reverting. No schema changes.
+
+## Manual edits, covers and profile merges
+
+`peach-edit` handles ownership, revision checks, manual cast and tag decisions, roster and batch marks, relationship transfers and redirects on the original SQLite connection. Tag paging, duplicate selection and assignment conflicts use the existing vocabulary. React returns the reviewed selection on confirmation. Changed relationships return 409. Legacy direct calls without a preview token remain compatible. A merge savepoint protects earlier work in the same transaction on late failure. `peach-picture` decodes and crops supported manual covers. Originals, portrait and attribution publish or roll back together. Python still handles HTTP, SQLite connections and backups, existing Unicode and source vocabulary, subscription and preference hooks, file locking and publication, other image formats, validation and atomic storage of source settings. Remote lookups remain in the collection phase.
+
+## Cleanup, recycle bin and cache retention
+
+`peach-cleanup` performs conditional recycle, missing item and link updates on the existing ledger connection. It compares duplicates, selects candidate matches for orphan records, interprets link checks and orders cache eviction under the retention policy. React confirms the filtered selection. The writer rechecks dismissals, disposal and undo inside its transaction. Old requests retain count validation. Purges verify scanned identity and staged files and attempt each restoration on failure. Python still owns jobs, backups, file and mount operations, upstream probes, record transfers and compatibility fallback. Tests use disposable files and loopback data. Remote deletion was not exercised.
+
+## File organization and rollback
+
+`peach-organize` parses optional template groups, assigns names in ledger order and classifies moves, renames, collisions and skips. It writes through the original connection only while the path and active status match. Execution compares the reviewed plan, and undo names the confirmed journal. Forward and reverse operations save intent and file identity. Recovery commits only on matching evidence and leaves a changed file for inspection. Older requests without a preview token keep the original confirmation flow. Python still binds paths, applies Unicode rules, reads fields, writes CSV and backups, owns jobs and journals and operates mount workers and cloud receipts. Tests use temporary roots and simulated cloud providers.
+
+## Media timing and index repair
+
+`peach-repair` reads and rebuilds bounded MP4 metadata, validates frame order, corrects presentation and edit timing, and moves 32-bit and 64-bit chunk offsets. For missing indexes Rust selects references, checks durations and decode results and updates the existing ledger under path, active-status and media guards. Staging uses exclusive creation. Replacement checks both files, retains the original alongside the movie and restores it on ledger failure. On Windows a replacement can inherit the previous name’s creation time. That case still requires matching file ID, size and modification time. Python retains the mount worker, tool launches, jobs, scratch directories, file exchange, SQLite connection and legacy sidecar compatibility. Only synthetic movies were changed.
+
+## Local movie metadata and artwork
+
+`peach-sidecar` selects exact, single matching, shared multipart or single-movie descriptions and excludes numbered stills. Input is limited to 1 MiB. The reader rejects DTD and entity declarations, honors the original encoding, repairs only bare ampersands and retains the exact evidence bytes. `peach-picture` validates and converts artwork while preserving user covers. Code assignment checks the active movie, path, location and prior code. Cover publication checks the source identity before and after reading. The host retains directory and mount I/O, release aliases, scheduling, atomic file publication, SQLite connections and review. A title without a confirmed release code stays in review.
+
+## Providers, verified covers and sample images
+
+`peach-scrape` filters the configured provider chain, groups collection stages and preserves field-specific evidence priority, display order and stable ties. Rust handles request budgets, cooldowns, redirect header filtering, retry selection, cover comparisons and the 24-hour reuse decision. A single SQL statement fills an empty gallery as a group inside the caller’s transaction. Truncated images are rejected and deferred requests remain retryable. Only credential presence flags enter the public status projection. Python retains transport, provider parsers, credential storage, scheduling, studio recognition and cache management. The native image module verifies the downloaded bytes.
+
+## Portrait selection and alias review
+
+`peach-avatarpick` handles candidate grouping and order, name deduplication, face selection, crop geometry, model status, manual choice priority and alias decisions. It checks video ownership and inserts an alias batch on the existing connection. Withdrawn, reassigned and stale artwork is rejected. The original UI and ledger are unchanged. Python still handles providers, glyph normalization, model inference, cache management, file locking and transaction boundaries. An exception during publication restores files changed by that attempt. Power loss remains untested.
