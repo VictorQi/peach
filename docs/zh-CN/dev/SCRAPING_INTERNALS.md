@@ -44,6 +44,8 @@ AVBase 返回的 `TEST-032-01` 可定位分卷，只有完整商品号 `865TEST-
 
 任务内缓存、写入磁盘的证据和空结果按来源的完整商品号区分。批量脚本沿用站点解析器的查询次数。原界面与回环测试见 `tests/test_native_release_codes.py`。
 
+DMM 在线目录与订阅查询先去掉重复商品号，每批最多 100 个。GraphQL 的 `a0`、`a1` 只表示本次查询的位置。只有返回的 `id` 与所问商品号完全一致，且随附的 `makerContentId` 能核对上，才把详情交给该作品。缺发行号时保留空值。例见 `tests/test_native_catalog_page.py`，其中 `h_068mxdlp00343` 对应 `MXDLP-0343`，`1dandy00851c` 不能配给 `DANDY-851`。
+
 ## 哪些记录不进刮削
 
 库内采集拿一行去问 JAV 来源之前，先过 `catalog_rules.scrapes_as_jav`。它只拦一种情况：**创作者作品的文件名被读成了番号**。

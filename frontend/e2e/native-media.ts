@@ -16,6 +16,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'share-preview' ? '/performers/73'
   : action === 'resource-clean' ? '/data-cleanup/resource-sync'
+  : action === 'dmm-catalog' ? '/jav?tab=online'
   : action === 'discoveries' ? '/jav?tab=discover'
   : action === 'new-releases' ? '/jav?tab=releases'
   : action === 'want-list' ? '/jav?tab=wants'
@@ -70,6 +71,8 @@ try {
     await sharePreview();
   } else if (action === 'resource-clean') {
     await checkResources();
+  } else if (action === 'dmm-catalog') {
+    await verifyCatalog();
   } else if (action === 'discoveries') {
     await verifyDiscovery();
   } else if (action === 'new-releases') {
@@ -225,6 +228,32 @@ try {
   secondSegment.resolve();
   await opened.close();
   await browser.close();
+}
+
+async function verifyCatalog() {
+  const mode = page.locator('[data-filter-row="bottom"] label:has(input[value="list"])');
+  await mode.click();
+  const items = page.locator('[data-online-catalog-table] [data-release-row]');
+  await items.first().waitFor();
+  assert.equal(await items.count(), 3);
+  const data = await (await page.request.get(new URL('/api/jav/catalog?page=1', page.url()).href)).json();
+  assert.equal(data.items[2].id, 'pchx00703');
+  assert.equal(data.items[2].code, '');
+  assert.equal(data.items[2].duration, null);
+  assert.deepEqual(data.items[2].tags, []);
+  assert.equal(await items.filter({hasText:'PCHX-799'}).count(), 0);
+  assert.equal(await items.filter({hasText:'错位标签'}).count(), 0);
+  assert.equal(data.total, 3);
+  assert.equal(data.items[0].code, 'PCHX-701');
+  assert.equal(data.items[1].code, 'MXDLP-0343');
+  const search=page.getByRole('searchbox',{name:'筛选本页',exact:true});
+  await search.fill('MXDLP-0343');
+  await items.filter({hasText:'PCHX-701'}).first().waitFor({state:'detached'});
+  assert.equal(await items.count(), 1);
+  await page.screenshot({path:join(artifacts,'dmm-filter.png')});
+  await search.fill('');
+  await items.filter({hasText:'PCHX-701'}).first().waitFor();
+  await page.screenshot({path:join(artifacts,'dmm-all.png')});
 }
 
 async function verifyDiscovery() {

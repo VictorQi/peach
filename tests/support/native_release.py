@@ -9,6 +9,53 @@ from urllib.parse import urlsplit
 import urllib.request
 
 
+def install_dmm(port):
+    import json
+    import re
+    from peach import web_feeds
+    from peach.http import HttpResponse
+
+    class Transport:
+        def __call__(self, request, timeout, limit):
+            if request.method != "POST" or request.url != "https://api.video.dmm.co.jp/graphql":
+                raise AssertionError('unexpected catalog request')
+            body = json.loads(request.body)
+            query, values = body['query'], body['variables']
+            if 'query PeachCatalog(' in query:
+                if values['limit'] != 24 or values['filter']:
+                    raise AssertionError('unexpected filter')
+                path = '/catalog/' + str(values['offset'])
+            elif 'query PeachCatalogDetails' in query:
+                keys = re.findall(r'ppvContent\(id: "([A-Za-z0-9_]+)"\)', query)
+                path = '/details/' + ','.join(keys)
+            else:
+                raise AssertionError('unexpected query')
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(f'http://127.0.0.1:{port}' + path, timeout=min(timeout, 5)) as response:
+                return HttpResponse(response.status, {}, response.read(limit), request.url)
+
+        def close(self):
+            pass
+
+    import io
+    import httpx
+    from PIL import Image
+    from peach import routes_media
+
+    def picture(_client, method, target, **_kwargs):
+        if not re.fullmatch(r'https://pics\.dmm\.co\.jp/digital/video/([a-z0-9_]+)/\1pl\.jpg', target.url):
+            raise AssertionError('unexpected catalog picture')
+        buffer = io.BytesIO()
+        Image.new("RGB", (640, 360), (74, 122, 154)).save(buffer, format='JPEG')
+        blob = buffer.getvalue()
+        return httpx.Response(200, headers={'content-type':'image/jpeg', 'content-length':str(len(blob))},
+                              stream=httpx.ByteStream(blob if method == 'GET' else b''),
+                              request=httpx.Request(method, target.url))
+
+    routes_media.open_upstream = picture
+    web_feeds._transport = lambda _: Transport()
+
+
 def install_discovery(port):
     import json
     from urllib.parse import urlencode

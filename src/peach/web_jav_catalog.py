@@ -1,5 +1,6 @@
 """DMM 在线作品目录。查找不需要订阅和馆藏作品。"""
 from datetime import date
+import json
 import logging
 import re
 import secrets
@@ -9,7 +10,7 @@ from urllib.parse import urlencode
 from httpx import TransportError
 from itsdangerous import BadData, URLSafeTimedSerializer
 
-from . import entities, feeds, seed_catalog, web_catalog, web_feeds
+from . import entities, feeds, native_stream, seed_catalog, web_catalog, web_feeds
 from .catalog_rules import canonical_tag_name
 from .genre_decisions import load_genre_decisions
 from .genre_taxonomy import resolve_genre
@@ -49,7 +50,8 @@ def _cover_url(row: dict) -> str:
 
 
 def _cast(row: dict) -> dict[str, str]:
-    return {person["id"]: person["name"] for person in (row.get("actresses") or [])
+    actors = row.get('actresses')
+    return {person["id"]: person["name"] for person in (actors if isinstance(actors, list) else [])
             if isinstance(person, dict) and isinstance(person.get("id"), str)
             and ACTRESS_ID.fullmatch(person["id"]) and isinstance(person.get("name"), str) and person["name"]}
 
@@ -65,7 +67,7 @@ def _facet(value: object) -> dict[str, str]:
 
 def _genres(connection, detail: dict, decisions: dict, names: dict[str, str | None]) -> list[dict]:
     tags = []
-    for value in detail.get("genres") or []:
+    for value in detail['genres'] if isinstance(detail.get('genres'), list) else ():
         if genre := _facet(value):
             mapped = resolve_genre(genre["name"], decisions)
             if mapped is not None:
@@ -98,12 +100,16 @@ def _studios(contract, connection, rows) -> dict[str, dict]:
 def _portraits(contract, numbers: set[str]) -> dict[str, dict]:
     if not numbers:
         return {}
-    marks = ",".join("?" for _ in numbers)
+    selected = json.dumps(sorted(numbers))
     with contract.database.read_connection() as connection:
-        rows = connection.execute(
-            "SELECT r.external_id,e.id,e.canonical_name FROM entity_external_ref r JOIN entity e ON e.id=r.entity_id"
-            " WHERE e.kind='performer' AND r.external_kind='performer' AND r.provider IN ('dmm','r18dev')"
-            f" AND r.external_id IN ({marks}) GROUP BY r.external_id HAVING count(DISTINCT e.id)=1", tuple(numbers))
+        if module := native_stream.extension():
+            rows = module.dmm_portraits(connection, selected)
+        else:
+            rows = connection.execute(
+                "SELECT r.external_id,e.id,e.canonical_name FROM entity_external_ref r JOIN entity e ON e.id=r.entity_id"
+                " WHERE e.kind='performer' AND r.external_kind='performer' AND r.provider IN ('dmm','r18dev')"
+                " AND r.external_id IN (SELECT value FROM json_each(?))"
+                " GROUP BY r.external_id HAVING count(DISTINCT e.id)=1", (selected,))
         return {number: web_catalog.entity_ref(contract, "performer", entity_id, name)
                 for number, entity_id, name in rows}
 
@@ -131,16 +137,36 @@ def _reviewed_names(state_root) -> dict[tuple[str, str], str]:
     return names
 
 
+def _catalog_number(number):
+    if module := native_stream.extension():
+        return module.dmm_catalog_number(number)
+    return number.isascii() and ACTRESS_ID.fullmatch(number) is not None
+
+
+def _catalog_genres(raw):
+    if module := native_stream.extension():
+        result = module.dmm_catalog_genres(raw)
+        return tuple(result) if result is not None else None
+    values = tuple(dict.fromkeys(raw.split(','))) if raw else ()
+    return values if len(values) <= 24 and all(_catalog_number(value) for value in values) else None
+
+
+def _catalog_page(total, wanted):
+    if module := native_stream.extension():
+        return module.dmm_catalog_page(total, wanted, PAGE_SIZE, CATALOG_MAX_OFFSET)
+    pages = min(MAX_PAGES, max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE))
+    return min(wanted, pages), pages
+
+
 def q_jav_catalog(contract, args):
     name = str(args.get("performer") or "").strip()[:120]
     number = str(args.get("actress") or "")
-    if number and not ACTRESS_ID.fullmatch(number):
+    if number and not _catalog_number(number):
         raise UserValueError("errors.feeds.dmmActressIdDigits")
     maker = str(args.get("maker") or "")
     raw_genres = str(args.get("genre") or "")
-    genres = tuple(dict.fromkeys(raw_genres.split(","))) if raw_genres else ()
-    if ((maker and not ACTRESS_ID.fullmatch(maker)) or len(genres) > 24
-            or any(not ACTRESS_ID.fullmatch(value) for value in genres)):
+    genres = _catalog_genres(raw_genres)
+    if (maker and not _catalog_number(maker)) or genres is None:
         raise UserValueError("api.feeds.catalogFacetInvalid")
     day = str(args.get("date") or "")
     if day:
@@ -173,6 +199,31 @@ def _catalog_actor_options(contract, name: str) -> tuple[list[dict], dict | None
             lookup.get("dmm_unavailable"))
 
 
+def _fetch_catalog(contract, source, selected, day, page, maker, genres):
+    """分页回正与详情共用一次传输和截止时间，退出时释放连接。"""
+    session = Session(web_feeds._transport(contract), deadline=time.monotonic() + web_feeds.LOOKUP_TIMEOUT)
+
+    def listed(page_number):
+        return source.catalog_page(session=session, limit=PAGE_SIZE, offset=(page_number - 1) * PAGE_SIZE,
+                                   actress_id=selected, delivery_date=day, maker_id=maker, genre_ids=genres)
+
+    try:
+        with source.holding(session):
+            rows, total, _ = listed(page)
+            actual, pages = _catalog_page(total, page)
+            if page != actual and total:
+                rows, total, _ = listed(actual)
+                actual, pages = _catalog_page(total, actual)
+            page = actual
+            details = source.catalog_details([str(row["id"]) for row in rows], session=session)
+    except (OSError, TransportError) as error:
+        raise UserValueError("api.feeds.catalogUnavailable", {"error": str(error)}) from error
+    finally:
+        if close := getattr(session.transport, 'close', None):
+            close()
+    return rows, total, page, pages, details
+
+
 def _catalog(contract, name: str, number: str, day: str, page: int, maker: str, genres: tuple[str, ...]) -> dict:
     options, failure = contract.cached_lru(
         ("jav-catalog-artists", name), lambda: _catalog_actor_options(contract, name), ttl=5 * 60,
@@ -183,22 +234,7 @@ def _catalog(contract, name: str, number: str, day: str, page: int, maker: str, 
         return {"items": [], "total": 0, "page": 1, "pages": 1, "size": PAGE_SIZE, "performer_options": []}
     selected = number or (options[0]["id"] if options else "")
     source = DmmSource()
-    session = Session(web_feeds._transport(contract), deadline=time.monotonic() + web_feeds.LOOKUP_TIMEOUT)
-    def listed(page_number):
-        return source.catalog_page(session=session, limit=PAGE_SIZE, offset=(page_number - 1) * PAGE_SIZE,
-                                   actress_id=selected, delivery_date=day, maker_id=maker, genre_ids=genres)
-
-    try:
-        with source.holding(session):
-            rows, total, _ = listed(page)
-            pages = min(MAX_PAGES, max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE))
-            if page > pages:
-                page = pages
-                if total:
-                    rows, total, _ = listed(page)
-            details = source.catalog_details([str(row["id"]) for row in rows], session=session)
-    except (OSError, TransportError) as error:
-        raise UserValueError("api.feeds.catalogUnavailable", {"error": str(error)}) from error
+    rows, total, page, pages, details = _fetch_catalog(contract, source, selected, day, page, maker, genres)
     casts = [_cast(row) for row in rows]
     portraits = _portraits(contract, {number for cast in casts for number in cast} | {option["id"] for option in options})
     reviewed = _reviewed_names(contract.follow_state_root)

@@ -199,30 +199,86 @@ def release_date(value) -> str:
     return moment.astimezone(JST).date().isoformat()
 
 
-def listed_page(data: dict) -> tuple[list[dict], int, bool]:
+def _valid_cid(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_]{1,96}', value) is not None
+
+
+def _batch_ids(cids) -> list[str]:
+    """只为不同的有效商品号建查询槽。重排和去重都在生成 GraphQL 别名之前完成。"""
+    values = [cid for cid in cids if isinstance(cid, str)]
+    if module := native_stream.extension():
+        return [values[i] for i in module.dmm_batch(values)]
+    return list(dict.fromkeys(cid for cid in values if _valid_cid(cid)))
+
+
+def _matches_product(cid, item) -> bool:
+    if not isinstance(item, dict) or not isinstance(item.get('id'), str):
+        return False
+    publisher = item.get('makerContentId')
+    if publisher is not None and not isinstance(publisher, str):
+        return False
+    if module := native_stream.extension():
+        verified = module.dmm_batch_match(cid, item['id'], publisher)
+        if verified is not None:
+            return verified
+    if item['id'] != cid or not _valid_cid(cid):
+        return False
+    number = (publisher or '').strip().upper()
+    if not number:
+        return True
+    if len(number) > 96 or not number.isprintable():
+        return False
+    key = number.removesuffix('-V') if cid.lower().endswith('v') else number
+    return content_matches(key, cid, number)
+
+
+def _catalog_rows(rows, actor, maker):
+    """按作品身份去重。来源明确给出另一位出演者或厂牌时，不把它算入当前选择。"""
+    grouped = []
+    for row in rows:
+        people = row.get('actresses')
+        cast = [p['id'] for p in people if isinstance(p, dict) and isinstance(p.get('id'), str)
+                and p['id']] if isinstance(people, list) else []
+        studio = row.get('maker')
+        number = studio.get('id') if isinstance(studio, dict) else None
+        grouped.append((row['id'], cast, number if isinstance(number, str) else ''))
+    if module := native_stream.extension():
+        return [rows[i] for i in module.dmm_listed(grouped, actor, maker)]
+    selected = {}
+    for row, (cid, cast, label) in zip(rows, grouped):
+        if (not actor or not cast or actor in cast) and (not maker or not label or label == maker):
+            selected.setdefault(cid, row)
+    return list(selected.values())
+
+
+def listed_page(data: dict, *, limit=ACTRESS_PAGE) -> tuple[list[dict], int, bool]:
     """片单一页的（有 cid 的行，接口自报总部数，还有没有下一页）。形状对不上归 `parse_error`。"""
-    result = (data.get("legacySearchPPV") or {}).get("result")
+    listing = data.get("legacySearchPPV")
+    result = listing.get("result") if isinstance(listing, dict) else None
     contents = result.get("contents") if isinstance(result, dict) else None
-    if not isinstance(contents, list):
+    if not isinstance(contents, list) or len(contents) > limit:
         raise SourceFailure(FailureReason.PARSE_ERROR, "errors.dmm.notListJson")
     info = result.get("pageInfo") if isinstance(result.get("pageInfo"), dict) else {}
-    total = info["totalCount"] if isinstance(info.get("totalCount"), int) else 0
-    rows = [row for row in contents if isinstance(row, dict) and row.get("id")]
+    total = info.get('totalCount')
+    total = total if type(total) is int and 0 <= total < 2**53 else 0
+    rows = [row for row in contents if isinstance(row, dict) and _valid_cid(row.get("id"))]
     return rows, total, bool(info.get("hasNext"))
 
 
 def _cast(row: dict) -> list[dict]:
-    return [item for item in row.get("actresses") or [] if isinstance(item, dict)]
+    cast = row.get('actresses')
+    return [item for item in cast if isinstance(item, dict)] if isinstance(cast, list) else []
 
 
 def listed_work(row: dict, maker_code: str) -> ListedWork:
     """片单里的一行。发售日用 `deliveryStartAt`，预购的是预定配信日。"""
+    maker = row.get("maker") if isinstance(row.get("maker"), dict) else {}
     return ListedWork(
         cid=str(row["id"]), title=str(row.get("title") or "").strip(), maker_code=maker_code,
         release_date=release_date(row.get("deliveryStartAt")),
         pre_order=row.get("releaseStatus") == PRE_ORDER,
         performers=tuple(str(item["name"]) for item in _cast(row) if item.get("name")),
-        studio=str((row.get("maker") or {}).get("name") or ""))
+        studio=str(maker.get("name") or ""))
 
 
 def actress_name(rows, actress_id: str) -> str:
@@ -323,14 +379,19 @@ class DmmSource(SiteSource):
         return self._batch_content(cids, "PeachCatalogDetails", "makerContentId genres { id name } duration", session=session)
 
     def _batch_content(self, cids, operation: str, fields: str, *, session: Session) -> dict[str, dict]:
-        cids = list(cids)
-        if not cids:
-            return {}
-        query = f"query {operation} {{ " + " ".join(
-            f"a{index}: ppvContent(id: {json.dumps(cid)}) {{ id {fields} }}"
-            for index, cid in enumerate(cids)) + " }"
-        data = self.graphql(query, {}, session=session)
-        return {cid: item for index, cid in enumerate(cids) if isinstance(item := data.get(f"a{index}"), dict)}
+        cids = _batch_ids(cids)
+        matched = {}
+        for start in range(0, len(cids), ACTRESS_PAGE):
+            batch = cids[start:start + ACTRESS_PAGE]
+            query = f"query {operation} {{ " + " ".join(
+                f"a{index}: ppvContent(id: {json.dumps(cid)}) {{ id {fields} }}"
+                for index, cid in enumerate(batch)) + " }"
+            data = self.graphql(query, {}, session=session)
+            for index, cid in enumerate(batch):
+                item = data.get(f"a{index}")
+                if _matches_product(cid, item):
+                    matched[cid] = item
+        return matched
 
     def catalog_page(self, *, session: Session, limit: int, offset: int,
                      actress_id: str, delivery_date: str, maker_id: str = "",
@@ -344,8 +405,10 @@ class DmmSource(SiteSource):
             filters["genreIds"] = {"ids": [{"id": value} for value in genre_ids]}
         if delivery_date:
             filters["deliveryStartDate"] = delivery_date
-        return listed_page(self.graphql(CATALOG_QUERY, {"limit": limit, "offset": offset, "filter": filters},
-                                        session=session))
+        variables = {"limit": limit, "offset": offset, "filter": filters}
+        rows, total, more = listed_page(self.graphql(CATALOG_QUERY, variables, session=session), limit=limit)
+        selected = _catalog_rows(rows, actress_id, maker_id)
+        return selected, total, more
 
     def actress_works(self, actress_id: str, *, session: Session, known=frozenset(),
                       limit: int = 2 * ACTRESS_PAGE) -> ActressWorks:
@@ -358,6 +421,7 @@ class DmmSource(SiteSource):
         if not ACTRESS_ID.match(str(actress_id or "")):
             raise SourceFailure(FailureReason.NOT_FOUND, "errors.feeds.dmmActressIdDigits")
         name, total, works = "", 0, []
+        asked, codes = set(), {}
         offset = 0
         while offset < limit:
             data = self.graphql(ACTRESS_WORKS_QUERY, {
@@ -366,7 +430,10 @@ class DmmSource(SiteSource):
             rows, total, has_next = listed_page(data)
             rows = rows[:limit - offset]
             fresh = [str(row["id"]) for row in rows if str(row["id"]) not in known]
-            codes = self.maker_codes(fresh, session=session)
+            # 翻页期间列表可能前移。同一轮保留首次答复，空结果也只请求一次。
+            pending = [cid for cid in fresh if cid not in asked]
+            codes.update(self.maker_codes(pending, session=session))
+            asked.update(pending)
             works.extend(listed_work(row, codes.get(str(row["id"]), "")) for row in rows)
             name = name or actress_name(rows, str(actress_id))
             offset += len(rows)

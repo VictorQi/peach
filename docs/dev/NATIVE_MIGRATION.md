@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:b3b0d82b1ecc -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:f0ba1322e574 -->
 
 # Peach Native migration matrix
 
@@ -38,7 +38,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Original UI verified |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
-| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Want list, releases and discovery verified in the original UI (8/16) |
+| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Want list, releases, discovery and online catalog verified in the original UI (9/16) |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Pending analysis |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
@@ -235,3 +235,9 @@ Open discovery, order by preference, switch to source score and explore the libr
 `peach-catalog` reuses the related queue's rare-tag weights and diversity ranking. Discovery retains the original preference weights and limits its candidate pool to 4,000 items. Field sorting keeps missing values last. Catalog IDs and names without an ID remain distinct, with stable ordering for tied weights. Only the final cards need localized explanations.
 
 `tests/test_native_discovery.py` compares rankings, shared tags, explanations, ties, batch selection, repeated visits and cache refresh. The original page uses a prebuilt synthetic ledger and a loopback source. Python retains evidence loading, name normalization, localization, cache management and job scheduling. Restoring the prior application requires no record or configuration conversion.
+
+## Online catalog and product details
+
+Switch to the online catalog list, filter the current page by `MXDLP-0343` and clear the filter. The returned product ID must match the requested ID. When a different product arrives, the list keeps its original title and link but discards the unrelated code, tags and duration. A subscription checks each product only once per pass, even across overlapping pages.
+
+`peach-scrape` checks catalog filters, page bounds, product identifiers and performer selection. It queries unique performer matches on the existing connection. See [source matching](SCRAPING_INTERNALS.md) for site rules. `tests/test_native_catalog_page.py` covers 2,048 synthetic IDs, overlapping pages, suffixes, transport failures and large casts. The authenticated original page uses loopback responses and synthetic images. Python retains transport, cooldowns, date conversion, special codes and display projection. Roll back by restoring the prior application without changing any records.
