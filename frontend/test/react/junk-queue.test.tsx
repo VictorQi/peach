@@ -163,6 +163,15 @@ describe('计数行', () => {
     expect(modified.defaultPrevented).toBe(false);
   });
 
+  it('整批移入回收站交回完整列表的凭据，即使当前页只显示了两行', async () => {
+    vi.stubGlobal('fetch', fetchMock(200, answer([junk(1), junk(2)], { total: 260, token: 'queue-version', counts: { video: 260 } })));
+    const disposeAll = vi.fn();
+    const p = props({ kind: 'video', actions: actions({ disposeAll }) });
+    await open(p);
+    await click(p.countRow!.querySelector<HTMLButtonElement>('[data-junk-dispose-all]'));
+    expect(disposeAll).toHaveBeenCalledWith('video', 260, undefined, 'queue-version');
+  });
+
   it('「全部移入回收站」只在待判断里给，按这一类的总条数交给壳，不按取回的那一批', async () => {
     vi.stubGlobal('fetch', fetchMock(200, answer([junk(1), junk(2)], { total: 260, counts: { video: 260 } })));
     const disposeAll = vi.fn();

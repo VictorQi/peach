@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:a77780d8d616 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:e084342083cd -->
 
 # Peach Native migration matrix
 
@@ -31,7 +31,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 4 | `scan` | Scan incrementally and reconnect moved files | 5 / 0 | jobs | Original UI verified |
 | 4 | `personal` | Edit playlists, queue and search preferences | 5 / 0 | jobs, lists | Original UI verified |
 | 4 | `edit` | Protect manual edits, tags and cover crops | 18 / 2 | scan | Original UI verified |
-| 4 | `cleanup` | Review duplicates and restore discarded files | 18 / 4 | edit, personal | Pending analysis |
+| 4 | `cleanup` | Review duplicates and restore discarded files | 18 / 4 | edit, personal | Original UI verified |
 | 4 | `organize` | Preview, apply and roll back file organization | 5 / 0 | cleanup | Pending analysis |
 | 4 | `repair` | Repair a damaged media file | 2 / 0 | organize | Pending analysis |
 | 5 | `sidecar` | Read local NFO files and sidecar artwork | — | repair | Pending analysis |
@@ -153,3 +153,7 @@ The transitional Python host owns login, command types, local profile selection,
 ## Manual edits, covers and profile merges
 
 `peach-edit` handles ownership, revision checks, manual cast and tag decisions, roster and batch marks, relationship transfers and redirects on the original SQLite connection. Tag paging, duplicate selection and assignment conflicts use the existing vocabulary. React returns the reviewed selection on confirmation. Changed relationships return 409. Legacy direct calls without a preview token remain compatible. A merge savepoint protects earlier work in the same transaction on late failure. `peach-picture` decodes and crops supported manual covers. Originals, portrait and attribution publish or roll back together. Python still handles HTTP, SQLite connections and backups, existing Unicode and source vocabulary, subscription and preference hooks, file locking and publication, other image formats, validation and atomic storage of source settings. Remote lookups remain in the collection phase.
+
+## Cleanup, recycle bin and cache retention
+
+`peach-cleanup` performs conditional recycle, missing item and link updates on the existing ledger connection. It compares duplicates, selects candidate matches for orphan records, interprets link checks and orders cache eviction under the retention policy. React confirms the filtered selection. The writer rechecks dismissals, disposal and undo inside its transaction. Old requests retain count validation. Purges verify scanned identity and staged files and attempt each restoration on failure. Python still owns jobs, backups, file and mount operations, upstream probes, record transfers and compatibility fallback. Tests use disposable files and loopback data. Remote deletion was not exercised.

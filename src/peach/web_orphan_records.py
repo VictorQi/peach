@@ -12,7 +12,10 @@ from __future__ import annotations
 from collections import defaultdict
 from pathlib import PureWindowsPath
 
-from .personal_records import VANISHED, record_counts
+from . import native_stream
+from .personal_records import VANISHED, being_purged, record_counts
+from .profiles import personal_id
+from .user_messages import UserValueError
 from .record_rehome import MANUAL_SOURCE, code_key, move
 from .web_state import WebContract
 
@@ -62,7 +65,12 @@ def _candidates(contract, orphans: list[dict]) -> dict[int, list[dict]]:
     for orphan in orphans:
         pool = by_key.get(keys[orphan["id"]], []) if keys[orphan["id"]] else by_stem.get(stems[orphan["id"]], [])
         duration = float(orphan["duration"] or 0)
-        pool = sorted(pool, key=lambda item: (abs(float(item["duration"] or 0) - duration), item["id"]))
+        if module := native_stream.extension():
+            order = module.cleanup_candidates(duration, [(item["id"], float(item["duration"] or 0))
+                                                         for item in pool], CANDIDATE_LIMIT)
+            pool = [pool[index] for index in order]
+        else:
+            pool = sorted(pool, key=lambda item: (abs(float(item["duration"] or 0) - duration), item["id"]))
         found[orphan["id"]] = [{key: item[key] for key in ("id", "location", "name", "duration", "size")}
                                for item in pool[:CANDIDATE_LIMIT]]
     return found
@@ -70,11 +78,11 @@ def _candidates(contract, orphans: list[dict]) -> dict[int, list[dict]]:
 
 def q_orphan_records(contract: WebContract, args=None):
     """全部已消失的行，新标的在前；每条带六张表的记录数与候选文件。"""
-    with contract.read_connection() as connection:
+    with contract.catalog_snapshot() as connection:
         orphans = [dict(row) for row in connection.execute(
             f"SELECT {_COLUMNS} FROM asset WHERE disposal=? ORDER BY feedback_at DESC,id DESC", (VANISHED,))]
         counts = record_counts(connection, [row["id"] for row in orphans])
-    candidates = _candidates(contract, orphans)
+        candidates = _candidates(contract, orphans)
     return {"total": len(orphans), "items": [
         {"id": row["id"], "name": row["name"], "code": row["code"] or "", "location": row["location"],
          "duration": row["duration"], "size": row["size"], "vanished_at": row["feedback_at"],
@@ -85,9 +93,21 @@ def q_orphan_records(contract: WebContract, args=None):
 
 def w_orphan_attach(contract: WebContract, body):
     """把一条已消失行的记录接到指定的在库文件上，删掉旧行；返回批次号。"""
-    orphan, target = int(body["id"]), int(body["target"])
-    contract.cache_bust()
+    orphan, target = personal_id(body["id"]), personal_id(body["target"])
     with contract.write_transaction() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if being_purged((orphan, target)):
+            raise UserValueError("errors.webBatch.purgingCannotRestore")
+        rows = {row["id"]: dict(row) for row in connection.execute(
+            "SELECT id,code,name,medium,disposal FROM asset WHERE id IN (?,?)", (orphan, target))}
+        old, new = rows.get(orphan), rows.get(target)
+        if not old or old["disposal"] != VANISHED:
+            raise UserValueError("errors.recordRehome.oldNotVanished")
+        if not new or new["disposal"] is not None or new["medium"] != "video":
+            raise UserValueError("errors.recordRehome.targetNotPresent")
+        key = code_key(old)
+        if key != code_key(new) or (not key and _stem(old["name"]) != _stem(new["name"])):
+            raise UserValueError("errors.catalogMembership.planChanged", status_code=409)
         batch = move(connection, orphan, target, source=MANUAL_SOURCE, rule="manual")
     contract.cache_bust()
     return {"ok": True, "id": orphan, "target": target, "batch": f"{MANUAL_SOURCE}@{batch}"}

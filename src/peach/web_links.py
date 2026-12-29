@@ -88,6 +88,8 @@ def link_verdict(status: int, note: str) -> str:
     停放页反过来：200 也是没了。域名过期后被停放平台接走，页面照样打得开，内容却已
     不是这个人或这家公司的。
     """
+    if module := native_stream.extension():
+        return module.cleanup_link_state(status, note.startswith(studio_sites.PARKED_NOTE))
     if note.startswith(studio_sites.PARKED_NOTE):
         return "gone"
     if status == 200:
@@ -368,12 +370,29 @@ def _prune_selection(planned: list[dict], body: dict) -> list[dict]:
     return [item for item in planned if item["id"] in requested]
 
 
+def _selected_checks(planned, saved):
+    confirmed, recovered = saved.get("confirmed") or [], saved.get("recovered") or []
+    rows = confirmed + recovered
+    completed = set(saved.get("completed") or [])
+    if module := native_stream.extension():
+        def keys(items):
+            return [(item["id"], item["url"]) for item in items]
+        indices = module.cleanup_link_resume(keys(planned), keys(rows), completed)
+    else:
+        expected = {item["id"]: item["url"] for item in planned}
+        indices = []
+        for index, row in enumerate(rows):
+            if row["id"] in completed and expected.get(row["id"]) == row["url"]:
+                indices.append(index)
+                del expected[row["id"]]
+    return ([rows[i] for i in indices if i < len(confirmed)],
+            [rows[i] for i in indices if i >= len(confirmed)], {rows[i]["id"] for i in indices})
+
+
 def _recheck_prune_links(planned, progress, checkpoint, resume_state):
     """保存逐条重验结果，临时无法判定的链接留待重试。"""
     saved = (resume_state or {}).get('prune_checks') or {}
-    confirmed = list(saved.get('confirmed') or [])
-    recovered = list(saved.get('recovered') or [])
-    completed = set(saved.get('completed') or [])
+    confirmed, recovered, completed = _selected_checks(planned, saved)
     for index, item in enumerate(planned):
         if item['id'] in completed:
             continue
@@ -436,7 +455,12 @@ def w_links_prune(contract: LinkContract, body, *, progress=None, checkpoint=Non
     if confirmed:
         # 整批走同一个写事务：要么这一次判定的 gone 全部落库，要么一条都不落。
         # 已隐退女优的留成失效标记，其余删除，取舍见 `link_status`。
+        current = contract.link_check.snapshot()
+        if not current or current["check_id"] != body["check_id"]:
+            return {"ok": False, **message_fields("api.links.checkExpired", key="error")}
         with contract.write_transaction() as connection:
+            if not connection.in_transaction:
+                connection.execute("BEGIN IMMEDIATE")
             removed, marked = link_status.settle_gone(connection, confirmed)
     with contract.link_check.editing(body.get("check_id")) as state:
         if state is not None:

@@ -28,7 +28,9 @@ from typing import Sequence
 
 from . import interface_text, junk, native_stream, settings_file
 from .profiles import personal_id
-from .catalog_rules import duration_clusters, is_jav_code, normalise_code_key
+from .catalog_rules import is_jav_code, normalise_code_key
+from .catalog_versions import duration_clusters
+from .file_identity import FileIdentityIndex, fingerprint
 from .catalog_vocabulary import KEEP_DUPLICATES_NOTE, NOT_JUNK_NOTE
 from .config import GENERATED_DIR, LOCATION_ROOT_DECLARATIONS
 from .discovery_rules import file_browser_trash_path
@@ -150,6 +152,7 @@ def q_ads(contract: WebContract, limit=200, offset=0, kind="", status="pending",
     attach_card_performers(
         contract, [item for item in items if item.get("medium") == "video"])
     return {
+        "token": _junk_token(filtered),
         "total": len(filtered),
         "all_total": len(pool),
         "pending_total": len(pending),
@@ -160,6 +163,13 @@ def q_ads(contract: WebContract, limit=200, offset=0, kind="", status="pending",
         "items": items,
         "column_facets": facets,
     }
+
+
+def _junk_token(rows):
+    digest = hashlib.sha256()
+    for row in rows:
+        digest.update(json.dumps([row["id"], row.get("name"), row.get("size"), row.get("location")]).encode())
+    return digest.hexdigest()
 
 
 def _junk_table_rows(pool, kind, raw):
@@ -224,7 +234,7 @@ def w_ads_dispose_all(contract: WebContract, body) -> dict:
     pending, _dismissed = _junk_queues(contract)
     rows, _facets = _junk_table_rows(pending, kind, body.get("column_filters"))
     ids = [item["id"] for item in rows]
-    if len(ids) != expected:
+    if len(ids) != expected or ("token" in body and body["token"] != _junk_token(rows)):
         raise ValueError("the junk queue changed since it was shown; reload and confirm again")
     result = w_batch(contract, {"ids": ids, "operation": "dispose", "disposal_reason": "junk"}, limit=None)
     return {"ok": True, "operation": "dispose", "changed": result["changed"], "ids": ids}
@@ -264,9 +274,17 @@ def _restore_staged_media(staged):
     每一项带期限（`media_io.bounded`）：网盘答不上时抛超时，不把请求挂住。
     """
     from . import media_io
+    failures = []
     for original, quarantine in reversed(staged):
-        media_io.bounded(media_io.mount_key(original), _restore_one, original, quarantine,
-                         timeout=media_io.TIMEOUT_SECONDS)
+        try:
+            media_io.bounded(media_io.mount_key(original), _restore_one, original, quarantine,
+                             timeout=media_io.TIMEOUT_SECONDS)
+        except Exception as error:
+            failures.append(error)
+    if len(failures) == 1:
+        raise failures[0]
+    if failures:
+        raise ExceptionGroup("quarantine recovery failed", failures)
 
 
 def _restore_one(original, quarantine) -> None:
@@ -276,9 +294,20 @@ def _restore_one(original, quarantine) -> None:
             record = json.loads(manifest.read_text(encoding='utf-8'))
             if record['original'] != str(original):
                 raise UserValueError('api.batch.quarantinePathMismatch')
-            shutil.copyfile(quarantine, original)
-            if hashlib.sha256(original.read_bytes()).hexdigest() != record['sha256']:
+            with quarantine.open("rb") as stream:
+                data = stream.read(1024 * 1024 + 1)
+            if (len(data) > 1024 * 1024 or len(data) != record["size"]
+                    or hashlib.sha256(data).hexdigest() != record["sha256"]):
                 raise UserValueError('api.batch.quarantineContentMismatch')
+            created = False
+            try:
+                with original.open("xb") as stream:
+                    created = True
+                    stream.write(data)
+            except BaseException:
+                if created:
+                    original.unlink(missing_ok=True)
+                raise
             quarantine.unlink()
             manifest.unlink()
             quarantine.parent.rmdir()
@@ -519,7 +548,7 @@ def _purge_outside_lock(contract: WebContract, rows, *, missing_only: bool = Fal
         changed = []
         if eligible is not None and ids:
             rows, changed = _still_eligible(contract, rows, eligible)
-        outcome = stage_purge(rows, missing_only=missing_only)
+        outcome = stage_purge(rows, missing_only=missing_only, db_path=contract.db_path)
         outcome["blocked"].extend(changed)
         try:
             with contract.write_transaction() as connection:
@@ -527,7 +556,7 @@ def _purge_outside_lock(contract: WebContract, rows, *, missing_only: bool = Fal
                     verify(connection)
                 commit_purge(connection, outcome, eligible=eligible)
         except BaseException:
-            _restore_staged_media(outcome["_staged"])
+            _restore_staged_media([*outcome["_staged"], *outcome.get("_returned", [])])
             raise
     return outcome
 
@@ -678,7 +707,37 @@ def _blocked(asset_id, path, error: OSError | None = None, *, code: str | None =
     return {**item, "reason": error.strerror or str(error)}
 
 
-def stage_purge(rows, *, missing_only: bool = False, deferred_direct: list | None = None) -> dict:
+def _same_media(expected, current):
+    return (expected[:4] == current[:4] and
+            (not expected[4] or not current[4] or expected[4] == current[4]))
+
+
+def _verified_quarantine(original, observed, *, location):
+    """核对被移动的文件本身，路径在 stat 和改名之间可能已经换了内容。"""
+    quarantine = _quarantine_media(original, location=location)
+    if observed and isinstance(quarantine, Path) and quarantine.name != 'content':
+        try:
+            after = fingerprint(quarantine.lstat())
+            if not after or not _same_media(observed, after):
+                raise UserOSError("errors.webBatch.changedDuringQuarantine")
+        except BaseException:
+            _restore_one(original, quarantine)
+            raise
+    return quarantine
+
+
+def _observed_media(row, original, status, identities):
+    if not isinstance(original, Path):
+        return None
+    observed = fingerprint(status)
+    saved = identities.get(str(row["id"]))
+    if saved and saved["path"] == row["path"] and (
+            not observed or not _same_media(saved["identity"], observed)):
+        raise UserOSError("errors.webBatch.changedDuringQuarantine")
+    return observed
+
+
+def stage_purge(rows, *, missing_only: bool = False, deferred_direct: list | None = None, db_path=None) -> dict:
     """在写事务外处理媒体文件：核对路径与来源、stat、同目录隔离。
 
     本地文件同目录隔离，账本事务失败时恢复。rclone FUSE 直接删除，避免远端改名
@@ -693,7 +752,17 @@ def stage_purge(rows, *, missing_only: bool = False, deferred_direct: list | Non
     """
     if missing_only:
         return _stage_missing_rows(rows)
-    from . import media_io
+    items = []
+    identities = FileIdentityIndex(db_path).rows if db_path is not None else {}
+    try:
+        return _stage_media(rows, items, identities, deferred_direct)
+    except BaseException:
+        _restore_staged_media([item["staged"] for item in items if item["staged"]])
+        raise
+
+
+def _stage_media(rows, items, identities, deferred_direct):
+    from . import media_io, task_control
     checked: dict[str, bool] = {}
 
     def online(root) -> bool:
@@ -701,9 +770,10 @@ def stage_purge(rows, *, missing_only: bool = False, deferred_direct: list | Non
         if key not in checked:
             checked[key] = _online_within_deadline(root)
         return checked[key]
-    items, blocked = [], []
+    blocked = []
     online_roots = None
     for row in rows:
+        task_control.checkpoint()
         media = row["path"]
         translated = None
         if media:
@@ -731,6 +801,7 @@ def stage_purge(rows, *, missing_only: bool = False, deferred_direct: list | Non
                 if media_stat is not None and not stat.S_ISREG(media_stat.st_mode):
                     raise OSError("not a regular file")
                 if media_stat is not None:
+                    observed = _observed_media(row, original, media_stat, identities)
                     if _is_rclone_mount(original):
                         if deferred_direct is not None:
                             deferred_direct.append(row)
@@ -741,7 +812,7 @@ def stage_purge(rows, *, missing_only: bool = False, deferred_direct: list | Non
                         location = row['location'] if 'location' in row.keys() else None
                         # 撤回可能在循环走到后面几行时才跑：路径要绑定在这一行上。
                         quarantine = _changed_within_deadline(
-                            key, partial(_quarantine_media, original, location=location),
+                            key, partial(_verified_quarantine, original, observed, location=location),
                             partial(_restore_one, original))
                         staged = (original, quarantine)
             except OSError as error:
@@ -846,20 +917,23 @@ def commit_purge(connection, outcome: dict, *, eligible=None) -> None:
     时一致。复核不过的行不删，进 `blocked`，它的隔离文件留到提交后由 `_finish_purge` 放回原处。
     异常时不改 `outcome`，调用方按 `_staged` 恢复全部隔离文件。
     """
+    if not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")
     items = outcome["_items"]
     current = {}
     if items:
-        marks = ",".join("?" * len(items))
         current = {row["id"]: row for row in connection.execute(
-            f"SELECT id,path,disposal,code FROM asset WHERE id IN ({marks})",
-            [item["id"] for item in items])}
+            "SELECT id,path,disposal,code FROM asset WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps([item["id"] for item in items]),))}
+    allowed = {key: (row["path"], eligible is None or bool(eligible(row))) for key, row in current.items()}
+    selected = [(item["id"], item["path"]) for item in items]
+    if module := native_stream.extension():
+        decisions = module.cleanup_recheck(selected, allowed)
+    else:
+        decisions = [allowed.get(key) == (path, True) for key, path in selected]
     kept, returned = [], []
-    for item in items:
-        row = current.get(item["id"])
-        if row is not None and row["path"] == item["path"] and (eligible is None or eligible(row)):
-            kept.append(item)
-        else:
-            returned.append(item)
+    for item, keep in zip(items, decisions, strict=True):
+        (kept if keep else returned).append(item)
     purged = [item["id"] for item in kept]
     delete_asset_rows(connection, purged)
     outcome["blocked"].extend(_blocked(item["id"], item["path"], code="labels.webBatch.changedDuringDelete")
@@ -1072,6 +1146,25 @@ def _write_batch_state(connection, rows, operation, now, disposal_reason):
     return {}
 
 
+def _check_batch_selection(connection, operation, found, ids, groups, limit):
+    if limit is None:
+        # The page can change after preview and before BEGIN IMMEDIATE.
+        if operation == "dispose":
+            dismissed = {row[0] for row in connection.execute(
+                "SELECT item_key FROM review_decision WHERE category='junk_file' AND status='rejected'")}
+            stale = any(row["disposal"] is not None or row["location"] not in SCANNABLE_LOCATIONS
+                        or str(row["id"]) in dismissed for row in found)
+        else:
+            stale = any(row["disposal"] != "trash" or row["disposal_reason"] != "junk" for row in found)
+        if stale or len(found) != len(ids):
+            raise ValueError("the junk queue changed since it was shown; reload and confirm again")
+    if not found:
+        raise ValueError("assets not found")
+    _reject_ineligible_targets(operation, found)
+    if groups and operation in REVIEW_MARKS and len(found) != len(ids):
+        raise ValueError("duplicate decisions need a whole group of active assets")
+
+
 def w_batch(contract: WebContract, body, *, limit: int | None = 200):
     """Apply one explicit, reversible marker to a bounded selected set.
 
@@ -1116,11 +1209,7 @@ def w_batch(contract: WebContract, body, *, limit: int | None = 200):
                             f"SELECT id,path,snapshot_path,disposal,disposal_reason,location FROM asset WHERE id IN ({marks})", ids,
                         ).fetchall()
                         valid_ids = [row["id"] for row in found]
-                        if not valid_ids:
-                            raise ValueError("assets not found")
-                        _reject_ineligible_targets(operation, found)
-                        if groups and operation in REVIEW_MARKS and len(valid_ids) != len(ids):
-                            raise ValueError("duplicate decisions need a whole group of active assets")
+                        _check_batch_selection(connection, operation, found, ids, groups, limit)
                         state_receipt = _write_batch_operation(
                             connection, operation, found, valid_ids,
                             groups=groups, previous=previous,
@@ -1227,6 +1316,26 @@ def _add_large_short_copy_cluster(items: list[dict], clusters: list[list[dict]])
     return cluster
 
 
+def _native_duplicate_groups(module, code, items, clusters):
+    indices = {item["id"]: i for i, item in enumerate(items)}
+    evidence = [(item.get("size") or 0, float(item.get("duration") or 0), item.get("hash"), item["drive"],
+                 bool(PART_MARK.search(PureWindowsPath(str(item.get("name") or "")).stem))) for item in items]
+    sets = [[indices[item["id"]] for item in cluster] for cluster in clusters]
+    for order, largest, longest, identical, drives, reclaimable, short in module.cleanup_duplicates(
+            evidence, sets, JUNK_VIDEO_MAX_BYTES):
+        files = []
+        for index in order:
+            item = items[index]
+            item["is_largest"] = index == largest
+            item["is_longest"] = index == longest
+            item.pop("hash", None)
+            item.pop("disposal", None)
+            files.append(item)
+        yield {"code": code, "files": files, "count": len(files), "identical": identical,
+               "evidence": "same_code_short_copy" if short else "duration", "drives": drives,
+               "cross_drive": len(drives) > 1, "reclaimable": reclaimable}
+
+
 def _duplicate_groups(grouped: dict[str, list[dict]]):
     """把已按番号归组的资产整理成重复项 API 结果。"""
     groups = []
@@ -1234,6 +1343,9 @@ def _duplicate_groups(grouped: dict[str, list[dict]]):
         if len(items) < 2:
             continue
         clusters = [cluster for cluster in duration_clusters(items) if len(cluster) >= 2]
+        if module := native_stream.extension():
+            groups.extend(_native_duplicate_groups(module, code, items, clusters))
+            continue
         short_copy_cluster = _add_large_short_copy_cluster(items, clusters)
         for cluster in clusters:
             largest = max(cluster, key=lambda x: x.get("size") or 0)

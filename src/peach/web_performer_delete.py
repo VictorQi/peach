@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+from . import native_stream
 from .task_runs import TaskRunHandle
 from .task_control import bind, Cancelled
 from .user_messages import UserValueError
@@ -24,7 +25,7 @@ def _performer_ids(values):
 
 
 def q_performer_delete_candidates(contract, args):
-    with contract.read_connection() as connection:
+    with contract.catalog_snapshot() as connection:
         rows = [dict(row) for row in connection.execute(
             "SELECT e.id entity_id,e.canonical_name k,"
             "COUNT(DISTINCT COALESCE(NULLIF(a.code,''),'asset:'||a.id)) n,"
@@ -41,36 +42,38 @@ def q_performer_delete_candidates(contract, args):
     return _decorate_index(contract, 'performers', rows, False, None)
 
 
-def _selection(connection, ids):
-    marks = ','.join('?' for _ in ids)
-    people = connection.execute(
-        f"SELECT id,canonical_name FROM entity WHERE id IN ({marks}) AND kind='performer' ORDER BY id", ids,
-    ).fetchall()
-    if len(people) != len(ids):
-        raise UserValueError("api.performerDelete.performerGone")
-    rows = connection.execute(
-        "SELECT a.* FROM asset a WHERE a.medium='video' AND EXISTS "
-        f"(SELECT 1 FROM asset_entity ae WHERE ae.asset_id=a.id AND ae.entity_id IN ({marks})) ORDER BY a.id",
-        ids,
-    ).fetchall()
-    reviewed = [(row['id'], row['path'], row['mutation_revision'], row['disposal']) for row in rows]
-    token = hashlib.sha256(json.dumps(
-        [[(person['id'], person['canonical_name']) for person in people], reviewed], ensure_ascii=False,
-    ).encode()).hexdigest()
-    return people, rows, token
-
-
-def q_performer_delete_plan(contract, args):
-    ids = _performer_ids(str(args.get('ids', '')).split(','))
-    marks = ','.join('?' for _ in ids)
-    with contract.read_connection() as connection:
-        people, rows, token = _selection(connection, ids)
+def _selection(connection, ids, *, count_shared=False):
+    if module := native_stream.extension():
+        people, rows, shared = module.cleanup_selection(connection, json.dumps(ids), count_shared)
+    else:
+        marks = ','.join('?' for _ in ids)
+        people = connection.execute(
+            f"SELECT id,canonical_name FROM entity WHERE id IN ({marks}) AND kind='performer' ORDER BY id", ids,
+        ).fetchall()
+        rows = connection.execute(
+            "SELECT a.* FROM asset a WHERE a.medium='video' AND EXISTS "
+            f"(SELECT 1 FROM asset_entity ae WHERE ae.asset_id=a.id AND ae.entity_id IN ({marks})) ORDER BY a.id",
+            ids,
+        ).fetchall()
         shared = connection.execute(
             "SELECT COUNT(DISTINCT ae.asset_id) FROM asset_entity ae "
             f"JOIN entity e ON e.id=ae.entity_id WHERE e.kind='performer' AND ae.entity_id NOT IN ({marks}) "
             f"AND ae.asset_id IN (SELECT asset_id FROM asset_entity WHERE entity_id IN ({marks})) "
             "AND ae.asset_id IN (SELECT id FROM asset WHERE medium='video')", ids + ids,
-        ).fetchone()[0]
+        ).fetchone()[0] if count_shared else 0
+    if len(people) != len(ids):
+        raise UserValueError("api.performerDelete.performerGone")
+    reviewed = [(row['id'], row['path'], row['mutation_revision'], row['disposal']) for row in rows]
+    token = hashlib.sha256(json.dumps(
+        [[(person['id'], person['canonical_name']) for person in people], reviewed], ensure_ascii=False,
+    ).encode()).hexdigest()
+    return people, rows, token, shared
+
+
+def q_performer_delete_plan(contract, args):
+    ids = _performer_ids(str(args.get('ids', '')).split(','))
+    with contract.catalog_snapshot() as connection:
+        people, rows, token, shared = _selection(connection, ids, count_shared=True)
     return {'entity_ids': ids, 'performers': [{'id': p['id'], 'name': p['canonical_name']} for p in people],
             'plan': token, 'total': len(rows), 'bytes': sum(row['size'] or 0 for row in rows), 'shared': shared,
             'items': [{'id': row['id'], 'code': row['code'], 'name': row['name']} for row in rows]}
@@ -85,7 +88,7 @@ def w_performer_delete(contract, body):
     handle = TaskRunHandle(contract.task_runs, run.id if run else None)
 
     def reviewed(connection):
-        _people, rows, token = _selection(connection, ids)
+        _people, rows, token, _shared = _selection(connection, ids)
         if token != body['plan']:
             raise UserValueError("api.performerDelete.planChanged")
         if not rows:

@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:b772fbaee20e -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:30325593f1e3 -->
 
 # Testing
 
@@ -148,6 +148,7 @@ The rescan comparison checks all nine crops and their dimensions against OCR rec
 & .\scripts\test.ps1 -Focus test_native_scan,test_scan,test_record_rehome,test_processing_inventory,test_processing_traffic,test_media_probe,test_media_io
 & .\scripts\test.ps1 -Focus test_native_personal,test_native_lists,test_web_library_shortcuts,test_interaction
 & .\scripts\test.ps1 -Focus test_native_edit,test_native_user_cover,test_native_relations,test_native_tags
+& .\scripts\test.ps1 -Focus test_native_cleanup,test_native_maintenance
 ```
 
 `test_native_stream` builds a debug extension in a separate output directory and compares regular files, virtual MP4 responses, SMB ranges and STRM text against the original implementation. Its concurrency case occupies every streaming thread, cancels an equal number of queued requests and checks open counts and cleanup. The Windows UI case loads the release extension and verifies audio decoding, fullscreen, subtitles, seeking, resume and handle release. In a synced Windows environment run `& .\scripts\build_native_media.ps1 -TargetDirectory target` to build both native components.
@@ -185,6 +186,8 @@ On Windows, `test_native_playback` starts from search and checks two segments, d
 `test_native_personal` replays 96 seeded operations, including profile boundaries, concurrency, sparse ranks, limits and rollback tests. The original page saves a queue, preference note, two ordered movies and a filter, then reopens and verifies the ledger after restart.
 
 `test_native_edit`, `test_native_user_cover`, `test_native_relations` and `test_native_tags` compare ownership, stale revisions, cover rollback, same-count replacements, redirects, deep label chains, tag snapshots and undo. Isolated original pages save and restore a cover, hand back just the title after a restart and confirm a profile merge. Tests inspect the backup and foreign keys.
+
+`test_native_cleanup` and `test_native_maintenance` cover same-count substitutions, dismissals after confirmation, stale undo, file replacement, failed restoration, offline roots, changed links and cache use. The isolated original page transfers ratings, likes and history, reopens playback after restart and checks foreign keys and the transfer count.
 
 For a source checkout, run `cargo build --release --locked -p peach-media --target-dir target`. Scans pick up the binary under `target/release`. The Windows packaging entry calls `scripts/build_native_media.ps1`, checks the binary and target dependency licenses and puts them under `tools/native`. Focused tests do not produce delivery evidence. See the [migration matrix](NATIVE_MIGRATION.md) for behavior and remaining Python dependencies.
 

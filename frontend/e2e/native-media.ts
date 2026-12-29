@@ -49,6 +49,8 @@ try {
     await scanFolder();
   } else if (action === 'personal' || action === 'personal-reopen') {
     await editPersonal(action === 'personal-reopen');
+  } else if (action.startsWith('orphan-')) {
+    await recoverActivity();
   } else if (action === 'merge-profiles') {
     await mergeProfiles();
   } else if (action.startsWith('edit-')) {
@@ -1096,4 +1098,44 @@ async function mergeProfiles() {
   await dialog.waitFor({ state: 'detached' });
   await page.locator('[data-entity-card]').first().waitFor();
   await page.screenshot({ path: join(artifacts, 'edit-merged.png') });
+}
+
+async function recoverActivity() {
+  const path = '/api/orphan-records';
+  const read = () => page.waitForResponse(r => new URL(r.url()).pathname === path);
+  const list = read();
+  await page.goto(new URL('/data-cleanup/orphan-records', page.url()).href);
+  const data = await (await list).json();
+  const table = page.locator('#orphan-records');
+  await table.waitFor();
+  if (action === 'orphan-reopen') {
+    assert.equal(data.total, 0);
+    await table.locator('[data-orphan-target]').waitFor({ state: 'detached' });
+    await page.goto(new URL('/assets/1', page.url()).href);
+    await page.waitForFunction(() => {
+      const video = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+      return video && video.readyState >= 2 && video.videoWidth > 0;
+    });
+    await page.screenshot({ path: join(artifacts, 'cleanup-playing.png') });
+    await closePlayback();
+    return;
+  }
+  assert.equal(data.total, 1);
+  assert.equal(data.items[0].id, 2);
+  assert.equal(data.items[0].records.rating, 4);
+  assert.deepEqual(data.items[0].candidates.map((row: { id: number }) => row.id), [1]);
+  const target = table.locator('[data-orphan-target]');
+  await target.waitFor();
+  assert.match(await target.innerText(), /fourthmovie/);
+  await page.screenshot({ path: join(artifacts, 'cleanup-old.png') });
+  const saved = page.waitForResponse(r => new URL(r.url()).pathname === path + '/attach');
+  const reload = read();
+  await table.locator('[data-orphan-target] + button').click();
+  const post = await saved;
+  assert.equal(post.status(), 200, await post.text());
+  assert.deepEqual(post.request().postDataJSON(), { id: 2, target: 1 });
+  assert.match((await post.json()).batch, /^user:reattach@\d+$/);
+  assert.equal((await (await reload).json()).total, 0);
+  await target.waitFor({ state: 'detached' });
+  await page.screenshot({ path: join(artifacts, 'cleanup-attached.png') });
 }

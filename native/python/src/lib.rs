@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod catalog;
+mod cleanup;
 mod detail;
 mod directory;
 mod edit;
@@ -332,6 +333,32 @@ mod _peach_native {
     use super::catalog::library_groups;
     #[pymodule_export]
     use super::catalog::library_index;
+    #[pymodule_export]
+    use super::cleanup::cleanup_cache_order;
+    #[pymodule_export]
+    use super::cleanup::cleanup_candidates;
+    #[pymodule_export]
+    use super::cleanup::cleanup_delete;
+    #[pymodule_export]
+    use super::cleanup::cleanup_duplicates;
+    #[pymodule_export]
+    use super::cleanup::cleanup_link;
+    #[pymodule_export]
+    use super::cleanup::cleanup_link_resume;
+    #[pymodule_export]
+    use super::cleanup::cleanup_link_state;
+    #[pymodule_export]
+    use super::cleanup::cleanup_mark;
+    #[pymodule_export]
+    use super::cleanup::cleanup_missing;
+    #[pymodule_export]
+    use super::cleanup::cleanup_recheck;
+    #[pymodule_export]
+    use super::cleanup::cleanup_reserve;
+    #[pymodule_export]
+    use super::cleanup::cleanup_retention;
+    #[pymodule_export]
+    use super::cleanup::cleanup_selection;
     #[pymodule_export]
     use super::detail::asset_detail;
     #[pymodule_export]
