@@ -124,6 +124,8 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 
 媒体域的 `test_native_media` 通过正式入口调用锁定的 Cargo 工作区测试和构建。开发机需要支持 Rust 2024 的稳定版工具链、可用的链接器以及支持 `fd:` 的 FFmpeg 和 FFprobe。Windows 页面用例还需要 PowerShell 7、Node、前端依赖和 Chrome。使用原应用的浏览器测试配置，所有文件和账本均为临时样本。
 
+扫描重跑对照使用两种像素比合成片的九格 OCR 记录，逐张检查拆图和尺寸。Windows 原页面用例默认运行原命令行程序。只有系统明确报告缺少简体中文 OCR 语言包时，才在测试子进程中回放这些识别结果，仍执行同一 CLI、真实媒体处理和账本提交。另有反向用例验证识别失败时任务保留部分失败和可重试条目，已经发布的九宫格仍可读。测试记录不随产品发布。
+
 ```powershell
 & .\scripts\test.ps1 -Focus test_native_media,test_media_probe,test_processing_control
 ```

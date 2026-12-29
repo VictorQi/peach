@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:741518a83851 -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:b140dd813fe9 -->
 
 # Testing
 
@@ -125,6 +125,8 @@ Register each new `tests/test_*.py` in a scope in `scripts/scope_registry.toml`.
 ## Native media tests for local scans
 
 The media scope runs `test_native_media` through the official runner, which tests and builds the locked Cargo workspace. Use stable Rust with edition 2024 support, a working linker and FFmpeg and FFprobe with `fd:` support. The Windows UI case also needs PowerShell 7, Node, frontend dependencies and Chrome. It uses the existing browser harness with temporary files and ledgers.
+
+The rescan comparison checks all nine crops and their dimensions against OCR recordings for the two synthetic pixel ratios. The Windows UI case launches the normal console executable. Only when Windows explicitly reports a missing Simplified Chinese OCR language pack does the test child replay the recorded recognition results while running the same CLI, real media processing and ledger writes. A separate failure case verifies a partial result with a retryable item and a readable published sheet. The product does not ship these recordings.
 
 ```powershell
 & .\scripts\test.ps1 -Focus test_native_media,test_media_probe,test_processing_control

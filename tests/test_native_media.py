@@ -23,6 +23,7 @@ from peach import frame_capture, media_probe
 from peach.ffmpeg import FFmpegResolver
 from support.conditions import missing_prerequisite, pin_capacity_reserve, windows_ledger_roots
 from support.ledger import fresh_ledger
+from support.native_ocr import first_scan, recorded_tiles
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "build" / "native-test"
@@ -167,10 +168,10 @@ class LocalMediaTests(unittest.TestCase):
             self.assertEqual(output.read_bytes(), b'previous')
         self.assertEqual(len(processes), 2)
 
-    def test_fourth_root_save_scan_and_rescan_keep_owners_and_one_published_snapshot(self):
+    def _save_fourth(self):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
-        from peach import cli, media_configuration, media_imports, native_media, onboarding
+        from peach import media_configuration, media_imports, onboarding
         from peach import routes_configuration as routes, settings_file
         from support.conditions import without_capacity_reserve
 
@@ -213,12 +214,41 @@ class LocalMediaTests(unittest.TestCase):
         location = onboarding.take_first_scan_request(saved)
         self.assertEqual(location, 'configured')
         self.assertFalse(onboarding.take_first_scan_request(saved))
+        return saved, db, location
+
+    def test_unavailable_ocr_keeps_the_published_sheet_and_the_retryable_failure(self):
+        from peach import cli, image_ocr, library_processing, native_media
+
+        config, db, location = self._save_fourth()
+        missing = image_ocr.OcrUnavailable('Windows OCR language unavailable: zh-Hans-CN', engine=True)
         with patch.object(native_media, 'executable', return_value=WORKER), \
+                patch.object(image_ocr.ImageReader, '_read', side_effect=missing) as recognize, \
+                closing(sqlite3.connect(db)) as connection, redirect_stdout(io.StringIO()):
+            self.assertEqual(cli._process_library(SimpleNamespace(db=db, location=location)), 1)
+            recognize.assert_called_once()
+            state = library_processing.snapshot(config)
+            self.assertEqual((state['status'], state['outcome'], state['issue_count']), ('failed', 'partial', 1))
+            self.assertEqual(state['issue_preview'][0]['message_code'], 'errors.junkVisual.ocrUnavailable')
+            asset_id, preview = connection.execute('SELECT id, snapshot_path FROM asset').fetchone()
+            self.assertEqual(state['retryable_asset_ids'], [asset_id])
+            with Image.open(preview) as image:
+                self.assertEqual(image.size, (1440, 1080))
+            self.assertEqual(connection.execute("SELECT status FROM task_run WHERE task_key='library-processing'").fetchall(),
+                             [('failed',)])
+
+    def test_fourth_root_save_scan_and_rescan_keep_owners_and_one_published_snapshot(self):
+        from peach import cli, image_ocr, library_processing, native_media
+
+        saved, db, location = self._save_fourth()
+        with patch.object(native_media, 'executable', return_value=WORKER), \
+                patch.object(image_ocr.ImageReader, '_read', side_effect=recorded_tiles) as recognize, \
                 patch.object(native_media, 'probe', wraps=native_media.probe) as probe, \
                 patch.object(native_media, 'sheet', wraps=native_media.sheet) as sheet, \
                 closing(sqlite3.connect(db)) as connection, redirect_stdout(io.StringIO()):
             for count in (1, 2):
-                self.assertEqual(cli._process_library(SimpleNamespace(db=db, location=location)), 0)
+                code = cli._process_library(SimpleNamespace(db=db, location=location))
+                state = library_processing.snapshot(saved)
+                self.assertEqual(code, 0, [item.get('message_code') for item in state['issue_preview']])
                 runs = connection.execute("SELECT status,progress_code,progress_current,progress_total "
                                           "FROM task_run WHERE task_key='library-processing' ORDER BY id").fetchall()
                 self.assertEqual(len(runs), count)
@@ -233,8 +263,54 @@ class LocalMediaTests(unittest.TestCase):
                     self.assertEqual(image.size, (1440, 1080))
             probe.assert_called_once()
             sheet.assert_called_once()
+            recognize.assert_called_once()
             self.assertEqual(connection.execute('PRAGMA integrity_check').fetchone(), ('ok',))
             self.assertEqual(connection.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+    @windows_ledger_roots
+    def test_first_scan_replays_only_the_missing_language_and_persists_nine_results(self):
+        from peach import image_ocr, junk_visual, process_job
+        from peach.repository import LedgerDatabase
+        from tests.test_web_e2e import OfflineProxy, offline_environment
+
+        _, db, location = self._save_fourth()
+        pin_capacity_reserve(self.root)
+        proxy = OfflineProxy()
+        self.addCleanup(proxy.close)
+        env = offline_environment(self.root, proxy, PYTHONIOENCODING='utf-8')
+        command = [str(ROOT / '.venv' / 'Scripts' / 'peach.exe'), 'process', location]
+        unavailable = image_ocr.OcrUnavailable('Windows PowerShell unavailable', engine=True)
+        with patch.object(image_ocr.ImageReader, '_windows', side_effect=unavailable), \
+                self.assertRaises(image_ocr.OcrUnavailable):
+            first_scan(command, env=env)
+
+        self._build_release()
+        missing = image_ocr.OcrUnavailable('Windows OCR language unavailable: zh-Hans-CN', engine=True)
+        with patch.object(image_ocr.ImageReader, '_windows', side_effect=missing):
+            child = first_scan(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+        job = process_job.create_kill_on_close_job()
+        try:
+            process_job.assign_to_job(job, child)
+            output, _ = child.communicate(timeout=120)
+        finally:
+            process_job.close_job(job)
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+        self.assertEqual(child.returncode, 0, output[-1500:])
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT status FROM task_run WHERE task_key='library-processing'").fetchall(),
+                             [('succeeded',)])
+            [(asset_id,)] = conn.execute('SELECT id FROM asset').fetchall()
+        evidence = junk_visual.read(LedgerDatabase(db), asset_id)[asset_id]
+        self.assertEqual(len(evidence['frames']), 9)
+        self.assertIn('440', evidence['frames'][5]['text'])
+
+    @staticmethod
+    def _build_release():
+        subprocess.run(['cargo', 'build', '--locked', '--release', '--target-dir', 'target', '-p', 'peach-media'],
+                       cwd=ROOT, check=True, timeout=600)
 
     @windows_ledger_roots
     def test_windows_worker_bundle_has_runtime_and_licenses_under_the_frozen_root(self):
@@ -265,8 +341,7 @@ class LocalMediaTests(unittest.TestCase):
         node, chrome = shutil.which('node'), chrome_executable()
         if not node or not chrome:
             missing_prerequisite('原页面验收需要 Node 和 Chrome')
-        subprocess.run(['cargo', 'build', '--locked', '--release', '--target-dir', 'target', '-p', 'peach-media'],
-                       cwd=ROOT, check=True, timeout=600)
+        self._build_release()
 
         class Server(LoopbackLibraryServer):
             root = self.root
@@ -296,8 +371,11 @@ class LocalMediaTests(unittest.TestCase):
         movie = movie.rename(movie.with_name('fourthmovie.mp4'))
 
         def visit(action, *, run_id=None):
+            children = []
             try:
                 Server._start_server()
+                # Windows 虚拟环境的启动器可以早于持有日志的解释器退出。
+                children = psutil.Process(Server.server.pid).children(recursive=True)
                 env = dict(os.environ, PEACH_E2E_ORIGIN=Server.origin, PEACH_E2E_CHROME=chrome,
                            PEACH_E2E_IMPORT_ROOT=str(movie.parent), PEACH_E2E_SCAN_ID=str(run_id or ''))
                 result = process_job.run([node, 'e2e/native-media.ts', action], cwd=ROOT / 'frontend',
@@ -308,6 +386,7 @@ class LocalMediaTests(unittest.TestCase):
                 Server.proxy.log = None
                 if getattr(Server, 'log', None):
                     Server.log.close()
+                self.assertEqual(psutil.wait_procs(children, timeout=10)[1], [])
 
         visit('save')
         saved = settings_file.load_config(environ={'PEACH_DATA_ROOT': str(Server.data)})
@@ -315,7 +394,7 @@ class LocalMediaTests(unittest.TestCase):
         self.assertTrue((saved.directory('state') / onboarding.RELOAD_NAME).is_file())
         manager = SimpleNamespace(child_environment=lambda: offline_environment(
             self.root, Server.proxy, PEACH_TRANSCODE_BACKEND='software'))
-        gate = SetupGate(manager, saved, waiting=False)
+        gate = SetupGate(manager, saved, waiting=False, popen=first_scan)
         store = TaskRunStore(Server.db)
         process = gate.start_first_scan(saved)
         self.assertIsNotNone(process)
@@ -346,7 +425,9 @@ class LocalMediaTests(unittest.TestCase):
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=10)
-        self.assertEqual(code, 0, (saved.directory('logs') / 'tray-scan.out.log').read_text(encoding='utf-8')[-2500:])
+        state = library_processing.snapshot(saved)
+        self.assertEqual(code, 0, ([item.get('message_code') for item in state.get('issue_preview', [])],
+                                   (saved.directory('logs') / 'tray-scan.out.log').read_text(encoding='utf-8')[-2500:]))
         self.assertIsNone(gate.start_first_scan(saved))
         self.assertEqual([(r.id, r.status, r.progress_code) for r in store.query(task_key='library-processing')],
                          [(run.id, 'succeeded', 'stage.library.finished')])
