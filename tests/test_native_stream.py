@@ -16,8 +16,8 @@ from unittest.mock import Mock, patch
 
 from peach import native_stream, streaming
 from peach.mp4repair import RepairedHeader
-from support.conditions import windows_ledger_roots
-from support.native_stream import link_directory, playback_module
+from support.conditions import desktop_playback
+from support.native_stream import bundle_release, link_directory, playback_module
 
 
 def setUpModule():
@@ -169,31 +169,34 @@ class NativeBoundary(unittest.TestCase):
                 native.Reader(path.parent, path.name, identity(path), (b'bad', 0, 9, b''))
 
 
-    @windows_ledger_roots
+    @desktop_playback
     def test_original_player_seeks_changes_subtitles_resumes_and_closes_the_local_reader(self):
         from support.native_stream import playback_sample
         Server, movie = playback_sample(self)
         Server.visit('seek', released=movie)
 
-    @windows_ledger_roots
-    def test_windows_bundle_loads_only_its_own_reader_and_ships_native_notices(self):
+    @unittest.skipUnless(sys.platform in ('win32', 'darwin'), '桌面发行包')
+    def test_desktop_bundle_loads_only_its_own_reader_and_ships_native_notices(self):
         import tomllib
 
         root = Path(__file__).resolve().parents[1]
-        subprocess.run(['pwsh', '-NoProfile', '-File', 'scripts/build_native_media.ps1',
-                        '-TargetDirectory', 'target'], cwd=root, check=True, timeout=600)
-        release = root / 'target' / 'release'
+        release = bundle_release()
+        library = '_peach_native.dll' if os.name == 'nt' else 'lib_peach_native.dylib'
         with (root / 'Cargo.lock').open('rb') as lock:
             packages = tomllib.load(lock)['package']
         with tempfile.TemporaryDirectory() as temp:
             frozen = Path(temp).resolve()
             tools = frozen / 'tools' / 'native'
             tools.mkdir(parents=True)
-            for artifact in ('_peach_native.dll', 'THIRD_PARTY_NATIVE.txt'):
+            for artifact in (library, 'THIRD_PARTY_NATIVE.txt'):
                 shutil.copyfile(release / artifact, tools / artifact)
-            self.assertTrue((tools / '_peach_native.dll').is_file())
+            self.assertTrue((tools / library).is_file())
             notices = (tools / 'THIRD_PARTY_NATIVE.txt').read_text('utf-8')
-            required = {'pyo3', 'winapi-util', 'pyo3-ffi', 'enough', 'webpx', 'libwebp-sys'}
+            required = {'pyo3', 'pyo3-ffi', 'enough', 'webpx', 'libwebp-sys'}
+            if os.name == 'nt':
+                required.add('winapi-util')
+            else:
+                self.assertNotIn('https://crates.io/crates/winapi-util/', notices)
             covered = set()
             for package in packages:
                 name, version = package['name'], package['version']

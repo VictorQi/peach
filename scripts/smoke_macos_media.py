@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from build_macos_media import audit_binary
 from smoke_desktop import assert_av1_decoder
+from smoke_macos import native_files
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from peach.ffmpeg import FFmpegResolver
@@ -22,6 +23,7 @@ from peach.hardware_transcode import HardwareTranscoder
 from peach.media_processing_policy import save_preferences
 from peach.frame_capture import capture_with_retry
 from peach.transcodes import TranscodeService
+from peach import native_media, native_stream
 
 
 def verified_tools(executable: Path, root: Path, architecture: str):
@@ -44,14 +46,44 @@ def verified_tools(executable: Path, root: Path, architecture: str):
     return resolver, ffmpeg, ffprobe, repair, tunnel
 
 
+def verify_native(app, architecture, ffmpeg, ffprobe, video):
+    from PIL import Image
+
+    worker, library = native_files(app)
+    for path in (worker, library):
+        audit_binary(path, architecture)
+    assert native_media.executable() == worker
+    module = native_stream.extension()
+    assert module is not None and Path(module.__file__) == library
+    source = native_stream.source(video, video.stat(), 1, video.parent)
+    reader = source.open(None)
+    try:
+        assert reader.seek(3) == 3
+        assert reader.read(17) == video.read_bytes()[3:20]
+    finally:
+        reader.close()
+    sheet = video.with_name("contact.jpg")
+    with native_media.bind(worker):
+        duration, width, height, codec, fps, audio = native_media.probe(ffprobe, video, 20)
+        assert (width, height, codec, fps, audio) == (640, 360, "h264", 25, 1)
+        assert 1.8 < duration < 2.3
+        native_media.sheet(ffmpeg, video, duration, (), sheet, timeout=120, progress=lambda: None)
+    with Image.open(sheet) as image:
+        image.load()
+        assert image.size == (1440, 810)
+
+
 def smoke(app: Path, architecture: str) -> dict:
     executable = app.resolve() / "Contents/MacOS/Peach"
     env = {key: value for key, value in os.environ.items() if not key.startswith(("PEACH_", "DYLD_"))}
     env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
     with tempfile.TemporaryDirectory(prefix="peach-macos-media-") as directory, \
             patch.dict(os.environ, env, clear=True), patch.object(sys, "executable", str(executable)), \
-            patch.object(sys, "frozen", True, create=True):
+            patch.object(sys, "frozen", True, create=True), \
+            patch.object(sys, "_MEIPASS", str(executable.parent.parent / "Frameworks"), create=True):
         root = Path(directory).resolve()
+        os.environ["PEACH_DATA_ROOT"] = str(root / "data")
+        native_stream.extension.cache_clear()
         resolver, ffmpeg, ffprobe, repair, tunnel = verified_tools(executable, root, architecture)
         def run(args):
             return subprocess.run([str(arg) for arg in args], cwd=root, env=env, capture_output=True,
@@ -70,6 +102,7 @@ def smoke(app: Path, architecture: str) -> dict:
             return result
         probe(video)
         probe(converted)
+        verify_native(app, architecture, ffmpeg.path, ffprobe.path, video)
         assert_av1_decoder(ffmpeg.path, root)
         state = root / "state"
         hardware = HardwareTranscoder(state_root=state)
@@ -122,7 +155,8 @@ def smoke(app: Path, architecture: str) -> dict:
                 "hardware_available": [encoder.backend for encoder in encoders],
                 "hardware_checks": hardware_checks, "av1_transcode_attempts": labels,
                 "av1_frame_attempts": frame_receipt["attempts"],
-                "checks": ["bundled-resolvers", "manifest-hashes", "architecture", "system-libraries-only",
+                "checks": ["native-reader", "native-probe", "native-sheet",
+                           "bundled-resolvers", "manifest-hashes", "architecture", "system-libraries-only",
                            "ad-hoc-signatures", "h264-aac-probe", "jpeg-frame", "software-transcode",
                            "av1-software-decode", "av1-auto-transcode", "av1-auto-frame", "live-software-switch",
                            "missing-moov-repair", "repaired-full-decode", "no-homebrew-path"]}

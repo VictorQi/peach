@@ -13,7 +13,7 @@ from peach import job_recovery, native_stream, task_control, task_runs, web_task
 from peach.routes_api import task_run_control, task_run_detail
 from peach.task_runs import TaskRunStore
 from peach.web_state import WebContract
-from support.conditions import windows_ledger_roots
+from support.conditions import desktop_playback
 from support.ledger import fresh_ledger
 from support.native_stream import playback_module
 
@@ -331,7 +331,7 @@ class TaskContract(unittest.TestCase):
 
 
 class TaskCenterBrowser(unittest.TestCase):
-    @windows_ledger_roots
+    @desktop_playback
     def test_pause_shutdown_and_resume_one_round_from_the_original_page(self):
         import threading
         from peach.jobs import BackgroundJob

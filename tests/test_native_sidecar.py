@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from PIL import Image
 from peach import library_nfo as nfo, library_processing as processing, local_poster, native_stream
 from peach.settings_file import PeachConfig
-from support.conditions import windows_ledger_roots
+from support.conditions import desktop_playback
 from support.ledger import fresh_ledger
 from support.native_stream import playback_module, link_directory
 
@@ -216,7 +216,7 @@ class Sidecar(unittest.TestCase):
 
 
 class SidecarPage(unittest.TestCase):
-    @windows_ledger_roots
+    @desktop_playback
     def test_a_title_without_a_confirmed_code_stays_in_review_and_its_picture_is_visible(self):
         from support.native_stream import playback_sample
         server, movie = playback_sample(self)
@@ -233,13 +233,13 @@ class SidecarPage(unittest.TestCase):
         self.assertTrue(any("留待核实" in file.read_text(encoding="utf-8-sig")
                             for file in server.data.rglob("*.csv")))
 
-    @windows_ledger_roots
+    @desktop_playback
     def test_local_art_and_manual_title_survive_a_second_real_collection(self):
         from support.native_stream import playback_sample
         import hashlib
         from peach.field_owners import owner_of
 
-        server, movie = playback_sample(self)
+        server, movie = playback_sample(self, filename="PCHX-702.mp4")
         from peach import media_identity, settings_file
         config = settings_file.load_config(environ={"PEACH_DATA_ROOT": str(server.data)})
         libraries, roots = media_identity.catalog(config)
@@ -247,9 +247,6 @@ class SidecarPage(unittest.TestCase):
             library.update(policy="local")
         self.assertEqual(config.data_root, server.data)
         settings_file.write(media_identity.project(config, libraries, roots), force=True)
-        movie = movie.rename(movie.with_name("PCHX-702.mp4"))
-        with closing(sqlite3.connect(server.db)) as conn, conn:
-            conn.execute("UPDATE asset SET path=?,name=? WHERE id=1", (str(movie), movie.name))
         companion = movie.with_suffix(".nfo")
         art = movie.parent / "art"
         art.mkdir()

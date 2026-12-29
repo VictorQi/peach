@@ -12,7 +12,7 @@ from unittest.mock import patch
 from peach import native_stream, subtitle_memory, web_activity
 from peach.user_messages import UserValueError
 from support.ledger import fresh_ledger
-from support.conditions import windows_ledger_roots
+from support.conditions import desktop_playback
 from support.native_stream import playback_module, playback_sample
 
 
@@ -206,7 +206,7 @@ class ResumeContract(unittest.TestCase):
 
 
 class OriginalHistory(unittest.TestCase):
-    @windows_ledger_roots
+    @desktop_playback
     def test_notification_reopens_exact_position_and_closing_keeps_the_ledger(self):
         from contextlib import closing
         server, movie = playback_sample(self)

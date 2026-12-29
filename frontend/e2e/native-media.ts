@@ -12,7 +12,15 @@ const action = process.argv[2];
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
   : action === 'editions' ? '/?thumb=0&sort=new&dir=asc' : '/?thumb=0';
-const opened = await visit(browser, route, VIEWPORTS[0]);
+const opened = await visit(browser, route, VIEWPORTS[0], async page => {
+  const origin = requiredEnv('PEACH_E2E_ORIGIN');
+  assert.equal((await page.request.get(origin + '/api/items')).status(), 401);
+  const response = await page.request.post(origin + '/login', {
+    headers: { Origin: origin }, form: { token: requiredEnv('PEACH_E2E_PASSWORD'), days: '0' },
+  });
+  assert.equal(response.status(), 200);
+  assert.equal((await page.request.get(origin + '/api/items')).status(), 200);
+});
 const { page, problems } = opened;
 try {
   if (action === 'save') {
@@ -30,6 +38,8 @@ try {
     assert.equal(response.status(), 200, await response.text());
     assert.equal(response.request().postDataJSON().scan_now, true);
     assert.equal((await response.json()).saved, true);
+  } else if (action === 'browse-scanning') {
+    await browseDuringScan();
   } else if (action === 'resume') {
     const run = requiredEnv('PEACH_E2E_SCAN_ID');
     const row = page.locator(`[data-task-key="library-processing"][data-run-id="${run}"]`);
@@ -157,6 +167,44 @@ try {
 } finally {
   await opened.close();
   await browser.close();
+}
+
+async function browseDuringScan() {
+  const run = requiredEnv('PEACH_E2E_SCAN_ID');
+  await page.setViewportSize({ width: 1120, height: 465 });
+  const toggle = page.locator('#toasts [data-processing-toggle]');
+  await toggle.waitFor();
+  const search = page.locator('#q');
+  const result = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/items' && url.searchParams.get('q') === 'fourthmovie'
+      && url.searchParams.has('offset');
+  });
+  await search.fill('fourthmovie');
+  await search.press('Enter');
+  assert.deepEqual((await (await result).json()).items.map((item: { id: number }) => item.id), [1]);
+  await page.locator('#grid [data-media-card][data-id="1"]').waitFor();
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1.1 });
+    await page.evaluate(() => window.scrollTo(0, 120));
+    await page.waitForFunction(() => scrollY > 0 && (visualViewport?.scale ?? 0) > 1);
+    const state = () => page.evaluate(() => ({ top: scrollY, scale: visualViewport?.scale, query: location.search }));
+    const before = await state();
+    assert.equal(new URLSearchParams(before.query).get('q'), 'fourthmovie');
+    const initial = await toggle.getAttribute('aria-expanded');
+    for (const expanded of [initial === 'false', initial === 'true']) {
+      await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-expanded'), String(expanded));
+      assert.deepEqual(await state(), before);
+      assert.equal(await search.inputValue(), 'fourthmovie');
+    }
+    const reply = await page.request.get(requiredEnv('PEACH_E2E_ORIGIN') + '/api/tasks/' + run);
+    assert.equal((await reply.json()).run.control.state, 'paused');
+    await page.screenshot({ path: join(artifacts, 'browse-scanning.png') });
+  } finally {
+    await session.detach();
+  }
 }
 
 async function cropAndRestore() {
@@ -506,6 +554,7 @@ async function seekAndResume(card: Locator, video: Locator, playlist?: string, r
   const part = await page.request.get(src.toString(), request);
   assert.equal(part.status(), 206);
   assert.equal((await part.body()).length, 17);
+  if (action === 'seek') assert.equal((await part.body()).toString('hex'), requiredEnv('PEACH_E2E_RANGE'));
   const outside = await page.request.get(src.toString(), { headers: { Range: 'bytes=999999999999-' } });
   assert.equal(outside.status(), 416);
   await closePlayback();

@@ -11,7 +11,7 @@ from peach import field_owners as owners, item_edit, native_stream
 from peach.metadata_auto_apply import _apply_performer_candidate
 from peach.user_messages import UserValueError
 from peach.web_catalog import write_item_tag
-from support.conditions import windows_ledger_roots
+from support.conditions import desktop_playback
 from support.ledger import fresh_ledger
 from support.native_stream import playback_module
 
@@ -162,7 +162,7 @@ class EditContract(unittest.TestCase):
 
 
 class EditPage(unittest.TestCase):
-    @windows_ledger_roots
+    @desktop_playback
     def test_original_page_saves_actor_tag_and_frame_then_hands_only_the_title_back_to_collection(self):
         from support.native_stream import playback_sample
         server, movie = playback_sample(self)

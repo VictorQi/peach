@@ -39,6 +39,39 @@ class MacMediaBundleTests(unittest.TestCase):
         (root / "manifest.json").write_text(json.dumps(manifest))
         return root, archive
 
+    def test_native_bundle_requires_both_binaries_and_their_own_notices(self):
+        with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+            from scripts.smoke_macos import native_files
+        app = self.root / "Peach.app"
+        tools = app / "Contents/Frameworks/tools/native"
+        tools.mkdir(parents=True)
+        worker, library = tools / "peach-media", tools / "lib_peach_native.dylib"
+        notices = app / "Contents/Resources/tools/native/THIRD_PARTY_NATIVE.txt"
+        notices.parent.mkdir(parents=True)
+        for path in (worker, library, notices):
+            with self.assertRaises(FileNotFoundError):
+                native_files(app)
+            path.write_text("fixture", encoding="utf-8")
+            path.chmod(0o755)
+        with self.assertRaises(ValueError):
+            native_files(app)
+        notices.write_text("tokio 1\npyo3 1\nlibwebp-sys 1\nAdditional IP Rights Grant (Patents)", encoding="utf-8")
+        self.assertEqual(native_files(app), (worker, library))
+        if sys.platform != "win32":
+            outside = worker.rename(self.root / worker.name)
+            worker.symlink_to(outside)
+            with self.assertRaises(ValueError):
+                native_files(app)
+
+    def test_reader_check_requires_the_loaded_path_to_match_the_relocated_library(self):
+        from scripts.smoke_desktop import assert_macos_reader
+        library = Path("/fixture/copy/lib_peach_native.dylib")
+        with patch("subprocess.check_output", return_value=f"p300\nn/old/{library.name}\n") as opened:
+            with self.assertRaises(AssertionError):
+                assert_macos_reader(300, library)
+            opened.return_value = f"p300\nn{library}\n"
+            assert_macos_reader(300, library)
+
     def test_both_tools_require_matching_architecture_and_complete_sources(self):
         for tool in ("ffmpeg", "untrunc"):
             with self.subTest(tool=tool):
@@ -82,6 +115,22 @@ class MacMediaBundleTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, "非系统"):
                         build_macos_media.audit_binary(self.root / "binary", "arm64")
+
+    def test_library_install_name_is_not_an_external_dependency(self):
+        with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+            from scripts import build_macos_media
+        lib = self.root / "lib_peach_native.dylib"
+        identity = f"@rpath/{lib.name}"
+        for dependency, valid in (("/usr/lib/libSystem.B.dylib", True),
+                                  ("@rpath/libunknown.dylib", False), (identity, False)):
+            listing = f"lib:\n\t{identity} (compatibility version 0)\n\t{dependency} (compatibility version 1)\n"
+            with self.subTest(dependency=dependency), patch.object(build_macos_media.subprocess, "run"), \
+                    patch.object(build_macos_media.subprocess, "check_output", side_effect=[listing, f"lib:\n{identity}\n"]):
+                if valid:
+                    build_macos_media.audit_binary(lib, "arm64")
+                else:
+                    with self.assertRaisesRegex(ValueError, "非系统"):
+                        build_macos_media.audit_binary(lib, "arm64")
 
     def test_cloudflared_validation_checks_archive_and_binary_hashes(self):
         with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):

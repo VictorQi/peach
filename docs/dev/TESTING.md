@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:650dcf82a20d -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:6ce8a40627c1 -->
 
 # Testing
 
@@ -124,7 +124,7 @@ Register each new `tests/test_*.py` in a scope in `scripts/scope_registry.toml`.
 
 ## Native media tests for scanning and direct playback
 
-The media scope runs `test_native_media` through the official runner, which tests and builds the locked Cargo workspace. Use stable Rust with edition 2024 support, a working linker and FFmpeg and FFprobe with `fd:` support. The Windows UI case also needs PowerShell 7, Node, frontend dependencies and Chrome. It uses the existing browser harness with temporary files and ledgers.
+The media scope runs `test_native_media` through the official runner, which tests and builds the locked Cargo workspace. Use stable Rust with edition 2024 support, a working linker and FFmpeg and FFprobe with `fd:` support. The Windows and macOS browser cases require Node, frontend dependencies and Chrome. Windows also requires PowerShell 7. Both use the existing browser harness with temporary files and ledgers.
 
 The rescan comparison checks all nine crops and their dimensions against OCR recordings for the two synthetic pixel ratios. The Windows UI case launches the normal console executable. Only when Windows explicitly reports a missing Simplified Chinese OCR language pack does the test child replay the recorded recognition results while running the same CLI, real media processing and ledger writes. A separate failure case verifies a partial result with a retryable item and a readable published sheet. The product does not ship these recordings.
 
@@ -156,13 +156,20 @@ The rescan comparison checks all nine crops and their dimensions against OCR rec
 & .\scripts\test.ps1 -Focus test_native_avatarpick
 ```
 
-`test_native_stream` builds a debug extension in a separate output directory and compares regular files, virtual MP4 responses, SMB ranges and STRM text against the original implementation. Its concurrency case occupies every streaming thread, cancels an equal number of queued requests and checks open counts and cleanup. The Windows UI case loads the release extension and verifies audio decoding, fullscreen, subtitles, seeking, resume and handle release. In a synced Windows environment run `& .\scripts\build_native_media.ps1 -TargetDirectory target` to build both native components.
+`test_native_stream` builds a debug extension in a separate output directory and compares regular files, virtual MP4 responses, SMB ranges and STRM text against the original implementation. Its concurrency case occupies every streaming thread, cancels an equal number of queued requests and checks open counts and cleanup. The Windows and macOS UI cases log in, load the release extension and verify audio decoding, fullscreen, subtitles, seeking, resume and handle release. In a synced Windows environment run `& .\scripts\build_native_media.ps1 -TargetDirectory target` to build both native components.
+
+On macOS, prepare a temporary data root and synthetic clips as described in [isolated validation](NATIVE_MAC.md). The tests restore a Windows path fixture and access the files through mapped folders. They check the release extension mapped by the loopback server with `lsof`. The browser decodes audio while muted. Check speakers separately. To build the components with license notices and run focused tests, use these commands.
+
+```sh
+.venv/bin/python -X utf8 scripts/build_native_media.py --target-directory target
+./scripts/test.sh auto --focus test_native_media --focus test_native_stream --focus test_native_playback --focus test_macos_media
+```
 
 `test_native_picture` compares source coordinates, orientation, format and all nine preview cells across implementations. Twelve simultaneous requests for one sample check both successful and failed download counts. Source replacement must invalidate old output. The Windows UI case uses a synthetic cover and two photos to verify lightbox navigation and close, crop adjustment, reopening, automatic framing and file release. Originals and the temporary ledger stay in the test directory.
 
 The Windows browser case in `test_native_portrait` visits the performer index and five profiles. The synthetic ledger uses the normal entity and agency membership operations. Separate comparisons cover local approvals, variants, malformed sidecars, regeneration and the dark-image error. Site mark tests use a stub transport with no live sites.
 
-On Windows, `test_native_playback` starts from search and checks two segments, decoded audio, seeking, fullscreen, subtitle switches and resume over loopback. It compares 4096 browser and track combinations and 320 device configurations. Cases cover cancellation, deep cache paths, Matroska boundaries, MP4 fast start and replacement at the same path. When a local extension exists, the PowerShell entry point refreshes it before loading to avoid locking a stale DLL.
+On Windows and macOS, `test_native_playback` starts from search and checks two segments, decoded audio, seeking, fullscreen, subtitle switches and resume over loopback. It compares 4096 browser and track combinations and 320 device configurations. Cases cover cancellation, deep cache paths, Matroska boundaries, MP4 fast start and replacement at the same path. When a local extension exists, the PowerShell entry point refreshes it before loading to avoid locking a stale DLL.
 
 `test_native_captions` compares all two-byte inputs, 4096 generated byte strings, byte-order marks, 1024 generated subtitle files and directory matches. It checks file size limits, linked directories, unavailable mounts and concurrent resume writes. The Windows browser fixture imports UTF-16 ASS, shifts it by 500 ms, then closes and reopens the player using the real memory and track endpoints.
 

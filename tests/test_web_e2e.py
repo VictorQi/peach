@@ -350,6 +350,8 @@ class PlayerTouchE2ETests(unittest.TestCase):
 class LoopbackLibraryServer:
     """每个测试库使用自己的数据根、端口、断网代理和进程。"""
 
+    auth_args = ("--no-auth",)
+
     @classmethod
     def _start_server(cls):
         env = offline_environment(cls.root, cls.proxy, PEACH_DATA_ROOT=str(cls.data), PYTHONIOENCODING="utf-8",
@@ -358,7 +360,7 @@ class LoopbackLibraryServer:
         cls.server = subprocess.Popen(
             [sys.executable, "-X", "utf8", "-m", "peach", "serve", "--host", "127.0.0.1",
              "--port", str(cls.port), "--db", str(cls.db),
-             "--no-auth", "--no-mdns", "--no-ledger-sync"],
+             *cls.auth_args, "--no-mdns", "--no-ledger-sync"],
             cwd=str(ROOT), env=env, stdout=cls.log, stderr=subprocess.STDOUT)
         cls.origin = f"http://127.0.0.1:{cls.port}"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

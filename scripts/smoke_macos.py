@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import http.cookiejar
 import json
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -15,8 +16,24 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from smoke_desktop import (assert_amane_runtime, assert_playback_fixture_stream, assert_requires_login, assert_startup_capture,
+from smoke_desktop import (assert_amane_runtime, assert_macos_reader, assert_playback_fixture_stream, assert_requires_login, assert_startup_capture,
                            complete_first_run, playback_request, scan_playback_fixture, smoke_environment, wait_health)
+
+
+def native_files(app: Path) -> tuple[Path, Path]:
+    """检查重定位后 PyInstaller 的两个资源根，拒绝包外同名文件。"""
+    contents = app.resolve(strict=True) / "Contents"
+    tools = contents / "Frameworks/tools/native"
+    worker, library = tools / "peach-media", tools / "lib_peach_native.dylib"
+    notices = contents / "Resources/tools/native/THIRD_PARTY_NATIVE.txt"
+    for path in (worker, library, notices):
+        if path.resolve(strict=True) != path or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Invalid bundled file: {path.name}")
+    text = notices.read_text(encoding="utf-8")
+    if not os.access(worker, os.X_OK) or not all(
+            marker in text for marker in ("tokio ", "pyo3 ", "libwebp-sys ", "Additional IP Rights Grant (Patents)")):
+        raise ValueError("Incomplete native media bundle")
+    return worker, library
 
 
 def main() -> int:
@@ -34,6 +51,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="peach-macos-smoke-") as directory:
         root = Path(directory).resolve()
         shutil.copytree(app, root / "Peach.app", symlinks=True)
+        _, library = native_files(root / "Peach.app")
         executable = root / "Peach.app" / "Contents" / "MacOS" / "Peach"
         data, media = root / "data", root / "media"
         media.mkdir()
@@ -94,10 +112,11 @@ def main() -> int:
                 wait_health(opener, base, process, log_path)
                 assert playback_request(opener, base, memory_path)["position"] == position
                 assert_playback_fixture_stream(opener, base, asset)
+                assert_macos_reader(process.pid, library)
                 print(json.dumps({"ok": True, "version": health.get("version"),
                     "checks": ["relocated-app", "no-development-tools", "first-run", "migrations",
                                "standalone-ledger", "login", "frontend", "bundled-amane-runtime", "configuration-write",
-                               "playback-position-after-restart"]}))
+                               "playback-position-after-restart", "relocated-native-reader", "native-notices"]}))
             except BaseException as error:
                 if isinstance(error, urllib.error.HTTPError):
                     print(error.read().decode("utf-8", "replace"))

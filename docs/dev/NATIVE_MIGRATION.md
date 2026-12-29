@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:9ec718f4c427 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:107df56513b0 -->
 
 # Peach Native migration matrix
 
@@ -62,13 +62,17 @@ The existing settings page sends `POST /api/configuration`. After a revision che
 
 `tests/test_native_media.py` uses independent synthetic inputs to check display size, duration, frame rate, codec, audio, nine sample times and pixels. Separate cases cover invalid files, missing tools, pause, cancellation, timeout, repeat saves, stale results and MP4 recovery. The Windows browser test saves from the original settings page. The harness restarts an isolated server, invokes the tray's first-scan entry, pauses the scan, resumes it from the task center, then searches and plays. Installed tray behavior, real libraries, remote acquisition and system upgrades remain unverified.
 
+The macOS test adds an empty fourth folder in the original settings page and preserves the first three roots and their library IDs. The tray consumes one scan request for the configured folders. Rust probes a synthetic video from a preloaded Windows ledger and generates its contact sheet. During a pause, search, zoom and scroll position survive opening and closing the progress panel. After a server restart, the task center resumes the same run. Search and playback work after completion. The Mac test blocks new asset rows and path changes at runtime. The Windows case covers registering a new file in the fourth folder.
+
 Rust currently executes local probes and contact sheets for selected operations. Python owns configuration, access, jobs, classifications, MP4 journals, ledger writes and image publication. Other ingestion paths, remote media, source checkouts without the worker and legacy repairs still call Python.
 
 ## Seek, close and resume
 
 The original player requests a playback plan and `GET /stream`. External tickets are checked by the existing route. The locator supplies the current library root and file identity. The [Rust reader](../adr/0199-native-direct-playback.md) serves direct and virtual MP4 ranges from one read-only handle. The HTTP layer retains HEAD, conditional requests, session cancellation and disconnect handling. Rust also parses SMB ranges and STRM text. Python retains network connections and external request policy.
 
-`tests/test_native_stream.py` compares headers and bodies for separate files, stale validators, unsatisfiable ranges and multipart responses. Negative cases cover replacement, directory escapes, late cancellation and queued opens. The Windows case plays synthetic video and audio with two subtitle tracks, enters fullscreen, seeks, closes and reopens. It checks that the server loads the release extension and releases the media handle. Python still owns resume records, subtitle discovery, transcoding, virtual header generation and the paths for unstable file identities and source installations without a build.
+`tests/test_native_stream.py` compares headers and bodies for separate files, stale validators, unsatisfiable ranges and multipart responses. Negative cases cover replacement, directory escapes, late cancellation and queued opens. The Windows and macOS cases play synthetic video and audio with two subtitle tracks, enter fullscreen, seek, close and reopen. Each checks that the server loads the release extension and releases the media handle. Python still owns resume records, subtitle discovery, transcoding, virtual header generation and the paths for unstable file identities and source installations without a build.
+
+The Mac app ships `peach-media` and `lib_peach_native.dylib` under `Contents/Frameworks/tools/native` and target-specific notices under `Contents/Resources/tools/native`. The bundle check uses synthetic media to verify probing, a nine-frame contact sheet and exact range bytes. A relocated app must load its own extension during authenticated playback after restart. Restore the previous app as a unit to roll back. The ledger schema is unchanged.
 
 ## Photos, covers and samples
 

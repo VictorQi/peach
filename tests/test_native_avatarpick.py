@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 from peach import avatar_cover_face, avatar_picker as picker, avatar_provider as avatars, native_stream
 from peach import performer_alias_followup as aliases
-from support.conditions import windows_ledger_roots
+from support.conditions import desktop_playback
 from support.ledger import fresh_ledger
 from support.native_stream import link_directory, playback_module
 
@@ -277,7 +277,7 @@ class Picker(unittest.TestCase):
 
 
 class PickerPage(unittest.TestCase):
-    @windows_ledger_roots
+    @desktop_playback
     def test_original_picker_applies_a_crop_and_keeps_it_across_restart(self):
         import subprocess
         from types import SimpleNamespace

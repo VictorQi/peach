@@ -21,7 +21,9 @@ datas += [(os.environ["PEACH_MACOS_REPORTING_CONFIG"], ".")]
 datas += [(str(root / "LICENSE"), ".")]
 datas += [(os.environ["PEACH_MACOS_AMANE_RUNTIME"], "tools/amane-runtime")]
 datas += copy_metadata("sentry-sdk")
-binaries = []
+native = Path(os.environ["PEACH_MACOS_NATIVE"])
+datas.append((str(native / "THIRD_PARTY_NATIVE.txt"), "tools/native"))
+binaries = [(str(native / name), "tools/native") for name in ("peach-media", "lib_peach_native.dylib")]
 hiddenimports = [
     "uvicorn.logging", "uvicorn.loops.auto", "uvicorn.protocols.http.auto",
     "uvicorn.protocols.websockets.auto", "uvicorn.lifespan.on", "peach.menubar",

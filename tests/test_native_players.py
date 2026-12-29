@@ -8,7 +8,7 @@ from unittest.mock import patch, MagicMock
 from peach import external_playback as external, local_playback as local, native_stream
 from peach import playback_tracking as tracking
 from peach.user_messages import UserValueError
-from support.conditions import windows_ledger_roots
+from support.conditions import desktop_playback
 from support.native_stream import playback_module, playback_sample
 
 
@@ -182,7 +182,7 @@ class ExternalContract(unittest.TestCase):
                         self.assertEqual(restarted.get(address).status_code, 401)
 
 class OriginalExternalPlayer(unittest.TestCase):
-    @windows_ledger_roots
+    @desktop_playback
     def test_choose_network_player_check_head_and_read_the_playlist(self):
         server, movie = playback_sample(self)
         server.visit("external", released=movie)

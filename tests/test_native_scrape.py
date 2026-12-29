@@ -12,7 +12,7 @@ from PIL import Image
 from peach import jav_cover_fetch as covers, metadata_policy as policy, native_stream
 from peach import sample_images as samples, scraping_access as access, web_scraping
 from peach.http import HttpRequest, HttpResponse
-from support.conditions import windows_ledger_roots
+from support.conditions import desktop_playback
 from support.ledger import fresh_ledger
 from support.native_stream import playback_module, link_directory
 
@@ -269,7 +269,7 @@ class Collection(unittest.TestCase):
 
 
 class CollectionPage(unittest.TestCase):
-    @windows_ledger_roots
+    @desktop_playback
     def test_original_scraping_and_detail_pages_reuse_a_verified_cover_and_local_sample_gallery(self):
         from types import SimpleNamespace
         import time

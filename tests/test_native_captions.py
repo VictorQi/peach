@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from peach import native_stream, routes_subtitles, subtitles
-from support.conditions import windows_ledger_roots
+from support.conditions import desktop_playback
 from support.native_stream import playback_module, playback_sample
 
 
@@ -226,7 +226,7 @@ class CaptionTracks(unittest.TestCase):
 
 
 class OriginalCaptionPlayer(unittest.TestCase):
-    @windows_ledger_roots
+    @desktop_playback
     def test_import_shift_close_and_restore_in_original_player(self):
         server, movie = playback_sample(self)
         server.visit('captions', released=movie)

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from peach import mp4index, native_stream, segments, transcodes
-from support.conditions import windows_ledger_roots
+from support.conditions import desktop_playback
 from support.native_stream import playback_module, playback_sample
 
 
@@ -594,7 +594,7 @@ class GeneratedSegments(unittest.IsolatedAsyncioTestCase):
 
 
 class OriginalHlsPlayer(unittest.TestCase):
-    @windows_ledger_roots
+    @desktop_playback
     def test_incompatible_movie_transcodes_seeks_and_resumes_then_releases_the_session(self):
         server, movie = playback_sample(self, transcode=True)
         server.visit('hls', released=movie)

@@ -29,7 +29,16 @@ def audit_binary(path: Path, architecture: str) -> None:
     # Xcode 16 的 lipo 要求输入文件写在操作之前，旧版两种顺序都接受。
     subprocess.run(["lipo", str(path), "-verify_arch", architecture], check=True)
     output = subprocess.check_output(["otool", "-L", str(path)], text=True, encoding="utf-8")
-    for line in output.splitlines()[1:]:
+    dependencies = output.splitlines()[1:]
+    if path.suffix == ".dylib":
+        # otool -L 的首行条目是库自己的 LC_ID_DYLIB。只排除已核对的这一条。
+        identity = subprocess.check_output(["otool", "-D", str(path)], text=True, encoding="utf-8")
+        expected = f"@rpath/{path.name}"
+        if (identity.splitlines()[1:] != [expected] or not dependencies
+                or dependencies[0].strip().split(" (", 1)[0] != expected):
+            raise ValueError(t("build_macos_media.nonSystemLibrary", library=path.name))
+        dependencies = dependencies[1:]
+    for line in dependencies:
         dependency = line.strip().split(" (", 1)[0]
         if not dependency.startswith(("/usr/lib/", "/System/Library/")):
             raise ValueError(t("build_macos_media.nonSystemLibrary", library=dependency))

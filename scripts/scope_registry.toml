@@ -10,6 +10,9 @@ checks = [
 ]
 follow = ["test_follow*.py", "test_http.py", "test_migrations.py", "test_wants_web.py"]
 catalog = [
+    "test_native_catalog.py", "test_native_directory.py", "test_native_edit.py", "test_native_entities.py",
+    "test_native_indexes.py", "test_native_lists.py", "test_native_personal.py", "test_native_relations.py",
+    "test_native_stats.py", "test_native_tags.py", "test_native_taste.py", "test_native_versions.py",
     "test_ad_judgement.py", "test_junk_visual.py", "test_composite_name_split.py", "test_media_libraries.py",
     "test_media_folders.py", "test_content_region.py", "test_performer_delete.py", "test_entity_batch.py",
     "test_duplicate_identity_merge.py", "test_entity_classification.py", "test_company_profiles.py",
@@ -35,6 +38,9 @@ media = [
     "test_task_control.py", "test_task_resources.py", "test_resource_platform.py", "test_face_models.py",
     "test_frame_capture.py", "test_timeline_sheets.py", "test_processing_control.py",
     "test_native_media.py", "test_native_stream.py", "test_native_picture.py", "test_native_portrait.py", "test_native_playback.py", "test_native_captions.py",
+    "test_native_loudness.py", "test_native_player_files.py", "test_native_players.py", "test_native_resume.py",
+    "test_native_timeline.py", "test_native_user_cover.py", "test_native_repair.py", "test_native_jobs.py",
+    "test_native_folders.py", "test_native_folder_save.py", "test_native_scan.py",
     "test_processing_traffic.py", "test_processing_inventory.py", "test_web_timeline_thumbnails.py",
     "test_timeline_sources.py", "test_bif.py", "test_interaction.py", "test_media.py", "test_mp4repair.py",
     "test_mp4recover.py", "test_web_media_repair.py", "test_previews.py", "test_preview_transport.py",
@@ -48,6 +54,7 @@ sync = [
     "test_runtime_prepare.py", "test_listening.py", "test_desktop_alerts.py",
 ]
 metadata = [
+    "test_native_avatarpick.py", "test_native_scrape.py", "test_native_sidecar.py",
     "test_junk_visual.py", "test_custom_metadata.py", "test_scraping_access.py", "test_browser_transport.py", "test_metadata*.py",
     "test_follow_source_browser_login.py",
     "test_genre_taxonomy.py", "test_processing_control.py", "test_processing_traffic.py",
@@ -73,6 +80,7 @@ metadata = [
     "test_label_maker.py", "test_seed_pack.py", "test_seed_followup.py", "test_seed_corrections.py", "test_seed_contributions.py",
 ]
 tooling = [
+    "test_native_cleanup.py", "test_native_maintenance.py", "test_native_organize.py",
     "test_scripts.py", "test_trash_junk.py", "test_auth.py", "test_access.py", "test_cli.py",
     "test_server.py", "test_diagnostics.py", "test_error_reporting.py", "test_remote_reporting.py", "test_feedback.py",
     "test_reporting_*.py", "test_library_sharing.py", "test_research_archive.py",
@@ -160,6 +168,7 @@ follow = [
 [auto_scope_files]
 "frontend/e2e/native-media.ts" = ["media", "web"]
 "scripts/build_native_media.ps1" = ["media", "packaging", "tooling"]
+"scripts/build_native_media.py" = ["media", "packaging", "tooling"]
 "src/peach/native_media.py" = ["media", "metadata", "web"]
 "src/peach/native_stream.py" = ["media", "web"]
 "src/peach/picture.py" = ["media", "metadata", "web"]

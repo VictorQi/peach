@@ -89,6 +89,7 @@ def build(destination: Path, *, dmg: bool = True, target_arch: str | None = None
     from write_reporting_config import reporting_config, write as write_reporting_config
     reporting_config(require=require_reporting)
     from build_macos_app import build_frontend_bundles
+    from build_native_media import build as build_native_media
     from media_tool_bundle import validate
     from build_macos_media import audit_binary
     from fetch_cloudflared_macos import validate as validate_cloudflared
@@ -108,6 +109,7 @@ def build(destination: Path, *, dmg: bool = True, target_arch: str | None = None
     sparkle = media_root / "sparkle"
     validate_sparkle(sparkle)
     work = ROOT / "build" / "macos-standalone" / architecture
+    native = build_native_media(work / "native")
     amane_runtime = work / "amane-runtime"
     build_amane_runtime(amane_runtime, work=work / "amane-build")
     # 人脸模型在 PyInstaller 之前取齐并校验，网络不通时尽早失败。
@@ -136,6 +138,7 @@ def build(destination: Path, *, dmg: bool = True, target_arch: str | None = None
     ], check=True, cwd=ROOT, env={**os.environ, "PEACH_MACOS_BUILD_INFO": str(work / "build-info.json"),
                                 "PEACH_MACOS_REPORTING_CONFIG": str(reporting),
                                 "PEACH_MACOS_AMANE_RUNTIME": str(amane_runtime),
+                                "PEACH_MACOS_NATIVE": str(native),
                                 "PEACH_MACOS_TARGET_ARCH": architecture})
     app = destination / "Peach.app"
     verify_amane_runtime(app / "Contents/Frameworks/tools/amane-runtime")

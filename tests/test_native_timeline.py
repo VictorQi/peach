@@ -10,7 +10,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from peach import bif, native_stream, timeline_sources as sources
-from support.conditions import windows_ledger_roots
+from support.conditions import desktop_playback
 from support.native_stream import link_directory, playback_module, playback_sample
 
 
@@ -258,7 +258,7 @@ class GeneratedSheets(unittest.TestCase):
 
 
 class OriginalTimelinePlayer(unittest.TestCase):
-    @windows_ledger_roots
+    @desktop_playback
     def test_hover_then_move_off_before_the_frame_arrives_and_scrub_in_both_directions(self):
         server, movie = playback_sample(self)
         image = movie.with_name('preview.png')
