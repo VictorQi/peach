@@ -1184,6 +1184,12 @@ def _titled_release_code(stem: str) -> str | None:
     片名里的 `Rena n1042 clip`、`Part 18` 不是番号。中日文（`【中文字幕】`、女优名）
     不成段，画质词跳过去接着看。
     """
+    # 片名可以重复主编号或包含卷标。出现另一个明确的发行编号时，交给用户判定。
+    identities = {release_identity(token) for token in _INLINE_STUDIO_CODE.findall(stem)
+                  if token.split('-', 1)[0].upper() not in {'CD', 'DVD', 'VOL', 'DISC', 'DISK', 'HD', 'FHD'}
+                  and is_jav_code(token)}
+    if len(identities) > 1:
+        return None
     fc2 = _FC2_IN_TITLE.search(stem)
     if fc2:
         return normalise_code_key(f"FC2-PPV-{fc2.group(1)}")

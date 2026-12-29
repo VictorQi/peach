@@ -12,6 +12,7 @@ mod organize;
 mod personal;
 mod player;
 mod relations;
+mod release;
 mod repair;
 mod resume;
 mod review;
@@ -550,6 +551,22 @@ mod _peach_native {
     use super::relations::edit_revert;
     #[pymodule_export]
     use super::relations::edit_roster;
+    #[pymodule_export]
+    use super::release::release_alias;
+    #[pymodule_export]
+    use super::release::release_avbase;
+    #[pymodule_export]
+    use super::release::release_cids;
+    #[pymodule_export]
+    use super::release::release_content;
+    #[pymodule_export]
+    use super::release::release_dmm;
+    #[pymodule_export]
+    use super::release::release_fc2;
+    #[pymodule_export]
+    use super::release::release_filename;
+    #[pymodule_export]
+    use super::release::release_product;
     #[pymodule_export]
     use super::repair::repair_acceptable;
     #[pymodule_export]

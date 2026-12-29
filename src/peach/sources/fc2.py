@@ -24,6 +24,7 @@ import urllib.parse
 
 from bs4 import BeautifulSoup
 
+from .. import native_stream
 from ..source_page_words import FC2_SOLD_ON
 from .base import FailureReason, Page, Session, SiteConfig, SiteRecord, SiteSource, SourceFailure
 
@@ -60,7 +61,10 @@ _NO_IMAGE = re.compile(r"/no-image\.\w+$", re.I)
 
 def video_id(code: str) -> str:
     """账本番号 → 商品号。认不出来的回空串，由调用方决定怎么处置。"""
-    found = _VIDEO_ID.match(str(code or "").strip())
+    raw = str(code or "").strip()
+    if module := native_stream.extension():
+        return module.release_fc2(raw) or ""
+    found = _VIDEO_ID.match(raw) if raw.isascii() else None
     return found.group(1) if found else ""
 
 

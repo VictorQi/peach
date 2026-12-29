@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 //! Source order, collection limits and gallery writes. No credentials or I/O.
+pub mod release;
 use std::collections::HashSet;
 
 /// Only presence flags cross the host boundary. No stored account material is passed in.

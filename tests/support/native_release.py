@@ -1,0 +1,79 @@
+"""只在隔离浏览器子进程中把资料请求送到本轮的回环替身。"""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import threading
+from unittest.mock import patch
+from urllib.parse import urlsplit
+import urllib.request
+
+
+def install_catalog(port):
+    from peach import library_processing
+    from peach.http import HttpResponse
+
+    class Transport:
+        def __call__(self, request, timeout, limit):
+            url = urlsplit(request.url)
+            if request.method != 'GET' or url.hostname != 'www.avbase.net' or url.path != '/works':
+                raise AssertionError('unexpected source')
+            address = f'http://127.0.0.1:{port}/works?{url.query}'
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(address, timeout=min(timeout, 5)) as response:
+                return HttpResponse(response.status, {}, response.read(limit), request.url)
+
+        def close(self):
+            pass
+
+    original = library_processing.process_library
+
+    def collect(*args, **kwargs):
+        return original(*args, **{**kwargs, 'route_overrides': {'amateur': ('avbase',)}})
+
+    library_processing.process_library = collect
+    library_processing.SourceBudget.transport = lambda *_args, **_kwargs: Transport()
+
+
+@contextmanager
+def catalog_server(pages):
+    from tests import test_web_e2e
+
+    paths = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            paths.append(self.path)
+            data = pages.get(self.path)
+            if data is None:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, _format, *_args):
+            pass
+
+    offline = test_web_e2e.offline_environment
+
+    def isolated(root, proxy, **options):
+        env = offline(root, proxy, **options)
+        env['PYTHONPATH'] += os.pathsep + str(Path(__file__).resolve().parents[1])
+        site = root / 'offline-site' / 'sitecustomize.py'
+        with site.open('a', encoding='utf-8') as script:
+            script.write(f'\nfrom support.native_release import install_catalog\ninstall_catalog({server.server_port})\n')
+        return env
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(test_web_e2e, 'offline_environment', isolated):
+                yield paths
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+            if thread.is_alive():
+                raise AssertionError('test catalog did not stop')

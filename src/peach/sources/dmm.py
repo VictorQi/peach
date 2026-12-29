@@ -35,8 +35,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
-from ..metadata import identifies_code
-from ..catalog_rules import normalise_code_key
+from .. import native_stream
+from ..release_codes import content_matches
+from ..catalog_rules import SHORT_SERIAL_PREFIXES, code_serial_pattern, normalise_code_key
 from ..social_links import name_key
 from .base import FailureReason, Page, Session, SiteConfig, SiteRecord, SiteSource, SourceFailure
 
@@ -131,36 +132,54 @@ def code_from_cid(value: str) -> str:
 
 def code_parts(code: str) -> tuple[str, str, str] | None:
     """番号拆成（数字前缀，字母段，序号及尾字母），例如 `DANDY-851C` → `('', 'DANDY', '851C')`。"""
-    matched = _CODE.match(str(code or "").strip().upper())
+    raw = str(code or "").strip().upper()
+    if module := native_stream.extension():
+        parts = module.release_dmm(raw)
+        return parts[:3] if parts else None
+    matched = _CODE.match(raw) if raw.isascii() else None
     return (matched.group(1) or "", matched.group(2), matched.group(3) + matched.group(4)) if matched else None
 
 
 def guessed_cid(code: str) -> str:
-    """按 DMM 最常见的编法猜 cid：字母小写，数字补到五位。猜不出交空串。"""
+    """DMM 商品号使用小写字母，序号补到五位，已登记的独立短号保留位数。"""
+    if module := native_stream.extension():
+        parts = module.release_dmm(str(code or "").strip().upper())
+        return parts[3] if parts else ""
     parts = code_parts(code)
     if not parts:
         return ""
     digits, letters, number = parts
     serial = re.fullmatch(r"(\d+)([A-Z]*)", number)
-    return f"{digits}{letters.lower()}{int(serial.group(1)):05d}{serial.group(2).lower()}"
+    raw = serial.group(1)
+    padded = raw if letters in SHORT_SERIAL_PREFIXES and len(raw) < 3 else raw.zfill(5)
+    return f"{digits}{letters.lower()}{padded}{serial.group(2).lower()}"
 
 
 def matching_cids(code: str, cids) -> list[str]:
     """搜索结果里字母段与数字都对得上这个番号的 cid，不带后缀的排前面，顺序其余照搜索结果。"""
+    if module := native_stream.extension():
+        values = [str(cid or "") for cid in cids]
+        return [values[i] for i in module.release_cids(str(code or "").strip().upper(), values)]
     parts = code_parts(code)
     if not parts:
         return []
     digits, letters, number = parts
     serial = re.fullmatch(r"(\d+)([A-Z]*)", number)
-    found = []
+    pattern = code_serial_pattern(letters, serial.group(1))
+    found, seen = [], set()
     for cid in cids:
         text = str(cid or "").lower()
+        if not text.isascii() or len(text) > 128 or text in seen:
+            continue
+        seen.add(text)
         matched = _CID.match(text)
-        if not matched or matched.group(1) != letters.lower() or int(matched.group(2)) != int(serial.group(1)):
+        if not matched or matched.group(1) != letters.lower():
+            continue
+        if not re.fullmatch(pattern, matched.group(2)):
             continue
         if serial.group(2) and matched.group(3) != serial.group(2).lower():
             continue
-        if digits and not text.startswith(digits):
+        if digits and text[:matched.start(1)] != digits:
             continue
         found.append((bool(matched.group(3)), str(cid)))
     return [cid for _, cid in sorted(found, key=lambda item: item[0])]
@@ -249,7 +268,9 @@ class DmmSource(SiteSource):
     def identified(self, code: str, cid: str, *, session: Session) -> dict | None:
         """取这个 cid 的资料，并核它就是这个番号；不是的按没有交 None，让调用方接着试下一个。"""
         item = self.content(cid, session=session)
-        if item is None or not identifies_code(code, {"content_id": item.get("id"), "id": item.get("makerContentId")}):
+        if item is None or str(item.get("id") or "").lower() != cid.lower():
+            return None
+        if not content_matches(code, item.get("id"), item.get("makerContentId")):
             return None
         return item
 
@@ -359,7 +380,7 @@ class DmmSource(SiteSource):
         guess = guessed_cid(code)
         item = self.identified(code, guess, session=session)
         if item is None:
-            for cid in [cid for cid in self.search(code, session=session) if cid != guess][:DETAIL_ATTEMPTS]:
+            for cid in [cid for cid in self.search(code, session=session) if cid.lower() != guess][:DETAIL_ATTEMPTS]:
                 item = self.identified(code, cid, session=session)
                 if item is not None:
                     break
@@ -375,7 +396,7 @@ class DmmSource(SiteSource):
         if not isinstance(item, dict) or not item.get("id"):
             raise SourceFailure(FailureReason.PARSE_ERROR, NOT_JSON)
         cid = str(item["id"])
-        if not identifies_code(code, {"content_id": cid, "id": item.get("makerContentId")}):
+        if not content_matches(code, item["id"], item.get("makerContentId")):
             raise SourceFailure(FailureReason.PARSE_ERROR, "errors.base.codeMismatch")
         name = lambda key: str((item.get(key) or {}).get("name") or "")
         rows = lambda key: [row for row in item.get(key) or [] if isinstance(row, dict) and row.get("name")]

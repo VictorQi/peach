@@ -3,7 +3,7 @@
 （2026-09-14 实测）`/works?q=<番号>` 是 Next.js 页，`__NEXT_DATA__` 里 `props.pageProps.works[]`
 就是命中的作品，每部带 `work_id`、日文 `title`、`actors[]`，以及它在各家店铺的商品 `products[]`
 （`source` 为 `fanza`、`duga` 等，各自给 `image_url`、`maker`、`label`、`series`、`date`、
-`iteminfo.director`）。一次请求就够，不必再进作品页。商品里可能混着收录这段内容的合集
+`iteminfo.director`）。通常只读一次搜索页。无结果或商品号不匹配时，最多换一个已核对的搜索词。商品里可能混着收录这段内容的合集
 （素人系常见），合集的标题和番号都对不上本作，按这两条筛掉。
 
 它不给时长，`runtime` 留空。拒绝访问时回的是 Cloudflare 验证页，状态码可能是 403，也可能是 200：
@@ -20,9 +20,10 @@ import json
 import re
 import urllib.parse
 
-from ..catalog_rules import same_release_code
+from ..catalog_rules import code_query_variants, same_release_code
 from ..jav_cover_fetch import THUMBNAIL, is_cross_product_cover
-from .. import interface_text
+from .. import interface_text, native_stream
+from ..release_codes import avbase_alias
 from ..metadata import identifies_code
 from .base import FailureReason, Page, Session, SiteConfig, SiteRecord, SiteSource, SourceFailure, challenge_page
 
@@ -60,7 +61,7 @@ def _named(value: object) -> str:
 def own_products(code: str, work: dict) -> list[dict]:
     """本作自己的商品条目，按 `PRODUCT_ORDER` 排。
 
-    商品号认得出这个番号的说了算，标题相等只是退路。AVBase 的作品标题取自名寄せ里的
+    无三位发行前缀时，商品号认得出这个番号的说了算，标题相等只是退路。AVBase 的作品标题取自名寄せ里的
     某一件商品，而那一件可能是收录本作的合集：259LUXU-1514 的作品标题就是 FANZA 合集
     `118sng013` 的『FIRST CLASS ファーストクラス File/006』，按标题相等收下它，片名、
     厂牌、系列和发行日就全成了那张合集的（正确的是 MGStage 那条『ラグジュTV 1485』，
@@ -74,14 +75,73 @@ def own_products(code: str, work: dict) -> list[dict]:
         title = str(work.get("title") or "").strip()
         named = [product for product in products
                  if str(product.get("title") or "").strip() == title]
+    return _rank_products(named)
+
+
+def _rank_products(products):
     rank = {source: index for index, source in enumerate(PRODUCT_ORDER)}
-    return sorted(named, key=lambda product: rank.get(product.get("source"), len(rank)))
+    return sorted(products, key=lambda product: rank.get(product.get("source"), len(rank)))
 
 
 def _covers(code: str, products: list[dict]) -> tuple[str, ...]:
     urls = (str(product.get("image_url") or "").strip() for product in products)
     return tuple(dict.fromkeys(url for url in urls if url.startswith("https://")
                                and not THUMBNAIL.search(url) and not is_cross_product_cover(code, url)))
+
+
+def _edition_selection(code, alias, works):
+    """作品号可省略发行前缀，商品号另作严格核对。多个命中不取首条。"""
+    equivalent = same_release_code(code, alias)
+    if module := native_stream.extension():
+        return module.release_avbase(code, equivalent, works)
+    series, serial = alias.split('-')
+    ids = {code, alias}
+    if len(serial) == 5:
+        ids.add(f'{series}-{serial[:3]}-{serial[3:]}')
+    hits = [i for i, (work, _) in enumerate(works) if work.upper() in ids]
+    if not hits:
+        return 'absent', None, []
+    if len(hits) > 1:
+        return 'ambiguous', None, []
+    allowed = {code}
+    if equivalent or code.startswith(('200GANA-', '300MIUM-')):
+        allowed.add(alias)
+    [index] = hits
+    products = [i for i, pid in enumerate(works[index][1]) if pid.upper() in allowed]
+    return ('found', index, products) if products else ('mismatch', None, [])
+
+
+def _pick_work(code, works):
+    alias = avbase_alias(code)
+    if not alias:
+        matched = [work for work in works if same_release_code(code, str(work.get('work_id') or ''))]
+        if not matched:
+            raise SourceFailure(FailureReason.NOT_FOUND, "errors.avbase.notFound")
+        if len(matched) == 1:
+            return matched[0], own_products(code, matched[0])
+        # 不同厂牌可能共用裸作品号。只有一个作品有独立匹配的商品时，才取该作品的这些商品。
+        proven = []
+        for work in matched:
+            verified = [p for p in work.get('products') or []
+                        if isinstance(p, dict) and same_release_code(code, str(p.get('product_id') or ''))]
+            if verified:
+                proven.append((work, _rank_products(verified)))
+        if len(proven) != 1:
+            raise SourceFailure(FailureReason.PARSE_ERROR, 'errors.base.codeMismatch', detail='ambiguous_release')
+        return proven[0]
+    candidates = []
+    for work in works:
+        products = work.get('products')
+        if not isinstance(products, list) or not all(isinstance(product, dict) for product in products):
+            raise SourceFailure(FailureReason.PARSE_ERROR, UNRECOGNISED_CODE)
+        candidates.append((str(work.get('work_id') or ''), [str(p.get('product_id') or '') for p in products]))
+    outcome, index, indices = _edition_selection(code, alias, candidates)
+    if outcome == 'absent':
+        raise SourceFailure(FailureReason.NOT_FOUND, "errors.avbase.notFound")
+    if outcome != 'found':
+        raise SourceFailure(FailureReason.PARSE_ERROR, 'errors.base.codeMismatch', detail=outcome)
+    selected = works[index]
+    return selected, _rank_products([selected['products'][i] for i in indices])
 
 
 class AVBaseSource(SiteSource):
@@ -97,27 +157,41 @@ class AVBaseSource(SiteSource):
     def fetch(self, code: str, *, session: Session) -> Page:
         return session.get(self.search_url(code), config=self.config)
 
+    def query(self, code: str, *, session: Session) -> SiteRecord:
+        try:
+            return super().query(code, session=session)
+        except SourceFailure as failure:
+            # 只改搜索词，沿用原始商品号、来源限速和本次截止时间。
+            if failure.reason != FailureReason.NOT_FOUND and failure.detail != 'mismatch':
+                raise
+            alternate = avbase_alias(code)
+            if not alternate:
+                # 从裸号起步时，只能补已有等价证据的发行前缀。
+                forms = code_query_variants(code)
+                if len(forms) != 2 or not same_release_code(*forms):
+                    raise
+                alternate = forms[1]
+        with self.holding(session):
+            return self.parse(self.fetch(alternate, session=session), code)
+
     def parse(self, page: Page, code: str) -> SiteRecord:
         text = page.text
+        if challenge_page(text):
+            raise SourceFailure(FailureReason.CLOUDFLARE_CHALLENGE, UNRECOGNISED_CODE)
         found = _NEXT_DATA.search(text)
         try:
             props = json.loads(found.group(1))["props"]["pageProps"] if found else None
         except (ValueError, KeyError, TypeError):
             props = None
-        if not isinstance(props, dict):
-            reason = FailureReason.CLOUDFLARE_CHALLENGE if challenge_page(text) else FailureReason.PARSE_ERROR
-            raise SourceFailure(reason, UNRECOGNISED_CODE)
-        works = [work for work in props.get("works") or []
-                 if isinstance(work, dict) and same_release_code(code, str(work.get("work_id") or ""))]
-        if not works:
-            raise SourceFailure(FailureReason.NOT_FOUND, "errors.avbase.notFound")
-        work = works[0]
-        products = own_products(code, work)
+        if (not isinstance(props, dict) or not isinstance(props.get("works"), list)
+                or not all(isinstance(work, dict) for work in props["works"])):
+            raise SourceFailure(FailureReason.PARSE_ERROR, UNRECOGNISED_CODE)
+        work, products = _pick_work(code, props["works"])
         first = lambda pick: next((value for value in map(pick, products) if value), "")
         info = lambda key: lambda product: str((product.get("iteminfo") or {}).get(key) or "").strip()
         return SiteRecord(
             source=self.config.name, provenance=self.config.provider,
-            code=str(work.get("work_id") or code), source_url=self.work_url(work),
+            code=code if avbase_alias(code) else str(work.get("work_id") or code), source_url=self.work_url(work),
             title=first(lambda product: str(product.get("title") or "").strip())
             or str(work.get("title") or "").strip(),
             performers=tuple({"japanese_name": _named(actor)} for actor in work.get("actors") or [] if _named(actor)),
