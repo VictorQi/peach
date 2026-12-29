@@ -751,7 +751,9 @@ def _ask_stage(adapter, *, query: str, variants, stage: str, members, args, heal
                 payload = None if error is not None else payload
             if payload is not None and attempt != query:
                 log("scrape_codes.logMatchedVariant", query=query, source=source, attempt=attempt)
-            if payload is None and error is not None and not (
+            # 正式 AVBase 查询在同一预算内已经核对过短号。不要用短号重新建立发行身份。
+            handled = source == 'avbase' and isinstance(adapter, ChainAdapter)
+            if not handled and payload is None and error is not None and not (
                     error.retryable or error.kind == AUTH_ERROR_KIND
                     or error.status_code in BLOCKING_STATUS_CODES):
                 pending.append(source)

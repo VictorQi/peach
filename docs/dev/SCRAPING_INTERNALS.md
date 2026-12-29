@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/SCRAPING_INTERNALS.md sha256:4519feef079e -->
+<!-- translated-from: docs/zh-CN/dev/SCRAPING_INTERNALS.md sha256:8e71f1478409 -->
 
 # How the source chain works
 
@@ -30,6 +30,21 @@ Rules:
 - **The three studio sites are asked only about their own codes.** Prestige, FALENO, and DAHLIA send a request for any code, so a site is asked only when the letter prefix is in `MAKER_EVIDENCE`, or the ledger label and path name that studio. Once one of them recognizes the code, `makers` isn't asked. `makers` routes by amane's built-in studio table; when the prefix isn't in the table, the bridge makes zero HTTP requests and costs only one subprocess.
 - **Domestic Chinese and Western releases go to `other`.** Western publishers have separate fetching entry points (Vixen Media Group, StashDB, ThePornDB) and don't use this table.
 - The chain choices draw on amane's `docs/dev/content-routes.md`, with the evidence registered as `amane-content-routes` in `docs/reference-sources.json`. Each site has exactly one owner ([ADR-0048](../adr/0048-each-site-has-one-owner-amane-makers-in-official-stage.md)); sites in the upstream table that Peach hasn't integrated aren't written in as placeholders.
+
+## File names, release codes and site product IDs
+
+The file `865TEST-03201-javgg.net.mp4` has the ledger key `865TEST-3201`. An AVBase request can retain the original product ID `865TEST-03201` only when the complete filename resolves to that ledger key. Manual changes, conflicting codes and paths supplied as file names prevent reuse of those digits. Custom filename rules remain first. Only the site-specific lookup value leaves the host.
+
+| Source | Request and response checks |
+| --- | --- |
+| AVBase | Try the full three-digit issuer prefix first. Only an empty or mismatched result permits a single shorter query. Adding a prefix to a bare code requires a verified equivalence. Both requests share the source interval and deadline. Refusal, throttling, a challenge, a parse failure or ambiguity stops the search. |
+| DMM | Try a lowercase content ID, normally padding to five digits while retaining issuer and suffix. Keep `MCDV-24` and `MCDV-024` distinct. Deduplicate search hits, skip the first guess and check up to two distinct details against their content and publisher IDs. |
+| r18.dev | Start with `dvd_id`. Check the returned `content_id` and any DVD number before requesting the Japanese view. Both responses must carry the same content ID. |
+| FC2 | Use the numeric article ID. A split file suffix cannot identify the whole product. |
+
+The AVBase work ID `TEST-032-01` can locate a volume, but it needs product `865TEST-03201`. Neither `865TEST-3201` nor the adjacent volume `865TEST-03202` qualifies. Only one work may match. Short product IDs require known equivalent spellings or the AVBase-specific `200GANA` and `300MIUM` rules. Searching for `NTR-123` can locate `348NTR-123`, but a bare product ID or a matching title alone is insufficient.
+
+Task caches, persisted evidence and misses distinguish the full product ID for the source. Batch collection shares the site parser’s query limit. See `tests/test_native_release_codes.py` for the original page and loopback checks.
 
 ## Records that never enter scraping
 

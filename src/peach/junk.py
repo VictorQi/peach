@@ -13,7 +13,7 @@ from pathlib import PureWindowsPath
 from . import interface_text
 from .catalog_rules import (
     FC2_BONUS_PREFIX, _jav_code_pattern, fc2_collection_label, is_jav_code, promo_free_key,
-    release_code_from_filename, without_store_prefix,
+    release_code_from_filename, strip_promo_markers, without_store_prefix,
 )
 from .junk_words import (AD_BRAND, AD_BRAND_FORM, AD_DIR_BRAND_MEDIA, AD_DIR_FORM, PAGE_PROMO_CLAIM, PART_MARK,
                          PROMO_FILLER, PROMO_PHRASE)
@@ -895,6 +895,11 @@ def _can_isolate(connection, current, evidence, holders, confirmed) -> bool:
     if current['medium'] == 'video' and not confirmed and (current['duration'] is None or current['duration'] <= 0):
         return False
     stem = PureWindowsPath(current['name'] or current['path'] or '').stem
+    # 域名字符集也包含连字符。整段匹配会把「完整番号-站名.net」的番号一并吞掉。
+    # 只保护去掉边缘水印后独立成立的番号，单独的域名仍按原证据处理。
+    unmarked = strip_promo_markers(stem)
+    if current['medium'] == 'video' and unmarked != stem and is_jav_code(unmarked):
+        return False
     identity = PART_MARK.sub('', PROMO_DOMAIN.sub('', stem)).strip('@._- ')
     return not (current['medium'] == 'video' and release_code_from_filename(identity))
 

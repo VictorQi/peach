@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:4fa9ee1ebbd1 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:2af528fdce98 -->
 
 # Peach Native migration matrix
 
@@ -177,6 +177,12 @@ The transitional Python host owns login, command types, local profile selection,
 ## Providers, verified covers and sample images
 
 `peach-scrape` filters the configured provider chain, groups collection stages and preserves field-specific evidence priority, display order and stable ties. Rust handles request budgets, cooldowns, redirect header filtering, retry selection, cover comparisons and the 24-hour reuse decision. A single SQL statement fills an empty gallery as a group inside the caller’s transaction. Truncated images are rejected and deferred requests remain retryable. Only credential presence flags enter the public status projection. Python retains transport, provider parsers, credential storage, scheduling, studio recognition and cache management. The native image module verifies the downloaded bytes.
+
+### File names and split products
+
+The original metadata action keeps the Windows path and filename of a synthetic release with a site watermark. It selects the correct product even when a different volume ranks first. `peach-scrape` parses complete standard codes, checks leading zeroes and AVBase work and product IDs, generates DMM queries, deduplicates results, extracts numeric FC2 IDs and checks standard content IDs. Alternate queries share the same budget. Repeated collection and restart reuse evidence for the same product.
+
+Python retains custom rules, special identifiers, ledger normalization, source routing, requests, page decoding, evidence files and transactions. Verification used a loopback site and isolated synthetic data. Restoring the previous host and extension requires no ledger changes. See [site product IDs](SCRAPING_INTERNALS.md#file-names-release-codes-and-site-product-ids).
 
 ## Portrait selection and alias review
 

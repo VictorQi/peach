@@ -68,7 +68,7 @@ try {
     await chooseAvatar();
   } else if (action.startsWith('source-')) {
     await sourceCollection();
-  } else if (action.startsWith('scan-nfo')) {
+  } else if (action.startsWith('scan-nfo') || action === 'scan-release-online') {
     await collectSidecar();
   } else if (action.startsWith('scan-')) {
     await scanFolder();
@@ -1143,6 +1143,36 @@ async function collectSidecar() {
   const { items } = await (await home).json();
   assert.equal(items.length, 1);
   assert.equal(items[0].id, 1);
+  if (action === 'scan-release-online') {
+    assert.equal(items[0].code, '865TEST-3201');
+    assert.equal(items[0].catalog_title, '灯塔记录');
+    assert.equal(items[0].studio, 'Test Studio');
+    const result = page.locator('#grid [data-media-card]').filter({ hasText: '灯塔记录' });
+    await result.waitFor({ timeout: 10_000 });
+    assert.match(await result.innerText(), /865TEST-3201/);
+    assert.doesNotMatch(await result.innerText(), /错误分卷|03202/);
+    await page.screenshot({ path: join(artifacts, 'release-online.png') });
+    return;
+  }
+  if (action === 'scan-nfo-release') {
+    assert.equal(items[0].code, '865TEST-3201');
+    assert.equal(items[0].catalog_title, '灯塔记录');
+    const card = page.locator('#grid [data-media-card]').filter({ hasText: '865TEST-03201-javgg.net.mp4' });
+    await card.waitFor();
+    const open = card.getByRole('button', { name: '打开 865TEST-03201-javgg.net.mp4详情' });
+    await open.press('Enter');
+    await page.locator('#stage [data-item-edit-open]').click();
+    const editor = page.locator('[data-item-edit-dialog]');
+    assert.equal(await editor.locator('[data-edit-row="title"] input').inputValue(), '灯塔记录');
+    await page.screenshot({ path: join(artifacts, 'release-code.png') });
+    await page.keyboard.press('Escape');
+    await editor.waitFor({ state: 'detached' });
+    await closePlayback();
+    await card.getByRole('button', { name: '865TEST-03201-javgg.net.mp4', exact: true }).click();
+    await page.locator('#stage [data-item-edit-open]').waitFor();
+    await closePlayback();
+    return;
+  }
   if (action === 'scan-nfo-uncoded') {
     assert.equal(items[0].catalog_title, null);
     const card = page.locator('#grid [data-media-card]').filter({ hasText: 'fourthmovie.mp4' });
@@ -1185,7 +1215,7 @@ async function collectSidecar() {
 }
 
 async function scanFolder() {
-  const metadata = action.startsWith('scan-nfo');
+  const metadata = action.startsWith('scan-nfo') || action === 'scan-release-online';
   const incremental = !metadata && action !== 'scan-full';
   const card = page.getByRole('region', { name: '扫描与采集', exact: true });
   await card.getByRole('button', { name: '更多同步方式', exact: true }).click();

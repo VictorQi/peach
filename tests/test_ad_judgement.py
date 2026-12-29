@@ -467,6 +467,16 @@ class ResourceJunkQueueTests(unittest.TestCase):
         self.assertEqual(q_ads(self.contract)["items"], [])
         self.assertEqual(junk.isolate(self.db_path, asset_ids=range(700, 704))['isolated'], 0)
 
+    def test_a_watermark_after_a_full_release_cannot_hide_the_number_during_isolation(self):
+        names = ("865TEST-03201-javgg.net.mp4", "200GANA-98761-javgg.net.mp4", "example.com.mp4")
+        for asset_id, name in enumerate(names, 720):
+            self.add(asset_id, "local", "B:\\Media\\" + name, "video", 5 * 1024**2, 12)
+        outcome = junk.isolate(self.db_path, asset_ids=range(720, 723))
+        self.assertEqual(outcome['ids'], [722])
+        with self.contract.read_connection() as db:
+            self.assertEqual([row[0] for row in db.execute('SELECT disposal FROM asset ORDER BY id')],
+                             [None, None, 'trash'])
+
     def test_numbered_source_watermarks_only_enter_review(self):
         for asset_id, name in enumerate(("【来源站example.com】1", "[example.com]84 (2)"), 710):
             self.add(asset_id, "115", "B:\\短片\\" + name + ".mp4", "video", 5 * 1024**2, 10)

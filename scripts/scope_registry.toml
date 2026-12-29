@@ -55,6 +55,7 @@ sync = [
     "test_runtime_prepare.py", "test_listening.py", "test_desktop_alerts.py",
 ]
 metadata = [
+    "test_native_release_codes.py",
     "test_native_sharing.py", "test_native_avatarpick.py", "test_native_scrape.py", "test_native_sidecar.py",
     "test_junk_visual.py", "test_custom_metadata.py", "test_scraping_access.py", "test_browser_transport.py", "test_metadata*.py",
     "test_follow_source_browser_login.py",
@@ -175,6 +176,7 @@ follow = [
 "src/peach/picture.py" = ["media", "metadata", "web"]
 "src/peach/images.py" = ["media", "metadata", "web"]
 "tests/support/native_stream.py" = ["media", "web"]
+"tests/support/native_release.py" = ["metadata", "web"]
 # 升级补修与派生产物的规则版本：没有同名测试，消费者互相导入，按名字和导入者都推不出域。
 # 取直接读它们的测试与补修模块所在的域。
 "src/peach/upgrade_rules.py" = ["catalog", "media", "metadata", "tooling", "web"]
@@ -250,6 +252,7 @@ follow = [
 "src/peach/genre_taxonomy.py" = ["metadata", "catalog", "web"]
 # 标签词表是 genre 投影的落点，复核页与目录页也按它筛选。
 "src/peach/catalog_rules.py" = ["metadata", "catalog", "web"]
+"src/peach/release_codes.py" = ["metadata", "catalog", "web", "tooling"]
 # 内容数据模块与带 code 的原句（ADR-0159）：没有自己的测试文件，域取直接用它们的那些模块。
 # 账本取值、文件名原词与 `Said` 散在扫描、采集、关注、下载与页面各处，几乎每个域都有读者。
 "src/peach/catalog_vocabulary.py" = ["follow", "catalog", "media", "sync", "metadata", "tooling", "web", "core"]

@@ -6,7 +6,8 @@ import re
 import xml.etree.ElementTree as ET
 
 from . import native_stream
-from .catalog_rules import release_code_from_filename, release_code_from_text, same_release_code
+from .catalog_rules import release_code_from_text, same_release_code
+from .release_codes import release_code_from_filename
 from .scan import VIDEO
 from .user_messages import UserValueError
 

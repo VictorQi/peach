@@ -25,7 +25,8 @@ from filelock import FileLock, Timeout
 from PIL import Image
 
 from .catalog_rules import (JAPAN_REGION, compile_code_patterns, is_jav_code, is_local_extra, normalise_code_key,
-                            release_code_from_filename, same_release_code, scrapes_as_jav)
+                            same_release_code, scrapes_as_jav)
+from .release_codes import avbase_product_code, release_code_from_filename
 from .catalog_vocabulary import PERFORMER_TAG_PREFIX
 from .field_owners import SCAN_FILENAME, write_owned_fields
 from .profiles import read_settings
@@ -567,6 +568,11 @@ class _BudgetedPages:
         return self.pages.get(url)
 
 
+def _source_key(source, code, avbase_code):
+    """搜索词可以换成短号，站点证据和空结果始终按完整商品号隔离。"""
+    return avbase_code if source == 'avbase' and avbase_code else code
+
+
 class LibraryMetadataProvider:
     """来源链各档的入口：按来源配置的传输，站经 `sources.SITE_SOURCES` 问（`site`），封面走 `cover`。
 
@@ -698,7 +704,8 @@ class LibraryMetadataProvider:
             return SourcePaused(*said)
         return Unavailable(*said)
 
-    def community(self, code, *, deadline=None, route=None, known=(), absent=(), received=lambda found: None):
+    def community(self, code, *, deadline=None, route=None, known=(), absent=(), received=lambda found: None,
+                  avbase_code=None):
         """官方渠道落空时问综合索引那一档，返回 `[(来源, 资料)]`。
 
         问哪几家按 `community_catalog.community_sources_for`，它转手问
@@ -714,30 +721,31 @@ class LibraryMetadataProvider:
         from .community_catalog import community_sources_for
         have = dict(known)
         cache = self.__dict__.setdefault('_community', {})
-        if code not in cache:
+        key = (code, avbase_code or code)
+        if key not in cache:
             asked = [source for source in community_sources_for(code, route=route)
                      if source not in have and source not in absent]
-            cache[code] = self._ask_community(code, asked, deadline, received)
-        if isinstance(cache[code], Exception):
+            cache[key] = self._ask_community(code, asked, deadline, received, avbase_code)
+        if isinstance(cache[key], Exception):
             if have:
                 return list(have.items())
-            raise _again(cache[code])
-        return [*have.items(), *((source, payload) for source, payload in cache[code] if source not in have)]
+            raise _again(cache[key])
+        return [*have.items(), *((source, payload) for source, payload in cache[key] if source not in have)]
 
-    def community_problems(self, code):
+    def community_problems(self, code, avbase_code=None):
         """`community` 问这个番号时没问成的几家 `[(原因, 是否冷却)]`，别的几家照常答上时也留着。
 
         封面那一步据此不下「没有」的结论（#342）：JavBus 断线、javdb 答上时，只剩 javdb 带水印的那张，
         印证不了也用不了，可 JavBus 那张下次可能就取到了。"""
-        return list(self.__dict__.get('_community_problems', {}).get(code, ()))
+        return list(self.__dict__.get('_community_problems', {}).get((code, avbase_code or code), ()))
 
-    def _ask_community(self, code, sources, deadline, received):
+    def _ask_community(self, code, sources, deadline, received, avbase_code):
         """逐家问 `sources`，交出答上的 `[(来源, 资料)]`，或一个待缓存再抛的异常（见 `community`）。"""
         found, problems, said_no = [], [], []
-        self.__dict__.setdefault('_community_problems', {})[code] = problems
+        self.__dict__.setdefault('_community_problems', {})[code, avbase_code or code] = problems
         for source in sources:
             try:
-                payload = self.site(source, code, deadline=deadline)
+                payload = self.site(source, _source_key(source, code, avbase_code), deadline=deadline)
             except DeadlineExceeded:
                 if found:
                     return found
@@ -1009,10 +1017,12 @@ class LibraryMetadataProvider:
         chosen = official
         if official is None or official[1][0] < MIN_WIDTH:
             try:
+                product = avbase_product_code(code, evidence[1] if len(evidence) > 1 else None)
                 answers = self.community(code, deadline=_extended(deadline, self.excused - mark), absent=absent,
+                                         avbase_code=product,
                                          known=[(name, payload) for name, payload in snapshots
                                                 if name in metadata_routes.COMMUNITY_STAGE])
-                problems += self.community_problems(code)
+                problems += self.community_problems(code, product)
                 *picked, verified_by = verified_cover(self.transport, code, answers,
                                                       reference=official, siblings=siblings if official else (),
                                                       deadline=_extended(deadline, self.excused - mark),
@@ -1928,8 +1938,9 @@ class _MissCache:
 class _MetadataResults:
     """单站确认后发布证据，同一档的聚合回执只接纳新增取值。"""
 
-    def __init__(self, remote, code, received):
+    def __init__(self, remote, code, received, avbase_code=None):
         self.remote, self.code, self.received = remote, code, received
+        self.avbase_code = avbase_code
         self.entries = []
         self.known = {}
 
@@ -1945,8 +1956,8 @@ class _MetadataResults:
 
     def save(self, found):
         try:
-            entries = [self.remote._evidence(name, self.code, payload) for name, payload in found
-                       if self.known.get(name) != payload]
+            entries = [self.remote._evidence(name, _source_key(name, self.code, self.avbase_code), payload)
+                       for name, payload in found if self.known.get(name) != payload]
             self.cached(entries)
         except InterruptedError:
             raise
@@ -2078,11 +2089,13 @@ class _RemoteSession:
         if not _scrapes_as_jav(row, code):
             return entries, covers
         chain = self._chain(code, *_studio_evidence(row))
-        if self._asks_metadata(chain, code, missing, answered):
+        product = avbase_product_code(code, row.get('name'))
+        if self._asks_metadata(chain, code, missing, answered, product):
             entries = self._metadata(row, code, missing, update=update, issue=issue, answered=answered,
                                      received=received)
         if fetch_cover and _asks_cover(code, *_studio_evidence(row)) and not cover_settled(cover_root / (code + '.jpg')):
-            snapshots, absent = self._cover_inputs(code, chain, entries, studio=_dated_studio(_studio_evidence(row)))
+            snapshots, absent = self._cover_inputs(code, chain, entries, studio=_dated_studio(_studio_evidence(row)),
+                                                  avbase_code=product)
             covers = self._cover(row, code, cover_root, update=update, issue=issue,
                                  snapshots=snapshots, absent=absent)
         return entries, covers
@@ -2097,7 +2110,7 @@ class _RemoteSession:
         if not _scrapes_as_jav(row, code):
             return False
         chain = self._chain(code, *_studio_evidence(row))
-        return (self._asks_metadata(chain, code, missing, answered)
+        return (self._asks_metadata(chain, code, missing, answered, avbase_product_code(code, row.get('name')))
                 or bool(fetch_cover and _asks_cover(code, *_studio_evidence(row))
                         and not cover_settled(cover_root / (code + '.jpg'))))
 
@@ -2238,13 +2251,13 @@ class _RemoteSession:
             return 0
         return 1
 
-    def _asks_metadata(self, chain, code, missing, answered):
+    def _asks_metadata(self, chain, code, missing, answered, avbase_code=None):
         # 链上剩下的站都给过候选或说过没有、且至少有一家给过候选：这一行不是「没取到」，
         # 只是没有新的可问，不进告知项。
-        return bool(missing and chain and (self._askable(chain, code, answered)
+        return bool(missing and chain and (self._askable(chain, code, answered, avbase_code)
                                            or not set(answered).intersection(chain)))
 
-    def _cover_inputs(self, code, chain, entries, *, studio=None):
+    def _cover_inputs(self, code, chain, entries, *, studio=None, avbase_code=None):
         """封面那一步不必再问的：手上已有的快照 `[(来源, 资料)]`，与说过没有或不在链上的站。
 
         快照是资料那一步这一趟取到的，加上链上其余几站磁盘缓存里还新鲜的那份（给过候选而
@@ -2253,8 +2266,9 @@ class _RemoteSession:
         """
         known = {name: payload for name, payload, _ in entries if name in SOURCE_SPECS}
         known.update((name, payload) for name, payload, _ in
-                     self._cached_evidence([name for name in chain if name not in known], code, studio=studio))
-        absent = {name for name in chain if self._fresh_miss(name, code)}
+                     self._cached_evidence([name for name in chain if name not in known], code,
+                                           studio=studio, avbase_code=avbase_code))
+        absent = {name for name in chain if self._fresh_miss(name, _source_key(name, code, avbase_code))}
         return list(known.items()), absent | ({'r18dev'} - set(chain))
 
     def _evidence(self, source, code, payload):
@@ -2267,7 +2281,7 @@ class _RemoteSession:
     def _evidence_path(self, code, source):
         return self._config.directory('sources') / 'library-metadata' / f'{code}-{source}.json'
 
-    def _cached_evidence(self, names, code, *, studio=None):
+    def _cached_evidence(self, names, code, *, studio=None, avbase_code=None):
         """这一档上次答过的原始快照；命中就不发请求。
 
         有效期与「说过没有」的记忆同一个（`MISS_TTL_SECONDS`，7 天）：来源会补录、
@@ -2276,12 +2290,13 @@ class _RemoteSession:
         """
         found = []
         for name in names:
-            if (name, code) in self._task_evidence:
-                found.append(self._task_evidence[name, code])
+            key = _source_key(name, code, avbase_code)
+            if (name, key) in self._task_evidence:
+                found.append(self._task_evidence[name, key])
                 continue
             if not self._consult:
                 continue
-            path = self._evidence_path(code, name)
+            path = self._evidence_path(key, name)
             try:
                 if not artifact_rules.current(path, str(upgrade_rules.PROVIDER_EVIDENCE)):
                     continue
@@ -2295,7 +2310,7 @@ class _RemoteSession:
                 if not source_text_is_valid(payload):
                     continue
                 entry = (name, payload, path)
-                self._task_evidence[name, code] = entry
+                self._task_evidence[name, key] = entry
                 found.append(entry)
             except (OSError, ValueError):
                 continue
@@ -2310,14 +2325,14 @@ class _RemoteSession:
         self.misses.record(source, code)
         self._task_absent.add((source, code, tuple(lineup)))
 
-    def _askable(self, members, code, answered=()):
+    def _askable(self, members, code, answered=(), avbase_code=None):
         """一档成员里这一行还该问的：没给过候选（`answered`），也没在一周内说过「没有」。
 
         「没有」的记忆按站记：一档里说过没有的站摘掉，全档都说过就整档跳过。
         重试不看历史记忆，本趟答复与已给候选仍复用。
         """
         return tuple(name for name in members if name not in answered
-                     and not self._fresh_miss(name, code))
+                     and not self._fresh_miss(name, _source_key(name, code, avbase_code)))
 
     def _custom_sources(self, code, *evidence):
         from .custom_metadata import load
@@ -2358,6 +2373,7 @@ class _RemoteSession:
             return provider.wiki(source, code, deadline=deadline)
         route = metadata_routes.community_route(code, *evidence, overrides=self._routes)
         return provider.community(code, deadline=deadline,
+                                  avbase_code=avbase_product_code(code, evidence[1] if len(evidence) > 1 else None),
                                   route=tuple(name for name in route if name in members), received=received)
 
     def _metadata(self, row, code, missing, *, update, issue, answered=(), received=lambda entries: None):
@@ -2394,7 +2410,8 @@ class _RemoteSession:
         wants_tags = 'tags' in missing
         # 素人缺演员：MGStage 给的是素人名义，直到有一个认人 Wiki 给出演员才算问到（ADR-0145）。
         wants_cast = 'performers' in missing and any(name in metadata_routes.WIKI_STAGE for name in chain)
-        results = _MetadataResults(self, code, received)
+        product = avbase_product_code(code, row.get('name'))
+        results = _MetadataResults(self, code, received, product)
         if self._consult:
             published = self._published_metadata(code)
             if published:
@@ -2408,11 +2425,11 @@ class _RemoteSession:
         attempted = set(answered)
         stages = metadata_routes.stages_for_chain(chain)
         for source, then in zip(stages, (*stages[1:], '')):
-            members = self._askable(metadata_routes.stage_members(source, chain), code, answered)
+            members = self._askable(metadata_routes.stage_members(source, chain), code, answered, product)
             if not members:
                 continue
             attempted.update(members)
-            cached = self._cached_evidence(members, code, studio=studio)
+            cached = self._cached_evidence(members, code, studio=studio, avbase_code=product)
             if cached:
                 results.cached(cached)
                 if source in metadata_routes.WIKI_STAGE and any(entry[1].get('actresses') for entry in cached):
@@ -2441,7 +2458,7 @@ class _RemoteSession:
                 _raise_task_failure(error)
                 if is_missing(error):
                     for name in getattr(error, 'sites', None) or members:
-                        self._record_miss(name, code)
+                        self._record_miss(name, _source_key(name, code, product))
                         absent.append(name)
                 else:
                     problems.append(_stage_problem(source, error))

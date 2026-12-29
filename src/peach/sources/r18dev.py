@@ -26,7 +26,7 @@ from urllib.parse import quote
 import httpx
 
 from ..jav_cover_fetch import Unavailable
-from ..metadata import identifies_code
+from ..release_codes import content_matches
 from .base import FailureReason, Page, Session, SiteConfig, SiteRecord, SiteSource, SourceFailure
 
 #: 主机间隔用默认的 2 秒，不带 Cookie。两页实测都在几十 KB，2 MiB 是改版余量。
@@ -103,7 +103,7 @@ class R18DevSource(SiteSource):
             raise SourceFailure(FailureReason.PARSE_ERROR, "errors.r18dev.notWorkJson") from None
         if not isinstance(raw, dict):
             raise SourceFailure(FailureReason.PARSE_ERROR, "errors.r18dev.notWorkJson")
-        if not identifies_code(code, {'content_id': raw.get('content_id')}):
+        if not content_matches(code, raw.get('content_id'), raw.get('dvd_id')):
             raise SourceFailure(FailureReason.PARSE_ERROR, 'errors.base.codeMismatch')
         name = lambda key: (raw.get(key) or {}).get('name', '')
         # `{"large": " ", "large2": "https://…pl.jpg"}`：空着的那一格是一个空格，按出现顺序取有值的。
