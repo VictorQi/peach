@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from . import __version__
+from . import __version__, native_stream
 from .catalog_rules import is_jav_code, normalise_code_key
 from .field_owners import parse_owners
 
@@ -242,7 +242,7 @@ def _work_cast(con, codes):
     for aid, name in rows:
         if aid in codes:
             cast.setdefault(codes[aid], set()).add(name)
-    return cast
+    return [(code, None if None in names else sorted(names)) for code, names in cast.items()]
 
 
 def collect(contract, config) -> Snapshot:
@@ -279,11 +279,13 @@ def collect(contract, config) -> Snapshot:
                 origin = ('manual' if source.startswith('user:') else 'review' if source.startswith('review:')
                           else 'import' if 'stash' in source else 'source' if source.startswith('auto:') else 'observed')
                 add(subject=code, field=field, value=str(row[field]), source=source, origin=origin)
-        for code, names in _work_cast(con, codes).items():
-            if None in names:
+        module = native_stream.extension()
+        cast = module.sharing_cast(con, codes) if module else _work_cast(con, codes)
+        for code, names in cast:
+            if names is None:
                 omitted += 1
                 continue
-            add(subject=code, field='performers', value=sorted(names), origin='observed', source='ledger')
+            add(subject=code, field='performers', value=names, origin='observed', source='ledger')
         for aid, tag, source in con.execute('SELECT asset_id,tag,source FROM asset_tag'):
             if aid in codes and tag in CONTENT_GENRES.values() and 'seed' not in source:
                 add(subject=codes[aid], field='tag', value=tag, source=source,

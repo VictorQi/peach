@@ -10,11 +10,69 @@ import uuid
 
 from filelock import FileLock
 
-from . import library_sharing, remote_reporting
+from . import library_sharing, native_stream, remote_reporting
 from .fsutil import atomic_write_text
 from .research_participation import instance as valid_instance
 from .seed_contributions import FILENAME, MAX_BYTES, MAX_RAW_BYTES, SCHEMA, collect, parse_snapshot
 from .user_messages import UserValueError
+
+
+def _within_budget(raw_size, compressed_size):
+    if module := native_stream.extension():
+        return module.sharing_budget((raw_size, compressed_size), (MAX_RAW_BYTES, MAX_BYTES))
+    return raw_size <= MAX_RAW_BYTES and compressed_size <= MAX_BYTES
+
+
+def _compressed(raw):
+    if len(raw) > MAX_RAW_BYTES:
+        raise UserValueError('errors.seedSharing.tooLarge')
+    data = gzip.compress(raw, mtime=0)
+    if not _within_budget(len(raw), len(data)):
+        raise UserValueError('errors.seedSharing.tooLarge')
+    return data
+
+
+def _projection(proposals, pack, receipt):
+    states = [(path.stem in pack.facts, path.stem in pack.withdrawals) for path in proposals]
+    if module := native_stream.extension():
+        counts, public = module.sharing_snapshot(states, receipt)
+        return dict(zip(('pending', 'adopted', 'withdrawn'), counts, strict=True)), public
+    names = {'pending': 0, 'adopted': 0, 'withdrawn': 0}
+    for adopted, withdrawn in states:
+        names['adopted' if adopted else 'withdrawn' if withdrawn else 'pending'] += 1
+    public = {key: value for key, value in receipt.items()
+              if key in {'status', 'period', 'raw_bytes', 'compressed_bytes', 'reason', 'snapshot_id'}}
+    return names, public
+
+
+def _delivery_result(matched, saved, result):
+    prior = str(saved.get('status') or '')
+    status = str(result.get('status', 'unknown'))
+    reason = str(result.get('reason') or 'unknown')
+    if module := native_stream.extension():
+        return module.sharing_delivery(matched, prior, status, reason)
+    if not all(matched) or prior not in {'queued', 'unknown'}:
+        return None
+    if status not in {'accepted', 'failed', 'unknown', 'blocked'}:
+        return None
+    public = {'network', 'http_status', 'rate_limit', 'queue_full', 'consent', 'disabled'}
+    return status, reason if reason in public else 'unknown'
+
+
+def _attempt_state(saved, period):
+    return str(saved.get('status') or ''), bool(saved.get('attempted')), saved.get('period') == period
+
+
+def _same_attempt(current, saved, identity):
+    same_choice = current.get('revision') == identity['revision'] == saved.get('revision')
+    return same_choice, saved.get('snapshot_id') == identity['snapshot_id']
+
+
+def _can_send(matched, stopped, state):
+    if module := native_stream.extension():
+        return module.sharing_send(matched, stopped, state)
+    status, attempted, same_week = state
+    return all(matched) and not stopped and same_week and not attempted and status == 'queued'
 
 
 class Service:
@@ -34,26 +92,23 @@ class Service:
 
     def choice(self):
         value = remote_reporting._read(self.choice_path)
-        return value if (value.get('enabled') is True and value.get('consent_schema') == SCHEMA
+        return value if (value.get('enabled') is True and type(value.get('consent_schema')) is int
+                         and value['consent_schema'] == SCHEMA
                          and all(valid_instance(value.get(key)) for key in ('instance', 'revision'))) else {}
 
     def snapshot(self):
         from .seed_catalog import load
         pack = load()
-        names = {'pending': 0, 'adopted': 0, 'withdrawn': 0}
-        for path in (self.root / 'seed-name-proposals').glob('*.json'):
-            state = 'adopted' if path.stem in pack.facts else 'withdrawn' if path.stem in pack.withdrawals else 'pending'
-            names[state] += 1
+        names, last = _projection((self.root / 'seed-name-proposals').glob('*.json'), pack,
+                                  remote_reporting._read(self.receipt_path))
         return {'enabled': bool(self.choice()), 'available': bool(library_sharing.target()), 'schema': SCHEMA,
                 'name_candidates': names, 'seed_revision': pack.revision,
-                'last_attempt': {key: value for key, value in remote_reporting._read(self.receipt_path).items()
-                                 if key in {'status', 'period', 'raw_bytes', 'compressed_bytes', 'reason', 'snapshot_id'}}}
+                'last_attempt': last}
 
     def preview(self):
         payload = collect(self.contract, self.config).model_dump(mode='json', exclude_none=True)
         raw = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
-        if len(raw) > MAX_RAW_BYTES or len(gzip.compress(raw, mtime=0)) > MAX_BYTES:
-            raise UserValueError('errors.seedSharing.tooLarge')
+        _compressed(raw)
         token = uuid.uuid4().hex
         with self._mutex:
             self._preview = token, time.monotonic() + 600
@@ -62,9 +117,7 @@ class Service:
     def validate_choice(self, body):
         if type(body.get('enabled')) is not bool:
             raise UserValueError('errors.seedSharing.invalidChoice')
-        if body['enabled'] and (not self._preview or self._preview[0] != body.get('preview_token')
-                or time.monotonic() > self._preview[1] or body.get('consent') is not True
-                or body.get('schema') != SCHEMA):
+        if body['enabled'] and not library_sharing.accepts_preview(body, self._preview, SCHEMA):
             raise UserValueError('errors.seedSharing.previewFirst')
 
     def save(self, body):
@@ -98,17 +151,18 @@ class Service:
         try:
             with gzip.GzipFile(fileobj=io.BytesIO(data)) as zipped:
                 raw = zipped.read(MAX_RAW_BYTES + 1)
+            if not _within_budget(len(raw), len(data)):
+                return False
             payload = parse_snapshot(raw)
             period = datetime.now(timezone.utc).strftime('%G-W%V')
-            if len(raw) > MAX_RAW_BYTES or not payload.claims or payload.period != period:
+            if not payload.claims or payload.period != period:
                 return False
         except (ValueError, OSError, EOFError):
             return False
         with self.lock():
             current = self.choice()
             saved = remote_reporting._read(self.receipt_path)
-            if (current.get('revision') != identity['revision'] or saved.get('snapshot_id') != identity['snapshot_id']
-                    or saved.get('period') != period or saved.get('attempted') or saved.get('status') != 'queued'):
+            if not _can_send(_same_attempt(current, saved, identity), self._stop.is_set(), _attempt_state(saved, period)):
                 return False
             atomic_write_text(self.receipt_path, json.dumps({**saved, 'attempted': True}))
         event = envelope.items[0].get_event()
@@ -124,15 +178,20 @@ class Service:
     def _delivery(self, identity, result):
         with self.lock():
             saved = remote_reporting._read(self.receipt_path)
-            if (self.choice().get('revision') != identity['revision'] or saved.get('snapshot_id') != identity['snapshot_id']
-                    or saved.get('status') not in {'queued', 'unknown'}):
+            outcome = _delivery_result(_same_attempt(self.choice(), saved, identity), saved, result)
+            if outcome is None:
                 return
-            status = result.get('status', 'unknown')
-            if status not in {'accepted', 'failed', 'unknown', 'blocked'}:
-                return
-            atomic_write_text(self.receipt_path, json.dumps({**saved, 'status': status,
-                'reason': result.get('reason') if result.get('reason') in
-                    {'network', 'http_status', 'rate_limit', 'queue_full', 'consent', 'disabled', 'unknown'} else 'unknown'}))
+            status, reason = outcome
+            atomic_write_text(self.receipt_path, json.dumps({**saved, 'status': status, 'reason': reason}))
+
+    def _can_reserve(self, current, period):
+        # 每次在文件锁内重读选择与回执，迟到的采集不能覆盖关闭或新一轮任务。
+        same = self.choice().get('revision') == current['revision']
+        state = _attempt_state(remote_reporting._read(self.receipt_path), period)
+        if module := native_stream.extension():
+            return module.sharing_reserve(same, self._stop.is_set(), state)
+        status, attempted, same_week = state
+        return same and not self._stop.is_set() and not (same_week and (attempted or status == 'queued'))
 
     def attempt(self):
         current, target = self.choice(), library_sharing.target()
@@ -140,29 +199,22 @@ class Service:
             return
         period = datetime.now(timezone.utc).strftime('%G-W%V')
         with self.lock():
-            previous = remote_reporting._read(self.receipt_path)
-            if previous.get('period') == period and (previous.get('attempted') or previous.get('status') == 'queued'):
+            if not self._can_reserve(current, period):
                 return
         identity = {'revision': current['revision'], 'snapshot_id': uuid.uuid4().hex}
         value = {**identity, 'period': period, 'attempted': False}
         try:
             snapshot = collect(self.contract, self.config)
             raw = snapshot.model_dump_json(exclude_none=True).encode()
-            wire = gzip.compress(raw, mtime=0)
-            if len(raw) > MAX_RAW_BYTES or len(wire) > MAX_BYTES:
-                raise ValueError('contribution too large')
+            wire = _compressed(raw)
             value.update(raw_bytes=len(raw), compressed_bytes=len(wire), status='queued' if snapshot.claims else 'waiting-data')
         except (ValueError, OSError):
             with self.lock():
-                saved = remote_reporting._read(self.receipt_path)
-                if (self.choice().get('revision') == current['revision'] and
-                        not (saved.get('period') == period and (saved.get('attempted') or saved.get('status') == 'queued'))):
+                if self._can_reserve(current, period):
                     atomic_write_text(self.receipt_path, json.dumps({**value, 'status': 'failed', 'reason': 'collection'}))
             return
         with self.lock():
-            previous = remote_reporting._read(self.receipt_path)
-            if (self.choice().get('revision') != current['revision'] or
-                    previous.get('period') == period and (previous.get('attempted') or previous.get('status') == 'queued')):
+            if not self._can_reserve(current, period):
                 return
             atomic_write_text(self.receipt_path, json.dumps(value))
         if not snapshot.claims:

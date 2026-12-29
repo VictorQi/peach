@@ -19,6 +19,7 @@ mod roots;
 mod scan;
 mod scrape;
 mod search;
+mod sharing;
 mod sidecar;
 mod stats;
 mod tags;
@@ -683,6 +684,26 @@ mod _peach_native {
     use super::search::shortcut_filters;
     #[pymodule_export]
     use super::search::suggest;
+    #[pymodule_export]
+    use super::sharing::sharing_budget;
+    #[pymodule_export]
+    use super::sharing::sharing_cast;
+    #[pymodule_export]
+    use super::sharing::sharing_changes;
+    #[pymodule_export]
+    use super::sharing::sharing_delivery;
+    #[pymodule_export]
+    use super::sharing::sharing_identity;
+    #[pymodule_export]
+    use super::sharing::sharing_names;
+    #[pymodule_export]
+    use super::sharing::sharing_reserve;
+    #[pymodule_export]
+    use super::sharing::sharing_send;
+    #[pymodule_export]
+    use super::sharing::sharing_snapshot;
+    #[pymodule_export]
+    use super::sharing::sharing_validate;
     #[pymodule_export]
     use super::sidecar::sidecar_current;
     #[pymodule_export]
