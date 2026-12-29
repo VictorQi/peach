@@ -251,6 +251,8 @@ class AgencyLedgerTests(unittest.TestCase):
         page = self.page("agency", "Capsule Agency")
         self.assertEqual(len(page["related_performers"]), 2)
         self.assertEqual(page["member_count"], 2)
+        index = rm_web.q_index(self.contract, "agencies", q="Capsule Agency")
+        self.assertEqual(index["items"][0]["members"], page["member_count"])
 
     def test_the_agency_profile_lists_its_roster_not_co_stars(self):
         names = [person["k"] for person in self.page("agency", "Capsule Agency")

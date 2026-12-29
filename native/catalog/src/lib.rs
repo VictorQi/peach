@@ -4,9 +4,11 @@
 
 pub mod clusters;
 pub mod detail;
+pub mod entity;
 pub mod facets;
 pub mod filters;
 pub mod folders;
+pub mod gallery;
 pub mod parts;
 pub mod related;
 pub mod search;

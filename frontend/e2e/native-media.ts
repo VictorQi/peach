@@ -190,6 +190,38 @@ async function portraits() {
     assert.ok(headers.headers().etag);
     await page.screenshot({ path: join(artifacts, `${kind}.png`) });
   }
+  const target = (kind: string) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/entity' && url.searchParams.get('kind') === kind && response.ok();
+  });
+  const work = page.locator('[data-entity-grid] [data-media-card][data-id="1"]').first();
+  const person = target('performer');
+  await page.goto(new URL('/performers/' + encodeURIComponent('小米'), page.url()).href);
+  const profile = await (await person).json();
+  assert.equal(profile.canonical_name, 'Mira Demo');
+  assert.equal(profile.asset_count, 1);
+  assert.equal(profile.agency.canonical_name, 'Demo Office');
+  assert.deepEqual(profile.tags.map((t: { k: string }) => t.k), ['合成场景']);
+  await work.waitFor();
+  await page.screenshot({ path: join(artifacts, 'index-alias.png') });
+  const agency = target('agency');
+  await page.locator('[data-entity-card] [data-agency="Demo Office"]').click();
+  const company = await (await agency).json();
+  assert.equal(company.member_count, 1);
+  assert.equal(company.related_performers[0].id, profile.id);
+  assert.equal(company.asset_count, 1);
+  const member = page.locator('#index [data-k="Mira Demo"]').first();
+  await member.waitFor();
+  await page.screenshot({ path: join(artifacts, 'index-agency.png') });
+  await member.click();
+  await page.locator('[data-entity-portrait][data-entity-kind="performer"]').waitFor();
+  await work.waitFor();
+  const tag = target('tag');
+  await page.goto(new URL('/tags/' + encodeURIComponent('合成场景'), page.url()).href);
+  assert.equal((await (await tag).json()).asset_count, 1);
+  await work.waitFor();
+  assert.equal(await page.locator('[data-entity-grid] [data-media-card]').count(), 1);
+  await page.screenshot({ path: join(artifacts, 'index-tag.png') });
 }
 
 async function pictures() {

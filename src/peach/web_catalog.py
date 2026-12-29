@@ -36,7 +36,7 @@ from .catalog_rules import (
     solo_performer_clause,
     tag_cat,
 )
-from .entities import normalize_entity_name, resolve_entity, upsert_asset_entity
+from .entities import normalize_entity_name, upsert_asset_entity
 from .catalog_versions import (fc2_collection_label, foldable_versions, label_text, names_without_shared_part_tail,
                                part_marker, partition_versions, version_label_parts)
 from .field_owners import parse_owners
@@ -278,9 +278,9 @@ def region_facet_rows(rows) -> list[dict]:
 
 def _entity_asset_filter(connection, kind: str, name: str) -> tuple[str, list[int]]:
     """名称按资料页身份解析，作品范围包含旗下厂牌或事务所成员。"""
-    from .web_entity import _tag_scope_visibility, scope_predicate
+    from .web_entity import _query_entity, _tag_scope_visibility, scope_predicate
 
-    entity = resolve_entity(connection, kind, name)
+    entity = _query_entity(connection, kind, name, None)
     if entity is None:
         return "0", []
     predicate = scope_predicate(kind, "scoped.entity_id") + _tag_scope_visibility(kind, "scoped.entity_id", "scoped.asset_id")

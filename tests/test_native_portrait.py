@@ -265,6 +265,10 @@ class OriginalPortraitPages(unittest.TestCase):
                     source='user:test', metadata={'agency': {'name': 'Demo Office'}} if kind == 'performer' else {})
                 self.assertIsNotNone(key)
                 images[kind] = key
+            conn.execute("INSERT INTO entity_alias(entity_id,alias,normalized_alias,source,confidence) "
+                         "VALUES(?,'小米','小米','test',1)", (images['performer'],))
+            self.assertIsNotNone(entities.upsert_asset_entity(
+                conn, kind='tag', name='合成场景', asset_id=1, role='tag', source='user:test'))
             conn.commit()
             apply_rows(conn, collect(conn), '2026-01-01')
             conn.commit()

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod catalog;
 mod detail;
+mod entity;
 mod player;
 mod resume;
 mod search;
@@ -340,6 +341,30 @@ mod _peach_native {
     use super::detail::related_entities;
     #[pymodule_export]
     use super::detail::saved_sources;
+    #[pymodule_export]
+    use super::entity::entity_index;
+    #[pymodule_export]
+    use super::entity::entity_labels;
+    #[pymodule_export]
+    use super::entity::entity_latest;
+    #[pymodule_export]
+    use super::entity::entity_photos;
+    #[pymodule_export]
+    use super::entity::entity_profile;
+    #[pymodule_export]
+    use super::entity::entity_records;
+    #[pymodule_export]
+    use super::entity::entity_redirect;
+    #[pymodule_export]
+    use super::entity::entity_relations;
+    #[pymodule_export]
+    use super::entity::entity_samples;
+    #[pymodule_export]
+    use super::entity::entity_scope;
+    #[pymodule_export]
+    use super::entity::entity_shape;
+    #[pymodule_export]
+    use super::entity::photo_set;
     #[pymodule_export]
     use super::player::PlayerProgress;
     #[pymodule_export]

@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0202-native-catalog.md sha256:352f786fa4cb -->
+<!-- translated-from: docs/zh-CN/adr/0202-native-catalog.md sha256:4e5047b67a9d -->
 
 # ADR-0202 Share one read snapshot for a catalog page and its totals
 
@@ -23,3 +23,7 @@ Folder counts use ledger paths and the longest declared root for that source. Ke
 ## Parts, editions and related works
 
 Rust groups versions using file names, duration and resolution, preserves evidenced part order and clusters duplicate copies. Details, recommendation candidates, upgrade goals and link totals use the same connection. Ranking accounts for shared identities and penalizes near duplicates. Rust checks saved source identifiers. Python retains the release vocabulary, title ownership, field validation, card projection, localization, SQLite connections and custom score callbacks. Reverting requires no migration.
+
+## Names, members and galleries
+
+Rust reads identities, redirects, rosters, releases, profiles, galleries and tags. Live IDs take priority, ambiguous aliases remain unresolved, and both agency views omit missing members. Shared photos count once. Invalid suggestion IDs leave valid results intact. Python retains connections, revision caches, classification and name dictionaries, redaction, subscriptions and localization. No schema change is required to revert.

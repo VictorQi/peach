@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:dada8814c9c2 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:5fe04559d84b -->
 
 # Peach Native migration matrix
 
@@ -23,7 +23,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 2 | `players` | Launch an external player and locate the file | 4 / 3 | read, resume | Original UI verified |
 | 3 | `catalog` | Browse and search within a library | 9 / 1 | players | Original UI verified |
 | 3 | `detail` | Inspect editions, parts and related titles | 7 / 0 | catalog | Original UI verified |
-| 3 | `index` | Browse people, tags and organization membership | 2 / 2 | detail | Pending analysis |
+| 3 | `index` | Browse people, tags and organization membership | 2 / 2 | detail | Original UI verified |
 | 3 | `lists` | Read favorites, queues and playlists | 2 / 0 | catalog | Pending analysis |
 | 3 | `stats` | Review statistics and taste | 7 / 1 | index, lists | Pending analysis |
 | 4 | `folders` | Save folders, mounts and library identities | 15 / 0 | stats | Pending analysis |
@@ -113,3 +113,7 @@ The original detail page offers a network playback address. Its playlist, HEAD a
 ## Parts, editions and related works
 
 Rust groups versions using file names, duration and resolution, preserves evidenced part order and clusters duplicate copies. Details, recommendation candidates, upgrade goals and link totals use the same connection. Ranking accounts for shared identities and penalizes near duplicates. Rust checks saved source identifiers. Python retains the release vocabulary, title ownership, field validation, card projection, localization, SQLite connections and custom score callbacks. Reverting requires no migration.
+
+## Names, members and galleries
+
+Rust reads identities, redirects, rosters, releases, profiles, galleries and tags. Live IDs take priority, ambiguous aliases remain unresolved, and both agency views omit missing members. Shared photos count once. Invalid suggestion IDs leave valid results intact. Python retains connections, revision caches, classification and name dictionaries, redaction, subscriptions and localization. No schema change is required to revert.

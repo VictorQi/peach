@@ -138,6 +138,7 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 & .\scripts\test.ps1 -Focus test_native_players,test_native_player_files,test_external_playback,test_interaction,frontend/e2e/external-playback.test.ts
 & .\scripts\test.ps1 -Focus test_native_catalog,test_rm_web,test_search_suggest,test_media_libraries,test_media_folders,test_web_library_shortcuts
 & .\scripts\test.ps1 -Focus test_native_versions,test_related,test_rm_web,test_custom_metadata,test_web_links
+& .\scripts\test.ps1 -Focus test_native_entities,test_native_portrait,test_native_picture,test_agency_entity,test_label_maker
 ```
 
 `test_native_stream` 在临时目录构建调试扩展，与原实现逐字节核对普通文件、虚拟 MP4、SMB 区间和 STRM 文本。并发用例占满送流线程，再取消同样数量的排队请求，核验文件打开次数和清理。Windows 原播放器用例加载发布扩展，验证音轨解码、全屏、字幕、拖动、续播、关闭和句柄释放。开发时可在已同步的 Windows 环境执行 `& .\scripts\build_native_media.ps1 -TargetDirectory target` 同时构建两个原生组件。
@@ -159,6 +160,8 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 `test_native_catalog` 让两个临时账本按相同条件搜索、筛选、分页并生成播放队列。第三个账本在原首页按入库时间升序，滚动续页、查询艺人别名并刷新。
 
 `test_native_versions` 对照两份账本的详情、分卷、版本、候选排序和推荐理由。在原页面从一个作品切到 1080p 整片和 720p 分卷，按实际解码宽度核验。
+
+`test_native_entities` 用隔离账本对照别名冲突、合并、分组统计、成员、子厂牌和照片分页。原页面从别名进入资料、访问事务所、点选成员，再查看标签下的作品。
 
 源码运行前执行 `cargo build --release --locked -p peach-media --target-dir target`，扫描入口会使用 `target/release` 下的程序。Windows 打包入口调用 `scripts/build_native_media.ps1`，核对程序与目标依赖许可后放入 `tools/native`。定向验证不签发交付记录。流程与剩余 Python 依赖见[迁移矩阵](NATIVE_MIGRATION.md)。
 
