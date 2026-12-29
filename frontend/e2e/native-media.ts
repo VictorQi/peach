@@ -42,6 +42,10 @@ try {
     ]);
     assert.equal(response.status(), 200, await response.text());
     assert.equal(response.request().postDataJSON().action, 'resume');
+  } else if (action === 'taste') {
+    await browseTaste();
+  } else if (action === 'stats') {
+    await browseStatistics();
   } else if (action === 'lists') {
     await browsePlaylists();
   } else if (action === 'portraits') {
@@ -722,4 +726,81 @@ async function browsePlaylists() {
   await frame();
   await page.screenshot({ path: join(artifacts, 'lists-return.png') });
   await closePlayback();
+}
+
+async function browseStatistics() {
+  const overview = page.waitForResponse(response => new URL(response.url()).pathname === '/api/stats');
+  await page.goto(new URL('/stats?tab=coverage', page.url()).href);
+  const totals = (await (await overview).json()).attribution;
+  assert.equal(totals.videos, 2);
+  assert.equal(totals.code, 1);
+  const metric = (state: string) => page.locator(`#stats a[href*="metric=code"][href*="state=${state}"]`);
+  await metric('missing').waitFor();
+  await page.screenshot({ path: join(artifacts, 'stats-coverage.png') });
+  for (const [state, id, title] of [['missing', 2, 'second-movie.mp4'], ['present', 1, 'fourthmovie.mp4']] as const) {
+    const request = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/stats/items' && url.searchParams.get('field') === 'code'
+        && url.searchParams.get('state') === state;
+    });
+    await metric(state).click();
+    const result = await (await request).json();
+    assert.equal(result.total, 1);
+    assert.equal(result.page, 1);
+    assert.deepEqual(result.items.map((item: { id: number }) => item.id), [id]);
+    assert.ok(!('path' in result.items[0]));
+    await page.locator('#stats').getByText(title, { exact: true }).first().waitFor();
+    assert.equal(await page.locator('#stats').getByText('missing.mp4', { exact: true }).count(), 0);
+    await page.screenshot({ path: join(artifacts, `stats-${state}.png`) });
+    await page.locator('#stats [data-copy-key="manage.stats.coverageSummary"]').click();
+    await metric('missing').waitFor();
+  }
+}
+
+async function browseTaste() {
+  const windowResult = (window: string) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/taste' && url.searchParams.get('window') === window;
+  });
+  let submits = 0;
+  page.on('request', req => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/taste/refresh') submits += 1;
+  });
+  const first = windowResult('all');
+  await page.goto(new URL('/taste', page.url()).href);
+  const data = await (await first).json();
+  assert.equal(data.summary.peach_items, 2);
+  assert.equal(data.summary.history_visits, 0);
+  assert.equal(data.browsers.length, 1);
+  assert.ok(data.browsers[0].path.includes('synthetic-home'));
+  await page.getByRole('tab', { name: 'Peach 观看与评价' }).click();
+  const figure = page.locator('#taste-peach-viewing b').first();
+  await figure.filter({ hasText: /^2$/ }).waitFor();
+  await page.screenshot({ path: join(artifacts, 'taste-all.png') });
+  const week = windowResult('7d');
+  await page.locator('[aria-haspopup="listbox"]').filter({ hasText: '全部时间' }).click();
+  await page.getByRole('option', { name: '最近 7 天' }).click();
+  const current = await (await week).json();
+  assert.equal(current.summary.peach_items, 1);
+  assert.equal(current.summary.peach_seconds, 8);
+  await figure.filter({ hasText: /^1$/ }).waitFor();
+  const refresh = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/taste/refresh');
+  const refreshed = page.waitForResponse(async response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/taste' && url.searchParams.get('window') === '7d'
+      && (await response.json()).summary.history_visits === 1;
+  });
+  await page.locator('[data-guide-target="history-import"]').getByRole('button', { name: '读取浏览器记录' }).click();
+  const start = await refresh;
+  assert.equal(start.status(), 200);
+  assert.deepEqual(start.request().postDataJSON(), { window: '7d', background: true });
+  const latest = await (await refreshed).json();
+  assert.equal(latest.summary.peach_items, 1);
+  assert.equal(latest.summary.history_visits, 1);
+  assert.equal(latest.summary.history_sources, 1);
+  assert.ok(!JSON.stringify(latest).includes('Synthetic metadata'));
+  assert.ok(!JSON.stringify(latest).includes('https://example.test/local'));
+  await figure.filter({ hasText: /^1$/ }).waitFor();
+  await page.screenshot({ path: join(artifacts, 'taste-week.png') });
+  assert.equal(submits, 1);
 }

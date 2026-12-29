@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:df7593bd28df -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:e23b76bbb54c -->
 
 # Testing
 
@@ -142,6 +142,7 @@ The rescan comparison checks all nine crops and their dimensions against OCR rec
 & .\scripts\test.ps1 -Focus test_native_versions,test_related,test_rm_web,test_custom_metadata,test_web_links
 & .\scripts\test.ps1 -Focus test_native_entities,test_native_portrait,test_native_picture,test_agency_entity,test_label_maker
 & .\scripts\test.ps1 -Focus test_native_lists,test_web_library_shortcuts,frontend/test/react/playlists.test.tsx
+& .\scripts\test.ps1 -Focus test_native_stats,test_native_taste,frontend/test/react/taste.test.tsx
 ```
 
 `test_native_stream` builds a debug extension in a separate output directory and compares regular files, virtual MP4 responses, SMB ranges and STRM text against the original implementation. Its concurrency case occupies every streaming thread, cancels an equal number of queued requests and checks open counts and cleanup. The Windows UI case loads the release extension and verifies audio decoding, fullscreen, subtitles, seeking, resume and handle release. In a synced Windows environment run `& .\scripts\build_native_media.ps1 -TargetDirectory target` to build both native components.
@@ -167,6 +168,8 @@ On Windows, `test_native_playback` starts from search and checks two segments, d
 `test_native_entities` compares conflicting names, redirects, grouped totals, member scope, child labels and photo pages on independent ledgers. The original UI opens a profile by alias, follows the agency and its member, and displays the tagged work.
 
 `test_native_lists` compares lists, faces, favorites and saved filters across two ledgers. The original page skips a missing file and reopens the selected third item after refresh.
+
+`test_native_stats` publishes a scan mid-read and opens both coverage lists on the original page. `test_native_taste` uses a synthetic browser profile to verify range selection, one refresh, checkpoint recovery and rejection of invalid windows.
 
 For a source checkout, run `cargo build --release --locked -p peach-media --target-dir target`. Scans pick up the binary under `target/release`. The Windows packaging entry calls `scripts/build_native_media.ps1`, checks the binary and target dependency licenses and puts them under `tools/native`. Focused tests do not produce delivery evidence. See the [migration matrix](NATIVE_MIGRATION.md) for behavior and remaining Python dependencies.
 

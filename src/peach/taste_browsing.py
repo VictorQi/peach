@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
+from . import native_stream
 from .catalog_rules import normalise_code_key
 from .entities import normalize_entity_name
 
@@ -191,6 +192,9 @@ def _code_signals(connection, history_store: Path, key: str) -> dict:
     assets = [dict(row) for row in connection.execute(
         "SELECT id,code,play_count,play_seconds,last_played,feedback FROM asset WHERE code IS NOT NULL")
         if normalise_code_key(row["code"]) == key]
+    if module := native_stream.extension():
+        return module.taste_signals(False, [(stamp, "work", site) for stamp, site in visits],
+                                    [(key, stamp) for stamp in downloads], wants, 0, assets)
     return {
         "browse": {**_span(row[0] for row in visits), "sites": sorted({row[1] for row in visits} - {""})},
         "download": {**_span(downloads), "days": len({stamp[:10] for stamp in downloads})},
@@ -231,15 +235,20 @@ def _performer_signals(connection, history_store: Path, entity_id: int) -> dict:
                 downloads[key].append(created)
     follows = connection.execute("SELECT count(*) FROM follow_source WHERE entity_id=? AND enabled=1",
                                  (entity_id,)).fetchone()[0]
+    wants = connection.execute(
+        "SELECT count(*) FROM want_item WHERE code_key IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(keys)),)).fetchone()[0]
+    if module := native_stream.extension():
+        return module.taste_signals(
+            True, [(stamp, kind, subject if kind == "work" else "") for stamp, kind, subject in visits],
+            [(key, stamp) for key, stamps in downloads.items() for stamp in stamps], wants, follows, assets)
     return {
         "browse": {**_span(stamp for stamp, _kind, _subject in visits),
                    "works": len({subject for _stamp, kind, subject in visits if kind == "work"}),
                    "pages": sum(kind == "performer" for _stamp, kind, _subject in visits),
                    "days": len({stamp[:10] for stamp, _kind, _subject in visits})},
         "download": {**_span(stamp for stamps in downloads.values() for stamp in stamps), "works": len(downloads)},
-        "want": {"count": connection.execute(
-            "SELECT count(*) FROM want_item WHERE code_key IN (SELECT value FROM json_each(?))",
-            (json.dumps(sorted(keys)),)).fetchone()[0]},
+        "want": {"count": wants},
         "follow": {"count": int(follows)},
         "watch": _watch(assets),
     }
@@ -263,8 +272,9 @@ def q_taste_signals(contract, args) -> dict:
     """`GET /api/taste/signals?code=` 或 `?performer=<实体 id>`：按番号或女优只读汇总各档信号。"""
     from .user_messages import UserValueError
     code, performer = str(args.get("code") or "").strip(), str(args.get("performer") or "").strip()
-    if bool(code) == bool(performer) or (performer and not performer.isdigit()) or len(code) > 80:
+    if bool(code) == bool(performer) or (performer and (
+            not performer.isdecimal() or len(performer) > 19 or int(performer) >= 2**63)) or len(code) > 80:
         raise UserValueError("api.tasteSignals.chooseSubject")
-    with contract.read_connection() as connection:
+    with contract.catalog_snapshot() as connection:
         return signals(connection, contract.taste_history_store,
                        code=code or None, performer=int(performer) if performer else None)

@@ -39,7 +39,8 @@ from .taste_history import (
 from .user_messages import UserFacingError, UserInterruptedError, UserRuntimeError, error_fields, message_fields
 from .web_activity import DEFAULT_PROFILE_ID
 from .web_catalog import (
-    CATALOG_LIST_SELECT, VISIBLE_CATALOG_ASSET, attach_avatar_availability, attach_catalog_list_fields,
+    CATALOG_LIST_SELECT, EFFECTIVE_REGION_SQL, VISIBLE_CATALOG_ASSET,
+    attach_avatar_availability, attach_catalog_list_fields,
     catalog_root_predicate, state_predicate, tag_is_not_a_performer_name, tag_not_hidden,
 )
 from .web_follow import attach_recent_follow_fields
@@ -63,10 +64,14 @@ def q_search_history(contract: WebContract, limit: int = 10):
 TASTE_WINDOWS = {"all": None, "7d": 7, "30d": 30, "90d": 90, "365d": 365}
 
 
-def _taste_since(window: str) -> str | None:
+def _taste_window(window: str) -> str:
     if window not in TASTE_WINDOWS:
         raise ValueError("invalid taste window")
-    days = TASTE_WINDOWS[window]
+    return window
+
+
+def _taste_since(window: str) -> str | None:
+    days = TASTE_WINDOWS[_taste_window(window)]
     return (datetime.now(UTC) - timedelta(days=days)).isoformat() if days else None
 
 
@@ -244,7 +249,7 @@ def _attach_taste_face_availability(contract: WebContract, rankings: dict) -> No
 def q_taste(contract: WebContract, args=None):
     args = args or {}
     window = str(args.get("window") or "all")
-    with contract.read_connection() as connection:
+    with contract.catalog_snapshot() as connection:
         payload = build_taste_dashboard(
             contract.taste_history_store,
             connection,
@@ -276,6 +281,7 @@ def q_taste(contract: WebContract, args=None):
 
 
 def w_taste_refresh(contract: WebContract, body, *, progress=None, checkpoint=None, resume_state=None):
+    window = _taste_window(str(body.get("window") or "all"))
     if body.get("background"):
         job = contract.taste_refresh_job
         def work(job_id):
@@ -287,8 +293,7 @@ def w_taste_refresh(contract: WebContract, body, *, progress=None, checkpoint=No
                 completed_at=time.time())
         return job.start(work, restart=True, initial={
             "stage": "discovering", **message_fields("jobMessage.webStats.findingProfiles")},
-            recovery={'background': True, 'window': body.get('window') or 'all'})
-    window = str(body.get("window") or "all")
+            recovery={'background': True, 'window': window})
     sources = enabled_history_sources(contract.taste_history_store)
     results = list((resume_state or {}).get('refresh_results') or [])
     completed = set((resume_state or {}).get('completed_profiles') or [])
@@ -339,13 +344,14 @@ def _refresh_warnings(results: list[dict]) -> dict:
 
 
 def w_taste_source(contract: WebContract, body):
+    window = _taste_window(str(body.get("window") or "all"))
     if body.get("operation") in ("add", "disable", "enable", "delete_browser"):
         configure_browser(contract.taste_history_store, body["operation"], body)
         if body["operation"] == "delete_browser":
             analysis = analyze_history(contract.taste_history_store, contract.taste_history_root)
             write_manifest(contract.taste_history_manifest, [], analysis)
         contract.cache_bust()
-        return {"dashboard": q_taste(contract, {"window": str(body.get("window") or "all")})}
+        return {"dashboard": q_taste(contract, {"window": window})}
     if body.get("operation") != "remove":
         raise ValueError("invalid taste source operation")
     source_key = str(body.get("source_key") or "")
@@ -357,7 +363,7 @@ def w_taste_source(contract: WebContract, body):
     contract.cache_bust()
     return {
         "removed": removed,
-        "dashboard": q_taste(contract, {"window": str(body.get("window") or "all")}),
+        "dashboard": q_taste(contract, {"window": window}),
     }
 
 
@@ -498,29 +504,34 @@ def q_stats_items(contract: WebContract, args):
     requested_page = max(1, int(args.get("page", "1")))
     predicate = _COVERAGE_FIELDS[field]
     scope, scope_params = _catalog_scope(contract)
-    where = f" FROM asset a WHERE a.medium='video' AND {scope}" + (
-        f" AND NOT ({predicate})" if state == "missing" else f" AND ({predicate})")
     sort = args.get("sort", "")
     direction = args.get("dir", "asc")
     if (sort and sort not in _COVERAGE_SORT) or direction not in {"asc", "desc"}:
         raise ValueError("invalid coverage sort")
-    order = "a.id DESC"
-    if sort:
-        order = f"{_COVERAGE_SORT[sort]} COLLATE NOCASE {direction.upper()}, {order}"
-    values = tuple(scope_params)
     needle = str(args.get("q") or "").strip()
-    if needle:
-        where += " AND (" + " OR ".join(
-            f"instr(lower(a.{column}), lower(?)) > 0" for column in ("catalog_title", "name", "code")) + ")"
-        values += (needle,) * 3
-    with contract.read_connection() as c:
-        c.execute("BEGIN")
-        total = c.execute("SELECT count(*)" + where, values).fetchone()[0]
-        page = min(requested_page, max(1, (total + page_size - 1) // page_size))
-        items = [dict(row) for row in c.execute(
-            CATALOG_LIST_SELECT + where
-            + f" ORDER BY {order} LIMIT ? OFFSET ?", (*values, page_size, (page - 1) * page_size))]
-    attach_catalog_list_fields(contract, items)
+    with contract.catalog_snapshot() as c:
+        if module := native_stream.extension():
+            total, page, rows = module.stats_coverage(
+                c, (scope, scope_params), (predicate, state == "missing", needle),
+                (sort, direction), (page_size, min(requested_page, 2**63 - 1)), EFFECTIVE_REGION_SQL)
+            items = [dict(row) for row in rows]
+        else:
+            where = f" FROM asset a WHERE a.medium='video' AND {scope}" + (
+                f" AND NOT ({predicate})" if state == "missing" else f" AND ({predicate})")
+            order = "a.id DESC"
+            if sort:
+                order = f"{_COVERAGE_SORT[sort]} COLLATE NOCASE {direction.upper()}, {order}"
+            values = tuple(scope_params)
+            if needle:
+                where += " AND (" + " OR ".join(
+                    f"instr(lower(a.{column}), lower(?)) > 0" for column in ("catalog_title", "name", "code")) + ")"
+                values += (needle,) * 3
+            total = c.execute("SELECT count(*)" + where, values).fetchone()[0]
+            page = min(requested_page, max(1, (total + page_size - 1) // page_size))
+            items = [dict(row) for row in c.execute(
+                CATALOG_LIST_SELECT + where
+                + f" ORDER BY {order} LIMIT ? OFFSET ?", (*values, page_size, (page - 1) * page_size))]
+        attach_catalog_list_fields(contract, items)
     return {"total": total, "page": page, "items": items}
 
 
@@ -538,6 +549,10 @@ def _bands(c, scope: tuple[str, list], column: str, order: tuple[str, ...],
     counts = {row[0]: row[1] for row in c.execute(
         f"SELECT a.{column},count(*) FROM asset a WHERE a.medium='video' AND a.{column} IS NOT NULL "
         f"AND {clause} GROUP BY a.{column}", params)}
+    return _band_rows(counts, order, codes)
+
+
+def _band_rows(counts, order, codes=None):
     extra = sorted(key for key in counts if key not in order)
     codes = codes or {}
     return [{"k": key, "n": counts.get(key, 0), **({"label_code": codes[key]} if key in codes else {})}
@@ -553,6 +568,15 @@ _ONLINE_ONLY = ("(fi.asset_id IS NULL OR NOT EXISTS(SELECT 1 FROM asset a "
 def _utc_offset(moment: datetime) -> str:
     offset = moment.strftime("%z") or "+0000"
     return f"UTC{offset[:3]}:{offset[3:]}"
+
+
+def _local_slot(stamp):
+    try:
+        moment = datetime.fromtimestamp(stamp).astimezone()
+    except (OverflowError, OSError, ValueError):
+        return None
+    return moment.date().isoformat(), moment.weekday(), moment.hour
+
 
 
 def _play_activity(c, has_follow: bool) -> dict[str, object]:
@@ -572,14 +596,17 @@ def _play_activity(c, has_follow: bool) -> dict[str, object]:
     for stamp in stamps:
         if not stamp or stamp <= 0:
             continue
-        try:
-            moment = datetime.fromtimestamp(stamp).astimezone()
-        except (OverflowError, OSError, ValueError):
+        point = _local_slot(stamp)
+        if point is None:
             continue
-        day = moment.date().isoformat()
+        day, weekday, hour = point
         days[day] = days.get(day, 0) + 1
-        slot = (moment.weekday(), moment.hour)
+        slot = (weekday, hour)
         hours[slot] = hours.get(slot, 0) + 1
+    return _activity_rows(days, hours)
+
+
+def _activity_rows(days, hours):
     return {
         "timezone": _utc_offset(datetime.now().astimezone()),
         "days": [{"date": day, "count": count} for day, count in sorted(days.items())],
@@ -616,21 +643,41 @@ def q_stats(contract: WebContract):
     config = settings_file.active()
     libraries = [(library, media_libraries.predicate(config, library["id"]))
                  for library in media_libraries.libraries(config)]
-    scope = _catalog_scope(contract)
-    out = dict(contract.cached_until_changed(
-        "stats-ledger", lambda: _ledger_stats(contract, scope, libraries),
-        repr((scope, libraries)), tables=STATS_TABLES))
-    out.update(contract.cached_until_changed(
-        "stats-playback", lambda: _playback_stats(contract, scope),
-        repr((_utc_offset(datetime.now().astimezone()), scope)), tables=PLAY_STATS_TABLES))
-    out["recent"] = _recent_list_rows(contract, out["recent"])
+    with contract.catalog_snapshot():
+        scope = _catalog_scope(contract)
+        out = dict(contract.cached_until_changed(
+            "stats-ledger", lambda: _ledger_stats(contract, scope, libraries),
+            repr((scope, libraries)), tables=STATS_TABLES))
+        out.update(contract.cached_until_changed(
+            "stats-playback", lambda: _playback_stats(contract, scope),
+            repr((_utc_offset(datetime.now().astimezone()), scope)), tables=PLAY_STATS_TABLES))
+        out["recent"] = _recent_list_rows(contract, out["recent"])
     out.update(contract.cached_for("stats-storage", _storage_stats, ttl=CACHE_TTL))
     return out
+
+
+def _native_inventory(module, c, scope, libraries):
+    data = module.stats_inventory(
+        c, scope, [condition for _, condition in libraries], list(_COVERAGE_FIELDS.values()),
+        VISIBLE_CATALOG_ASSET, _CONTENT_TAG)
+    out = {key: [dict(row) for row in data[key]] for key in ("by_loc", "by_medium", "tag_source")}
+    out["by_length"] = _band_rows(dict(data["by_length"]), LENGTH_BANDS)
+    out["by_quality"] = _band_rows(dict(data["by_quality"]), QUALITY_BANDS, QUALITY_LABEL_CODES)
+    out["by_library"] = [
+        {"k": library["id"], "name": library["name"], "icon": library["icon"], **dict(counts)}
+        for (library, _), counts in zip(libraries, data["by_library"], strict=True)]
+    out["attribution"] = dict(zip(("videos", *_COVERAGE_FIELDS), data["attribution"], strict=True))
+    out["tag_cov"] = out["attribution"]["tags"]
+    out["top_tags"] = [dict(row, cat=tag_cat(row["k"])) for row in data["top_tags"]]
+    return out
+
 
 
 def _ledger_stats(contract: WebContract, scope: tuple[str, list], libraries) -> dict:
     clause, params = scope
     with contract.read_connection() as c:
+        if module := native_stream.extension():
+            return _native_inventory(module, c, scope, libraries)
         out = {}
         out["by_loc"] = [dict(r) for r in c.execute(
             "SELECT a.location k, count(*) n, COALESCE(sum(a.size),0) bytes, "
@@ -654,9 +701,6 @@ def _ledger_stats(contract: WebContract, scope: tuple[str, list], libraries) -> 
         out["attribution"] = dict(c.execute(
             f"SELECT count(*) videos, {fields} FROM asset a WHERE a.medium='video' AND {clause}",
             params).fetchone())
-        def one(sql, *a):
-            r = c.execute(sql, a).fetchone()
-            return r[0] if r else 0
         out["tag_source"] = [dict(r) for r in c.execute(
             "SELECT source k, count(*) n, count(DISTINCT asset_id) assets "
             "FROM asset_tag GROUP BY source ORDER BY n DESC")]
@@ -668,9 +712,27 @@ def _ledger_stats(contract: WebContract, scope: tuple[str, list], libraries) -> 
     return out
 
 
+def _native_playback(module, c, scope):
+    predicates = tuple(state_predicate(name) for name in ("played", "liked", "dislike", "seen"))
+    data = module.stats_playback(c, scope, predicates, _local_slot)
+    counts = {**data["library"], **data["totals"],
+              "online_played": data["online_played"], "online_play_seconds": data["online_play_seconds"]}
+    counts["played"] = counts["library_played"] + counts["online_played"]
+    counts["play_seconds"] = counts["library_play_seconds"] + counts["online_play_seconds"]
+    return {
+        "consumption": counts,
+        "recent": [dict(row) for row in data["recent"]],
+        "play_activity": _activity_rows(data["days"], data["hours"]),
+        "replays": [{"k": plays, "n": count} for plays, count in data["replays"].items()],
+    }
+
+
+
 def _playback_stats(contract: WebContract, scope: tuple[str, list]) -> dict:
     clause, params = scope
     with contract.read_connection() as c:
+        if module := native_stream.extension():
+            return _native_playback(module, c, scope)
         out = {}
         def one(sql, *args):
             row = c.execute(sql, args).fetchone()
@@ -756,19 +818,27 @@ def _storage_stats() -> dict:
     rows = _storage_volumes()
     # 没取得容量的行认不出卷，各算一个。
     keys = [row.pop("_volume", None) or ("row", index) for index, row in enumerate(rows)]
-    volumes: dict[object, dict[str, object]] = {}
-    for key, row in zip(keys, rows):
-        volumes.setdefault(key, row)
-    measured = [row for row in volumes.values() if row["total"] is not None]
     out = {"storage_volumes": rows}
-    out["storage_summary"] = {
-        "volumes": len(volumes),
-        "online": len({key for key, row in zip(keys, rows) if row["online"]}),
-        "measured": len(measured),
-        "free": sum(int(row["free"]) for row in measured),
-        "used": sum(int(row["used"]) for row in measured),
-        "total": sum(int(row["total"]) for row in measured),
-    }
+    if module := native_stream.extension():
+        ids = {}
+        measures = [(ids.setdefault(key, len(ids)), row["online"],
+                     (int(row["free"]), int(row["used"]), int(row["total"])) if row["total"] is not None else None)
+                    for key, row in zip(keys, rows, strict=True)]
+        fields = ("volumes", "online", "measured", "free", "used", "total")
+        out["storage_summary"] = dict(zip(fields, module.stats_storage(measures), strict=True))
+    else:
+        volumes: dict[object, dict[str, object]] = {}
+        for key, row in zip(keys, rows):
+            volumes.setdefault(key, row)
+        measured = [row for row in volumes.values() if row["total"] is not None]
+        out["storage_summary"] = {
+            "volumes": len(volumes),
+            "online": len({key for key, row in zip(keys, rows) if row["online"]}),
+            "measured": len(measured),
+            "free": sum(int(row["free"]) for row in measured),
+            "used": sum(int(row["used"]) for row in measured),
+            "total": sum(int(row["total"]) for row in measured),
+        }
     system = next((row for row in out["storage_volumes"] if row["kind"] == "system"), None)
     out["system_disk"] = (
         {"root": system["root"], "free": system["free"], "total": system["total"]}

@@ -13,6 +13,8 @@ pub mod lists;
 pub mod parts;
 pub mod related;
 pub mod search;
+pub mod stats;
+pub mod taste;
 pub mod versions;
 
 pub const FIRST_SEEN: &str = "CASE WHEN a.first_seen GLOB '????-??-?? ??:??:??' THEN strftime('%Y-%m-%dT%H:%M:%SZ',a.first_seen,'utc') ELSE a.first_seen END";

@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0202-native-catalog.md sha256:9f12a4087576 -->
+<!-- translated-from: docs/zh-CN/adr/0202-native-catalog.md sha256:37e410c14b0e -->
 
 # ADR-0202 Share one read snapshot for a catalog page and its totals
 
@@ -31,3 +31,7 @@ Rust reads identities, redirects, rosters, releases, profiles, galleries and tag
 ## Playlists, favorites and resume
 
 Rust reads playlists and members within the current profile snapshot and ranks faces by frequency and first appearance. If a bookmark points to a missing file or a different list, cards and details choose the first playable item without writing back. Cards without thumbnails keep the existing placeholder. Favorites coalesce by current identity and ignore invalid IDs. Python retains settings, online tag policy, image availability, card projection and writes. No schema change is required to revert.
+
+## Statistics and taste windows
+
+Inventory, coverage lists, watch totals and recent rows each use one consistent ledger snapshot per request. Disk probes run outside it. Rust counts visible files, deduplicates playback and volumes, and builds time windows, rankings and signal totals. Window validation precedes source discovery. The original task center alone manages refresh jobs and checkpoints. Python retains SQLite connections, browser parsing and identity resolution, local time, text, caches and presentation. Reverting requires no schema change.

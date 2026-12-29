@@ -140,6 +140,7 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 & .\scripts\test.ps1 -Focus test_native_versions,test_related,test_rm_web,test_custom_metadata,test_web_links
 & .\scripts\test.ps1 -Focus test_native_entities,test_native_portrait,test_native_picture,test_agency_entity,test_label_maker
 & .\scripts\test.ps1 -Focus test_native_lists,test_web_library_shortcuts,frontend/test/react/playlists.test.tsx
+& .\scripts\test.ps1 -Focus test_native_stats,test_native_taste,frontend/test/react/taste.test.tsx
 ```
 
 `test_native_stream` 在临时目录构建调试扩展，与原实现逐字节核对普通文件、虚拟 MP4、SMB 区间和 STRM 文本。并发用例占满送流线程，再取消同样数量的排队请求，核验文件打开次数和清理。Windows 原播放器用例加载发布扩展，验证音轨解码、全屏、字幕、拖动、续播、关闭和句柄释放。开发时可在已同步的 Windows 环境执行 `& .\scripts\build_native_media.ps1 -TargetDirectory target` 同时构建两个原生组件。
@@ -165,6 +166,8 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 `test_native_entities` 用隔离账本对照别名冲突、合并、分组统计、成员、子厂牌和照片分页。原页面从别名进入资料、访问事务所、点选成员，再查看标签下的作品。
 
 `test_native_lists` 比较两份账本的列表、头像、收藏和命名筛选。在原页面跳过已消失项，切换到第三项，关闭并刷新后验证续播。
+
+`test_native_stats` 在汇总期间提交扫描结果，通过原页面打开有番号和无番号清单。`test_native_taste` 在隔离的合成浏览器配置中切换时间范围，核对刷新一次、断点续跑及无效范围拒绝。
 
 源码运行前执行 `cargo build --release --locked -p peach-media --target-dir target`，扫描入口会使用 `target/release` 下的程序。Windows 打包入口调用 `scripts/build_native_media.ps1`，核对程序与目标依赖许可后放入 `tools/native`。定向验证不签发交付记录。流程与剩余 Python 依赖见[迁移矩阵](NATIVE_MIGRATION.md)。
 

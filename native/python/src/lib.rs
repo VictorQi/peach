@@ -6,6 +6,8 @@ mod lists;
 mod player;
 mod resume;
 mod search;
+mod stats;
+mod taste;
 mod timeline;
 mod versions;
 use peach_read::reader::{Layout, Reader, Stamp};
@@ -418,6 +420,20 @@ mod _peach_native {
     use super::search::shortcut_filters;
     #[pymodule_export]
     use super::search::suggest;
+    #[pymodule_export]
+    use super::stats::stats_coverage;
+    #[pymodule_export]
+    use super::stats::stats_inventory;
+    #[pymodule_export]
+    use super::stats::stats_playback;
+    #[pymodule_export]
+    use super::stats::stats_storage;
+    #[pymodule_export]
+    use super::taste::taste_dashboard;
+    #[pymodule_export]
+    use super::taste::taste_signals;
+    #[pymodule_export]
+    use super::taste::taste_window;
     #[pymodule_export]
     use super::timeline::bif_index;
     #[pymodule_export]

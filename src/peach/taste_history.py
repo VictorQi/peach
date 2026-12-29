@@ -31,7 +31,7 @@ from browserexport.browsers.common import Schema
 from browserexport.common import BrowserexportError
 import ahocorasick
 
-from . import interface_text
+from . import interface_text, native_stream
 from .catalog_rules import LENGTH_TAGS, TECH_TAGS
 from .catalog_vocabulary import PORTRAIT
 from .migrations import readonly_uri
@@ -931,6 +931,22 @@ def _history_rows(store_path: Path) -> _HistoryRows | None:
     return cached
 
 
+def _native_window(module, history, since):
+    data = module.taste_window(history.visited, (stamp for stamp, _, _ in history.bookmarks), history.taste, since)
+    data["sources"] = [dict(row) for row in history.sources]
+    data["activity"] = {
+        "timezone": "UTC+08:00",
+        "days": [{"date": day, "count": count} for day, count in data.pop("days").items()],
+        "hours": [{"weekday": day, "hour": hour, "count": count}
+                  for (day, hour), count in data.pop("hours").items()],
+    }
+    data["creator_domains"] = {name: Counter(items) for name, items in data["creator_domains"].items()}
+    for name in ("tags", "creators", "categories", "domains", "bookmark_tags", "bookmark_creators", "bookmark_domains"):
+        data[name] = Counter(data[name])
+    return data
+
+
+
 def _history_dashboard_evidence(store_path: Path, since: str | None) -> dict[str, object]:
     empty = {
         "visits": 0, "bookmarks": 0, "sources": [], "range_start": None, "range_end": None,
@@ -943,6 +959,8 @@ def _history_dashboard_evidence(store_path: Path, since: str | None) -> dict[str
     history = _history_rows(store_path)
     if history is None:
         return empty
+    if module := native_stream.extension():
+        return _native_window(module, history, since)
     # 与 SQL 的 `visited_at>=?` 同一个比较：两边都是按字符串比。行序保持查询出来的
     # 顺序，计数相同的几项在 `most_common` 里的先后因此不变。
     visited = [value for value in history.visited if value >= since] if since else history.visited
@@ -1430,6 +1448,23 @@ def _attach_bookmark_counts(rows, counts):
             ("bookmarks", row["web_bookmarks"] > 0), ("peach", row["peach_score"] > 0)) if present]))
 
 
+def _evidence_rankings(ledger_connection, since, exclude_disliked, web):
+    """本机观看与浏览证据只合并一次，同时给出归属和分数。"""
+    if module := native_stream.extension():
+        from .entities import male_performer_ids
+        peach = module.taste_dashboard(ledger_connection, set(male_performer_ids(ledger_connection)),
+                                       _epoch(since), exclude_disliked, _epoch, web)
+        rankings = peach.pop("ranks")
+        for kind in ("studio", "series"):
+            for row in rankings.get(kind, ()):
+                row.update(evidence_fields(["peach"]))
+    else:
+        peach = _peach_dashboard_evidence(ledger_connection, since, exclude_disliked=exclude_disliked)
+        rankings = {kind: _rank_combined(kind, web.get(kind, Counter()), peach, limit=1000)
+                    for kind in ("tag", "creator", "performer", "studio", "series")}
+    return peach, rankings
+
+
 def build_taste_dashboard(
     history_store: Path,
     ledger_connection: sqlite3.Connection,
@@ -1440,19 +1475,19 @@ def build_taste_dashboard(
     """Build a privacy-bounded, read-only taste view from both evidence stores."""
     history = _history_dashboard_evidence(history_store, since)
     browser_performers = _linked_history_evidence(history_store, ledger_connection, since, history)
-    peach = _peach_dashboard_evidence(ledger_connection, since, exclude_disliked=exclude_disliked)
-    all_tags = [row for row in _rank_combined("tag", history["tags"], peach, limit=1000)
-                if row["name"] not in LENGTH_TAGS]
-    all_creators = _rank_combined("creator", history["creators"], peach, limit=1000)
+    web = {"tag": history["tags"], "creator": history["creators"], "performer": browser_performers}
+    peach, rankings = _evidence_rankings(ledger_connection, since, exclude_disliked, web)
+    all_tags = [row for row in rankings.get("tag", []) if row["name"] not in LENGTH_TAGS]
+    all_creators = rankings.get("creator", [])
     for row in all_creators:
         source_counts = history["creator_domains"].get(str(row["name"]).casefold().strip(), Counter())
         row["source_domain"] = source_counts.most_common(1)[0][0] if source_counts else None
-    all_performers = _rank_combined("performer", browser_performers, peach, limit=1000)
+    all_performers = rankings.get("performer", [])
     for rows, counts in ((all_tags, history["bookmark_tags"]), (all_creators, history["bookmark_creators"]),
                          (all_performers, history["bookmark_performers"])):
         _attach_bookmark_counts(rows, counts)
-    all_studios = _rank_combined("studio", Counter(), peach, limit=1000)
-    all_series = _rank_combined("series", Counter(), peach, limit=1000)
+    all_studios = rankings.get("studio", [])
+    all_series = rankings.get("series", [])
     tags, creators, performers = all_tags[:30], all_creators[:30], all_performers[:30]
 
     category_scores: Counter[str] = Counter(history["categories"])
