@@ -51,15 +51,11 @@ fn save_new(name: &str, data: &[u8]) -> io::Result<()> {
         .write_all(data)
 }
 
-pub fn poster(tool: &mut Tool, cell: u8) -> io::Result<()> {
+fn extract_cell(tool: &mut Tool, cell: u8, scale: &str, width: u32) -> io::Result<Option<Vec<u8>>> {
     if cell >= 9 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let filter = format!(
-        "crop=iw/3:ih/3:iw/3*{}:ih/3*{},scale='min(640,iw)':-2",
-        cell % 3,
-        cell / 3
-    );
+    let filter = format!("crop=iw/3:ih/3:iw/3*{}:ih/3*{},{scale}", cell % 3, cell / 3);
     let mut cmd = tool.input()?;
     cmd.args([
         "-nostdin",
@@ -78,10 +74,74 @@ pub fn poster(tool: &mut Tool, cell: u8) -> io::Result<()> {
         "pipe:1",
     ]);
     let result = tool.invoke(&mut cmd, Duration::from_secs(30), 8 * 1024 * 1024)?;
-    if !result.status.success() || !readable(&result.data, 640) {
-        return event(json!({"unavailable": true}));
+    Ok((result.status.success() && readable(&result.data, width)).then_some(result.data))
+}
+
+/// The original representative uses the first bright cell, then the brightest of six.
+/// Measure the compressed JPEG, including rounding introduced by the first encode.
+pub fn avatar(tool: &mut Tool) -> io::Result<()> {
+    let mut best: Option<(u8, Vec<u8>)> = None;
+    for cell in [4, 0, 7, 2, 6, 8] {
+        let Some(data) = extract_cell(
+            tool,
+            cell,
+            "scale=160:160:force_original_aspect_ratio=increase,crop=160:160",
+            160,
+        )?
+        else {
+            return event(json!({"unavailable":true}));
+        };
+        let level = brightness(tool, &data)?;
+        if best.as_ref().is_none_or(|(peak, _)| level > *peak) {
+            best = Some((level, data));
+        }
+        if level >= 60 {
+            break;
+        }
     }
-    save_new("poster.jpg", &result.data)?;
+    match best {
+        Some((12.., data)) => {
+            save_new("avatar.jpg", &data)?;
+            event(json!({"avatar":true}))
+        }
+        _ => event(json!({"avatar":"dark"})),
+    }
+}
+
+fn brightness(tool: &Tool, jpeg: &[u8]) -> io::Result<u8> {
+    const NAME: &str = "candidate.jpg";
+    save_new(NAME, jpeg)?;
+    let mut cmd = tool.command();
+    cmd.stdin(Stdio::null()).args([
+        "-nostdin",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+        NAME,
+        "-vf",
+        "scale=1:1",
+        "-frames:v",
+        "1",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "gray",
+        "pipe:1",
+    ]);
+    let result = tool.invoke(&mut cmd, Duration::from_secs(20), 1);
+    std::fs::remove_file(NAME)?;
+    match result {
+        Ok(raw) => Ok(raw.data.first().copied().unwrap_or_default()),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(0),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn poster(tool: &mut Tool, cell: u8) -> io::Result<()> {
+    let Some(data) = extract_cell(tool, cell, "scale='min(640,iw)':-2", 640)? else {
+        return event(json!({"unavailable": true}));
+    };
+    save_new("poster.jpg", &data)?;
     event(json!({"poster": true}))
 }
 

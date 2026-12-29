@@ -36,6 +36,8 @@ FFprobe 和 FFmpeg 沿用 Peach 选择的工具。Tokio 负责子进程、并发
 
 [图片处理](../adr/0200-native-picture-cache.md) 复用锁定的 image 0.25.9，按需开启 JPEG、PNG、GIF、BMP 和 WebP。原产品的有损 WebP 需要保留质量参数与编码方法，image 的无损写入器无法设置这两项。webpx 0.5.1 仅开启标准库和编码，构建使用 libwebp-sys 0.14.5 随附的 C 源码。打包检查上游许可、专利授权和封装库许可。升级时重新核对锁定源码、目标平台构建和许可文本，运行原生内存检查。
 
+实体图沿用相同的目录权限与图像依赖。启用 image 已有的 ICO 读取功能以测量厂牌图标。peach-picture 复用 peach-read 按目录句柄打开图片与类型旁车，不增加第三方依赖。
+
 ## 许可证兼容
 
 Peach 以 AGPL-3.0-or-later 发布。现行做法：

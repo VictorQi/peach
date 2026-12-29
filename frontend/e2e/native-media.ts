@@ -41,6 +41,8 @@ try {
     ]);
     assert.equal(response.status(), 200, await response.text());
     assert.equal(response.request().postDataJSON().action, 'resume');
+  } else if (action === 'portraits') {
+    await portraits();
   } else if (action === 'pictures') {
     await pictures();
   } else {
@@ -107,6 +109,46 @@ async function cropAndRestore() {
   const restored = await submit('恢复默认');
   assert.equal(restored.input.box, null);
   assert.notEqual(restored.saved.poster_box?.method, 'manual');
+}
+
+async function portraits() {
+  await page.goto(new URL('/performers', page.url()).href);
+  const face = page.locator('img[src^="/entity-image?kind=performer"]').first();
+  await face.waitFor({ timeout: 15_000 });
+  const indexed = new URL(await face.evaluate((img: HTMLImageElement) => img.src));
+  assert.equal(indexed.searchParams.get('thumb'), '1');
+  assert.ok(indexed.searchParams.get('v'));
+  assert.equal(await width(face), 640);
+  await page.screenshot({ path: join(artifacts, 'people.png') });
+  for (const [section, kind, title] of [
+    ['performers', 'performer', 'Mira Demo'], ['creators', 'creator', 'Sample Author'],
+    ['series', 'series', 'Sample Edition'], ['agencies', 'agency', 'Demo Office'],
+    ['studios', 'studio', 'North Sample'],
+  ] as const) {
+    await page.goto(new URL(`/${section}/${encodeURIComponent(title)}`, page.url()).href);
+    const image = page.locator(`[data-entity-portrait][data-entity-kind="${kind}"] img`).first();
+    await image.waitFor({ timeout: 15_000 });
+    const url = new URL(await image.evaluate((img: HTMLImageElement) => img.src));
+    if (kind === 'studio') {
+      assert.equal(url.pathname, '/logo');
+      assert.equal(url.searchParams.get('variant'), 'large');
+      assert.equal(await width(image), 330);
+    } else {
+      assert.equal(url.pathname, '/entity-image');
+      assert.equal(url.searchParams.get('kind'), kind);
+      assert.ok(!url.searchParams.has('thumb'));
+      assert.equal(await width(image), 920);
+    }
+    if (kind === 'performer') {
+      assert.equal(url.searchParams.get('v'), indexed.searchParams.get('v'));
+      assert.equal(url.searchParams.get('id'), indexed.searchParams.get('id'));
+    }
+    const headers = await page.request.head(url.href);
+    assert.equal(headers.status(), 200);
+    assert.equal(headers.headers()['content-type'], 'image/png');
+    assert.ok(headers.headers().etag);
+    await page.screenshot({ path: join(artifacts, `${kind}.png`) });
+  }
 }
 
 async function pictures() {

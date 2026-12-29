@@ -409,6 +409,7 @@ name = "peach-picture"
 version = "0.1.0"
 dependencies = [
  "image",
+ "peach-read",
  "webpx",
 ]
 

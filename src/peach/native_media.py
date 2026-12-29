@@ -109,6 +109,19 @@ def probe(tool, source, timeout):
     raise WorkerError('Invalid media metadata')
 
 
+def avatar(worker, tool, root, source, output):
+    request = dict(op='avatar', root=str(root))
+    with bind(worker), tempfile.TemporaryDirectory(prefix='peach-avatar-') as temporary:
+        # 最多六格。每格允许抽图 30 秒，测量 20 秒。
+        status = _invoke(tool, source, request, timeout=300, directory=temporary)
+        if status == 'dark':
+            return False
+        if status is not True:
+            raise WorkerError('Invalid avatar response')
+        shutil.copyfile(Path(temporary) / 'avatar.jpg', output)
+        return True
+
+
 def poster(worker, tool, root, source, cell, output):
     request = dict(op='poster', root=str(root), cell=cell)
     with bind(worker), tempfile.TemporaryDirectory(prefix='peach-poster-') as temporary:

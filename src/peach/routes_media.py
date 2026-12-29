@@ -37,12 +37,12 @@ from starlette.requests import ClientDisconnect
 from . import (
     avatar_face, avatar_online, avatar_picker, avatar_provider, cover_artwork, error_reporting,
     follow_assets, follow_providers, images, interface_text,
-    jav_poster_crop, link_marks, link_status, native_stream, peach_proxy, public_http, scraping_access, site_icons,
+    jav_poster_crop, link_marks, link_status, native_stream, peach_proxy, picture, public_http, scraping_access, site_icons,
     social_links, subtitles,
     taste_history, timeline_sheets, web_follow, web_timeline_thumbnails,
 )
 from .playback_loudness import cached_video, local_video
-from .config import GENERATED_DIR, PROJECT_ROOT
+from .config import PROJECT_ROOT
 from .entities import resolve_entity_id
 from .fsutil import atomic_path
 from .follow import FollowSourceError
@@ -62,7 +62,7 @@ from .routes_auth import require_auth
 from .segments import SegmentCancelled, SegmentUnavailable, build_hls_playlist
 from .streaming import (
     _cancel_and_wait, _wait_for_disconnect,
-    BufferedFileResponse, CancellableFileResponse, SplicedMp4Response, run_until_disconnect,
+    BufferedFileResponse, CancellableFileResponse, SplicedMp4Response, image_file, run_until_disconnect,
 )
 from .remote_media_cache import MEDIA_SECURITY_HEADERS
 from .transcodes import TranscodeCancelled, TranscodeNeedsSession, TranscodeUnavailable, parse_decode
@@ -111,7 +111,8 @@ def _asset_response(request: Request, path: Path | None, *, placeholder: bool = 
         return Response(PLACEHOLDER_IMAGE, status_code=404,
                         media_type=PLACEHOLDER_CONTENT_TYPE,
                         headers={"cache-control": "no-store"})
-    return _image_response(request, path, media_type=follow_assets.content_type(path))
+    return _image_response(request, path, media_type=follow_assets.content_type(path),
+                           root=_asset_root(request.app.state))
 
 #: 文件名里不能出现的字符，按 Windows 的最严口径取——落盘的那台多半是它。
 _UNSAFE_FILENAME = re.compile('[\\/:*?"<>|]+|[\x00-\x1f]+')
@@ -129,13 +130,7 @@ def _image_response(request: Request, path: Path, media_type: str | None = None,
     if isinstance(path, SmbResource):
         from .smb_response import SmbResponse
         return SmbResponse(path, media_type=media_type)
-    known = known or path.stat()
-    source = native_stream.source(path, known, asset_id, root) if root is not None else None
-    if source is None:
-        response = FileResponse(path, media_type=media_type, stat_result=known)
-    else:
-        response = BufferedFileResponse(path, media_type=media_type, stat_result=known, native_source=source,
-                                        registry=request.app.state.stream_sessions)
+    response = image_file(request.app.state, path, media_type, root, known=known, asset_id=asset_id)
     response.headers.update(MEDIA_SECURITY_HEADERS)
     response.headers["Cache-Control"] = "private, no-cache"
     if StaticFiles().is_not_modified(response.headers, request.headers):
@@ -1021,7 +1016,8 @@ def avatar(request: Request, id: int, args: dict[str, str] = Depends(require_aut
         path = request.app.state.preview_service.avatar(id)
     except PreviewUnavailable:
         return JSONResponse({"error": "unavailable"}, status_code=404)
-    return _image_response(request, path, media_type="image/jpeg")
+    return _image_response(request, path, media_type="image/jpeg",
+                           root=request.app.state.preview_service.avatar_root, asset_id=id)
 
 
 @router.api_route("/follow-avatar", methods=["GET", "HEAD"])
@@ -1107,7 +1103,7 @@ def source_icon(request: Request, provider: str = "", args: dict[str, str] = Dep
     if provider in follow_assets.SOURCE_ICON_URLS:
         bundled = PROJECT_ROOT / 'resources' / 'site-marks' / f'{provider}.png'
         if bundled.is_file():
-            return _image_response(request, bundled, media_type='image/png')
+            return _image_response(request, bundled, media_type='image/png', root=bundled.parent)
     target = follow_assets.SOURCE_ICON_URLS.get(provider)
     if target is None:
         path = None
@@ -1575,7 +1571,9 @@ def logo(request: Request, studio: str = "", variant: str = "",
         path, content_type = request.app.state.preview_service.logo(studio, variant)
     except PreviewUnavailable:
         return JSONResponse({"error": "unavailable"}, status_code=404)
-    response = FileResponse(path, media_type=content_type)
+    service = request.app.state.preview_service
+    root = service.logo_root if path.parent == service.logo_root else service.marks_root
+    response = image_file(request.app.state, path, content_type, root)
     # Logo 可以缓存，但文件会在人工批准或重新归一后原地替换。固定 URL 若缓存
     # 一整天，浏览器会继续显示旧图；no-cache 会复用本地副本并用 ETag 重验。
     response.headers["Cache-Control"] = "public, no-cache"
@@ -1600,23 +1598,34 @@ def _site_mark_response(state, url: str, root: Path, *, allow_fetch: bool = True
     # 存档链接按快照保存的原站找图标，缓存也按原站存：缓存键只看主机，按存档地址存，
     # 所有存档链接就共用 web.archive.org 那一枚。
     page, locate = social_links.archive_view(url)
+    base = Path(state.settings.candidate_root).resolve()
+    if root.parent.resolve() != base or root.name not in {'link-marks', 'site-marks'}:
+        raise MediaUnavailable(0)
+    root = base / root.name
     cached = link_marks.cached_path(root, page)
-    if cached is None:
+    if cached is None or not picture.cache_paths_safe(cached):
         return JSONResponse({"error": "unavailable"}, status_code=404)
-    for folder in (root, GENERATED_DIR / 'link-marks', GENERATED_DIR / 'site-marks'):
+    for folder in dict.fromkeys((root, base / 'link-marks', base / 'site-marks')):
         local = link_marks.cached_path(folder, page)
-        if local is not None and local.is_file():
+        if local is not None and picture.cache_paths_safe(local) and local.is_file():
             cached = local
             break
     marker = cached.with_suffix(".failed")
+    lock = cached.with_suffix('.lock')
+    if not picture.cache_paths_safe(marker, lock):
+        raise MediaUnavailable(0)
 
     def refresh():
+        if not picture.cache_paths_safe(cached, marker, lock):
+            return
         cached.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock(cached.with_suffix('.lock')):
+        with FileLock(lock):
             if (link_marks.is_fresh(cached, ttl=FAVICON_REFRESH_SECONDS)
                     or follow_assets.is_fresh(marker, follow_assets.RETRY_SECONDS)):
                 return
             made = make_mark()
+            if not picture.cache_paths_safe(cached, marker, lock):
+                return
             if made:
                 with atomic_path(cached) as partial:
                     partial.write_bytes(made)
@@ -1657,7 +1666,7 @@ def _site_mark_response(state, url: str, root: Path, *, allow_fetch: bool = True
     if not cached.exists():
         # 取不到就让前端露出下面的地球图标，不要留一个空白圆。
         return JSONResponse({"error": "unavailable"}, status_code=404)
-    result = FileResponse(cached, media_type="image/png", background=background)
+    result = image_file(state, cached, "image/png", base, background=background)
     result.headers["Cache-Control"] = "public, no-cache"
     return result
 
@@ -1678,7 +1687,8 @@ def link_mark(request: Request, id: int = 0, args: dict[str, str] = Depends(requ
             "SELECT url, metadata_json FROM entity_link WHERE id=?", (id,)).fetchone()
     if row is None:
         return JSONResponse({"error": "no such link"}, status_code=404)
-    return _site_mark_response(state, row["url"], GENERATED_DIR / "link-marks",
+    root = state.settings.candidate_root / "link-marks"
+    return _site_mark_response(state, row["url"], root,
                                allow_fetch=link_status.gone_mark(row["metadata_json"]) is None)
 
 
@@ -1706,7 +1716,7 @@ def site_mark(request: Request, source: str = "", domain: str = "",
         # 来源身份使用已核对的原图，保留站点 favicon 的颜色和画布。
         icon = PROJECT_ROOT / "resources" / "site-marks" / f"{source}.png"
         if icon.is_file():
-            result = FileResponse(icon, media_type="image/png")
+            result = image_file(request.app.state, icon, "image/png", icon.parent)
             result.headers["Cache-Control"] = "public, no-cache"
             return result
         target = spec["login"]
@@ -1715,7 +1725,8 @@ def site_mark(request: Request, source: str = "", domain: str = "",
         if host not in taste_history.TASTE_DOMAIN_SUFFIXES:
             return JSONResponse({"error": "no such site"}, status_code=404)
         target = f"https://{host}/"
-    return _site_mark_response(request.app.state, target, GENERATED_DIR / "site-marks")
+    state = request.app.state
+    return _site_mark_response(state, target, state.settings.candidate_root / "site-marks")
 
 
 @router.api_route("/entity-image", methods=["GET", "HEAD"])
@@ -1738,11 +1749,13 @@ def entity_image(request: Request, kind: str, id: int, thumb: int = 0,
             moved = request.url.include_query_params(id=target)
             return RedirectResponse(f"{moved.path}?{moved.query}", status_code=307)
         return JSONResponse({"error": "unavailable"}, status_code=404)
+    root = state.preview_service.avatar_root
     if thumb:
         derived = state.entity_thumb_service.thumbnail(entity_image_key(kind, id), path)
         if derived is not None:
             path, content_type = derived, ENTITY_THUMB_TYPE
-    return _image_response(request, path, media_type=content_type)
+            root = state.entity_thumb_service.root
+    return _image_response(request, path, media_type=content_type, root=root)
 
 
 def current_entity_id(contract, entity_id: int) -> int:

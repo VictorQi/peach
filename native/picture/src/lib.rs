@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! Produce images in memory. The host owns access, generation checks and atomic publication.
 
+pub mod artwork;
+
 use image::{
     DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, Limits,
     codecs::jpeg::JpegEncoder, imageops::FilterType,
@@ -27,6 +29,26 @@ fn supported_format(data: &[u8]) -> io::Result<Option<ImageFormat>> {
                 | ImageFormat::Bmp
         )
     }))
+}
+
+/// Accepted candidate formats must be fully decodable before the host records their provenance.
+pub fn inspect_avatar(data: &[u8]) -> Option<(u32, u32, &'static str)> {
+    let format = supported_format(data).ok()??;
+    let label = match format {
+        ImageFormat::Jpeg if data.windows(2).rev().any(|v| v == b"\xff\xd9") => "JPEG",
+        ImageFormat::Png
+            if data
+                .windows(12)
+                .rev()
+                .any(|v| v == b"\0\0\0\0IEND\xaeB\x60\x82") =>
+        {
+            "PNG"
+        }
+        _ => return None,
+    };
+    let input = decoder(data, format, 80_000_000).ok()?;
+    let image = DynamicImage::from_decoder(input).ok()?;
+    Some((image.width(), image.height(), label))
 }
 
 pub fn dimensions(data: &[u8]) -> io::Result<Option<(u32, u32)>> {

@@ -19,6 +19,12 @@ enum Request {
         source: PathBuf,
         meter: bool,
     },
+    Avatar {
+        tool: PathBuf,
+        source: PathBuf,
+        meter: bool,
+        root: PathBuf,
+    },
     Poster {
         tool: PathBuf,
         source: PathBuf,
@@ -54,6 +60,12 @@ fn run() -> io::Result<()> {
             source,
             meter,
         }
+        | Request::Avatar {
+            tool,
+            source,
+            meter,
+            ..
+        }
         | Request::Poster {
             tool,
             source,
@@ -74,7 +86,7 @@ fn run() -> io::Result<()> {
         return event(json!({"unavailable":true}));
     }
     let opened = match &request {
-        Request::Poster { root, .. } => {
+        Request::Avatar { root, .. } | Request::Poster { root, .. } => {
             let relative = source
                 .strip_prefix(root)
                 .map_err(|_| io::ErrorKind::InvalidInput)?;
@@ -95,6 +107,7 @@ fn run() -> io::Result<()> {
     };
     match &request {
         Request::Probe { .. } => probe(&mut worker),
+        Request::Avatar { .. } => sheet::avatar(&mut worker),
         Request::Poster { cell, .. } => sheet::poster(&mut worker, *cell),
         Request::Sheet {
             duration,

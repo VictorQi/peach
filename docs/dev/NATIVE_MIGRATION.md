@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:7d7d52aaddd2 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:7ed1cf92c376 -->
 
 # Peach Native migration matrix
 
@@ -15,7 +15,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 0–1 | `media` | Scan the fourth folder and publish a nine-frame preview | — | — | Original UI verified |
 | 2 | `read` | Seek and close direct playback | 1 / 3 | media | Original UI verified |
 | 2 | `picture` | View artwork, photos and thumbnails | 13 / 7 | read | Original UI verified |
-| 2 | `portrait` | Load people and organization images | 6 / 12 | picture | Pending analysis |
+| 2 | `portrait` | Load people and organization images | 6 / 12 | picture | Original UI verified |
 | 2 | `hls` | Plan playback, transcode and cancel sessions | 4 / 0 | read | Pending analysis |
 | 2 | `captions` | Switch audio and subtitle tracks | 7 / 3 | hls | Pending analysis |
 | 2 | `timeline` | Preview the timeline and hover cards | 1 / 4 | picture, hls | Pending analysis |
@@ -75,3 +75,9 @@ The original player requests a playback plan and `GET /stream`. External tickets
 From the existing card, open the details, adjust the crop, save, reopen and restore automatic framing. From the photo tab, open the lightbox, switch originals and return with Esc. Both cover sizes, the photo wall and samples use [Rust image processing](../adr/0200-native-picture-cache.md). Posters keep the sheet’s cell positions. The original routes serve `/cover`, `/photo`, `/photo-thumb`, `/thumb`, `/poster`, `/sample-image` and `/sample-thumb` in the current session and media scope.
 
 `test_native_picture`, `test_fastapi_api` and `test_avatar_picker` compare dimensions, orientation, alpha, all nine preview cells, framing, concurrent replacement and conditional requests. Concurrent first views share one sample download. A restart can rebuild from a local original. Python still selects roots, authorizes reads, records signatures, publishes files, downloads and verifies samples, computes automatic framing, writes sidecars and handles network resources and other formats.
+
+## Entity portraits
+
+The performer index requests the 640 variant. Performer, creator, series, agency and studio profiles use the original files and existing brand rules. The list and profile share the entity ID and version. Rust chooses local and packaged marks, reads directory versions, inspects candidates and crops representative avatars from preview sheets. See the [image processing decision](../adr/0200-native-picture-cache.md).
+
+`test_native_portrait` and `test_fastapi_api` cover the original UI, five kinds of full and thumbnail images, logo variants, broken type sidecars, library isolation, site marks, old-ID redirects and duplicate generation. Python retains ledger relations, redirects, providers and review, external fetch and refresh, avatar selection and writes, static compression and compatibility for installations without native components.

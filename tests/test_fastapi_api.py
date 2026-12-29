@@ -1084,8 +1084,7 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         path.write_bytes(b'cached-icon')
         past = time.time() - routes_media.FAVICON_REFRESH_SECONDS - 1
         os.utime(path, (past, past))
-        with patch.object(routes_media, 'GENERATED_DIR', generated), \
-                patch.object(routes_media.site_icons, 'best_mark', return_value=b'fresh-icon') as fetch:
+        with patch.object(routes_media.site_icons, 'best_mark', return_value=b'fresh-icon') as fetch:
             response = routes_media._site_mark_response(self.app.state, 'https://metadata.example/', path.parent)
             self.assertEqual(Path(response.path).read_bytes(), b'cached-icon')
             fetch.assert_not_called()
@@ -1099,8 +1098,7 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         path = link_marks.cached_path(generated / 'link-marks', 'https://metadata.example/')
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'cached-icon')
-        with patch.object(routes_media, 'GENERATED_DIR', generated), \
-                patch.object(routes_media.site_icons, 'best_mark') as fetch:
+        with patch.object(routes_media.site_icons, 'best_mark') as fetch:
             response = routes_media._site_mark_response(self.app.state, 'https://metadata.example/',
                                                        generated / 'site-marks')
         self.assertEqual(Path(response.path), path)
@@ -1115,8 +1113,7 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         path.write_bytes(b'cached-icon')
         past = time.time() - routes_media.FAVICON_REFRESH_SECONDS - 1
         os.utime(path, (past, past))
-        with patch.object(routes_media, 'GENERATED_DIR', generated), \
-                patch.object(routes_media.site_icons, 'best_mark') as fetch:
+        with patch.object(routes_media.site_icons, 'best_mark') as fetch:
             response = routes_media._site_mark_response(self.app.state, 'https://metadata.example/',
                                                        path.parent, allow_fetch=False)
         self.assertEqual(Path(response.path), path)
@@ -1482,10 +1479,6 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         任意地址抓取的口子。白名单里那条后缀的子域同样不认：子域是浏览历史带进来的
         任意值，`sub.kemono.cr` 和 `kemono.cr` 在这里是两件事。
         """
-        from peach import routes_media
-
-        self.addCleanup(setattr, routes_media, "GENERATED_DIR", routes_media.GENERATED_DIR)
-        routes_media.GENERATED_DIR = self.root / "site-marks"
         png = (b"\x89PNG\r\n\x1a\n" + b"\x00" * 8 + b"IHDR" + b"\x00" * 8)
         hosts = []
 
@@ -1613,6 +1606,34 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         for name in ('unknown.png', 'github.svg', '..%2Fgithub.png'):
             self.assertEqual((await self.client.get(f'/site-icon/{name}?t=secret')).status_code, 404)
 
+    async def test_local_source_and_browser_icons_are_read_through_the_authorized_reader(self):
+        from peach import follow_assets, native_stream
+        from support.native_stream import playback_module
+
+        native = await asyncio.to_thread(playback_module)
+        auth = {'X-Token': 'secret', 'Accept-Encoding': 'identity'}
+        root = self.candidate_root / follow_assets.ROOT_NAME
+        cached = follow_assets.cache_path(root, 'icons', 'kemono')
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        cached.write_bytes(b'\x00\x00\x01\x00\x01\x00' + b'\x00' * 24)
+        for url in ['/browser-icon/chrome', '/browser-icon/firefox', '/source-icon?provider=kemono']:
+            with self.subTest(url=url):
+                with patch.object(native_stream, 'extension', return_value=None):
+                    original = await self.client.get(url, headers=auth)
+                self.assertEqual(original.status_code, 200)
+                module = Mock(wraps=native)
+                with patch.object(native_stream, 'extension', return_value=module):
+                    response = await self.client.get(url, headers=auth)
+                    module.Reader.assert_called_once()
+                    head = await self.client.head(url, headers=auth)
+                    cached = await self.client.get(url, headers={**auth, 'If-None-Match': response.headers['etag']})
+                self.assertEqual((response.status_code, response.content), (200, original.content))
+                self.assertEqual((cached.status_code, cached.content), (304, b''))
+                self.assertEqual((head.status_code, head.content), (200, b''))
+                for field in ('etag', 'content-type', 'cache-control'):
+                    self.assertEqual(response.headers[field], original.headers[field])
+                    self.assertEqual(head.headers[field], original.headers[field])
+
     async def test_browser_icons_are_local_authenticated_cacheable_resources(self):
         from peach.browser_icons import catalog, resolve
         self.assertEqual((await self.client.get('/browser-icon/chrome')).status_code, 401)
@@ -1634,10 +1655,6 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
         """两条存档链接；上游按 `colour_of(url)` 给一枚圆形图标，给 None 就 404。返回请求过的地址。"""
         from PIL import Image, ImageDraw
 
-        from peach import routes_media
-
-        self.addCleanup(setattr, routes_media, "GENERATED_DIR", routes_media.GENERATED_DIR)
-        routes_media.GENERATED_DIR = self.root / "generated"
         asked = []
 
         def upstream(request):
@@ -1660,6 +1677,99 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
                 [(901, "https://web.archive.org/web/20220512171500/https://ones-double.com/people/a/"),
                  (902, "https://web.archive.org/web/20221013093626/https://all-p.jp/talent/")])
         return asked
+
+    async def test_entity_fallbacks_and_brand_variants_use_the_same_reader_and_headers(self):
+        from PIL import Image
+        from peach import native_stream, previews
+        from support.native_stream import playback_module
+
+        native = await asyncio.to_thread(playback_module)
+        auth = {'X-Token': 'secret'}
+        service = self.app.state.preview_service
+        builtins = self.root / 'builtins'
+        builtins.mkdir()
+        service.marks_root = builtins
+        Image.new('RGB', (160, 160), 'blue').save(self.avatar_root / '701.jpg')
+        paths = ['/avatar?id=701']
+        for number, kind in enumerate(previews.ENTITY_IMAGE_KINDS, 31):
+            target = self.avatar_root / f'{kind}-{number}.img'
+            Image.new('RGB', (720, 480), 'green').save(target, 'PNG')
+            target.with_suffix('.img.ct').write_text('image/png; charset=binary', encoding='utf-8')
+            paths.extend([f'/entity-image?kind={kind}&id={number}&v=stale{thumb}' for thumb in ('', '&thumb=1')])
+        for name, size in [('Badge.img', 280), ('Badge.icon.img', 80), ('Badge.logo.img', 360)]:
+            target = self.logo_root / name
+            Image.new('RGB', (size, size), 'red').save(target, 'PNG')
+            target.with_suffix('.img.ct').write_text('image/png', encoding='utf-8')
+        Image.new('RGB', (80, 80), 'navy').save(builtins / 'Bundled.png')
+        paths += ['/logo?studio=badge&variant=' + v for v in ('', 'icon', 'large', 'ring', 'unknown')]
+        paths.append('/logo?studio=bundled')
+        self._archive_links(lambda _: 'red')
+        paths.append('/link-mark?id=901')
+        for url in paths:
+            with self.subTest(url=url):
+                with patch.object(native_stream, 'extension', return_value=None):
+                    original = await self.client.get(url, headers=auth)
+                self.assertEqual(original.status_code, 200)
+                module = Mock(wraps=native)
+                with patch.object(native_stream, 'extension', return_value=module):
+                    denied = await self.client.get(url)
+                    self.assertEqual(denied.status_code, 401)
+                    module.Reader.assert_not_called()
+                    actual = await self.client.get(url, headers=auth)
+                    module.Reader.assert_called_once()
+                    head = await self.client.head(url, headers=auth)
+                    piece = await self.client.get(url, headers={**auth, 'Range': 'bytes=3-9'})
+                self.assertEqual((actual.status_code, actual.content), (200, original.content))
+                self.assertEqual((head.status_code, head.content), (200, b''))
+                self.assertEqual((piece.status_code, piece.content), (206, original.content[3:10]))
+                for key in ('cache-control', 'content-type', 'content-length', 'etag', 'last-modified'):
+                    self.assertEqual(actual.headers[key], original.headers[key])
+                    self.assertEqual(head.headers[key], original.headers[key])
+                mode = 'public' if url.startswith(('/logo', '/link-mark')) else 'private'
+                self.assertEqual(actual.headers['cache-control'], mode + ', no-cache')
+        for bad in ('/entity-image?kind=playlist&id=31', '/entity-image?kind=performer&id=741',
+                    '/logo?studio=missing', '/link-mark?id=905'):
+            self.assertEqual((await self.client.get(bad, headers=auth)).status_code, 404)
+
+    async def test_cached_site_marks_are_scoped_to_the_library_that_owns_the_link(self):
+        from peach import link_marks, routes_media
+
+        asked = self._archive_links(lambda _: None)
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE entity_link SET metadata_json=? WHERE id=901",
+                         ('{"gone":{"at":"2026-09-26","note":"HTTP 404"}}',))
+        foreign = self.root / 'other-library'
+        for root, data in [(foreign, b'other'), (self.candidate_root, b'current')]:
+            path = link_marks.cached_path(root / 'site-marks', 'https://ones-double.com/people/a/')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        with patch.object(routes_media, 'GENERATED_DIR', foreign, create=True):
+            auth = {'X-Token': 'secret'}
+            answer = await self.client.get('/link-mark?id=901', headers=auth)
+            self.assertEqual((answer.status_code, answer.content), (200, b'current'))
+            path.unlink()
+            empty = await self.client.get('/link-mark?id=901', headers=auth)
+            self.assertEqual(empty.status_code, 404)
+        self.assertEqual(asked, [])
+
+    async def test_a_mark_cache_mapped_outside_the_active_library_is_never_used_or_refreshed(self):
+        from peach import link_marks, native_stream
+        from support.native_stream import link_directory
+
+        asks = self._archive_links(lambda _: 'green')
+        outside = self.root / 'other-marks'
+        outside.mkdir()
+        path = link_marks.cached_path(outside, 'https://ones-double.com/people/a/')
+        path.write_bytes(b'foreign library')
+        link_directory(self.candidate_root / 'link-marks', outside)
+        for module in (None, native_stream.extension()):
+            with self.subTest(built=module is not None), patch.object(native_stream, 'extension', return_value=module):
+                response = await self.client.get('/link-mark?id=901', headers={'X-Token': 'secret'})
+                missing = await self.client.get('/link-mark?id=902', headers={'X-Token': 'secret'})
+                self.assertEqual((response.status_code, missing.status_code), (404, 404))
+                self.assertEqual(asks, [])
+                self.assertEqual(list(outside.iterdir()), [path])
+                self.assertEqual(path.read_bytes(), b'foreign library')
 
     async def test_archived_links_of_two_sites_get_two_marks(self):
         """存档链接的圆标按快照保存的原站缓存，两家关了门的公司不共用 web.archive.org 那一枚。"""

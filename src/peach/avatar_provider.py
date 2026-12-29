@@ -94,17 +94,27 @@ class AvatarProvenance:
 
 def inspect_avatar(data: bytes) -> InspectedAvatar | None:
     """完整解码可保存的头像，按字节确定格式和尺寸。"""
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            width, height = image.size
-            image_format = (image.format or "").upper()
-            if image_format not in SUPPORTED_FORMATS:
+    from . import native_stream, picture
+
+    module = native_stream.extension()
+    with picture.DECODE_SLOTS:
+        if module is not None and isinstance(data, bytes) and len(data) <= module.thumbnail_limit():
+            inspected = module.inspect_avatar(data)
+            if inspected is None:
                 return None
-            image.verify()
-        with Image.open(io.BytesIO(data)) as image:
-            image.load()
-    except (OSError, SyntaxError, ValueError, EOFError, struct.error, Image.DecompressionBombError):
-        return None
+            width, height, image_format = inspected
+        else:
+            try:
+                with Image.open(io.BytesIO(data)) as image:
+                    width, height = image.size
+                    image_format = (image.format or "").upper()
+                    if image_format not in SUPPORTED_FORMATS:
+                        return None
+                    image.verify()
+                with Image.open(io.BytesIO(data)) as image:
+                    image.load()
+            except (OSError, SyntaxError, ValueError, EOFError, struct.error, Image.DecompressionBombError):
+                return None
     media = SUPPORTED_FORMATS.get(image_format)
     if media is None:
         return None

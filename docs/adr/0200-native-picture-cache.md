@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0200-native-picture-cache.md sha256:2399a500e77a -->
+<!-- translated-from: docs/zh-CN/adr/0200-native-picture-cache.md sha256:7ed4c195261f -->
 
 # ADR-0200 Generate and publish derived images within the existing media request
 
@@ -19,6 +19,14 @@ The HTTP layer authorizes each request and selects the current media root and or
 - The local read budget is 32 MiB. Each edge is limited to 32,768 pixels. JPEG thumbnail inputs are capped at 40 megapixels. WebP thumbnail inputs, measurements and crops are capped at 80 megapixels. At most two full thumbnail or crop operations run concurrently per process. These memory budgets need calibration on smaller machines. The extension releases the Python interpreter lock. Recognized malformed inputs fail directly. Network files, larger files, other formats and installations without the extension use the previous decoder.
 - The host checks the source generation before and after conversion, replaces a same-directory temporary file atomically and records the rule and source. It refuses to associate stale output with a new source. Samples recheck the original and failure marker under the same lock. Records live under `.rules` in the cache root. Older wall images remain available offline after removal of the original. An available original can rebuild the thumbnail even after its URL disappears.
 - Reads retain request authorization, conditional headers and cancellation. The host owns library switches, credential revocation and disk budgets. The original files and ledger schema remain unchanged.
+
+## Entity images, brands and representatives
+
+The page keeps its existing preference order for manual selections, brand marks, entity images, representative artwork, site marks and initials as applicable. Profiles use originals and indexes use thumbnails. Rust reads file versions from both image directories. Entity keys retain kind and ID. For each variant, an approved local file takes precedence over bundled artwork. Large marks prefer vectors and rank bitmaps by area, with the wordmark winning ties. Rings use a square icon of at least 128 pixels when available. Unlabeled old files keep their original route defaults. Invalid sidecars cannot supply response headers. Recognizable image signatures take precedence over corrupt metadata.
+
+JPEG and PNG avatar candidates require a full decode. Keep the content digest and provenance of the original. Representative avatars read zero-based cells 4, 0, 7, 2, 6 and 8 from the authorized sheet. Measure gray levels after encoding a 160-pixel JPEG. Stop at the first level of at least 60, otherwise take the brightest and report the existing dark-image error below 12. Discard temporary output if the source generation changes.
+
+Site marks can only share the two cache folders in the active library. Gone links never trigger outbound requests. A directory link outside the library cannot supply or refresh a mark. The host still owns external fetches, refresh, identity redirects, provenance writes and authorization. Check cache paths before reverting to a version without the new isolation checks.
 
 ## Rollback and validation
 

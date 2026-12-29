@@ -46,6 +46,7 @@ from .jobs import BackgroundJob
 from .media import normalized_path
 # `previews` 是取图那一侧，不是 web 域处理器：依赖方向仍然只有一个走法。落盘名的
 # 规则必须和 `/logo` 用的是同一个函数，否则可用性判定迟早和取图对不上。
+from . import native_stream
 from .previews import ENTITY_IMAGE_KINDS, LOGO_VARIANTS, entity_image_key, logo_key
 from .repository import LedgerDatabase, writing_in_background
 from .task_runs import TaskRunStore
@@ -830,6 +831,12 @@ class WebContract:
         版本是这个厂牌几份变体里最新的修改时间：复核批准是原地替换，地址不带版本时同一页
         里看到的还是旧标识。内置那批随版本分发、不在本机替换，版本是空串。
         """
+        if (module := native_stream.extension()) is not None:
+            try:
+                versions = module.logo_index(self.logo_root, self.marks_root)
+            except OSError:
+                return dict.fromkeys(brand_marks.installed_stems(LOGO_VARIANTS, self.marks_root), "")
+            return {key.casefold(): value for key, value in versions.items()}
         keys: dict[str, str] = dict.fromkeys(
             brand_marks.installed_stems(LOGO_VARIANTS, self.marks_root), "")
         try:
@@ -886,6 +893,12 @@ class WebContract:
         浏览器直接复用内存里那张旧图，不刷新就看不到新的。Windows 上 `entry.stat()`
         取自目录枚举本身，不多一次系统调用。
         """
+        if (module := native_stream.extension()) is not None:
+            try:
+                files, ids = module.avatar_index(self.avatar_root)
+            except OSError:
+                return AvatarRootIndex({}, frozenset())
+            return AvatarRootIndex({name.casefold(): version for name, version in files.items()}, frozenset(ids))
         entity_images: dict[str, str] = {}
         generated: set[int] = set()
         try:

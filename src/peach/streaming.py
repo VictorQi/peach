@@ -268,6 +268,22 @@ class _NativeBody(_FileBody):
         await super()._handle_simple(send, send_header_only, False)
 
 
+def image_file(state, path: Path, media_type: str | None, root: Path | None, *,
+                known=None, asset_id: int = 0, background=None):
+    from . import native_stream
+    from .media import MediaUnavailable
+
+    try:
+        known = known or path.stat()
+    except OSError as error:
+        raise MediaUnavailable(asset_id) from error
+    source = native_stream.source(path, known, asset_id, root) if root is not None else None
+    if source is None:
+        return FileResponse(path, media_type=media_type, stat_result=known, background=background)
+    return BufferedFileResponse(path, media_type=media_type, stat_result=known, native_source=source,
+                                registry=state.stream_sessions, background=background)
+
+
 class BufferedFileResponse(_FileBody):
     def __init__(self, path, *args, native_source=None, registry=None, **kwargs):
         super().__init__(path, *args, **kwargs)

@@ -13,6 +13,14 @@ from .smb_media import SmbResource
 DECODE_SLOTS = threading.BoundedSemaphore(2)
 
 
+def cache_paths_safe(*paths: Path) -> bool:
+    """应用管理的缓存目标不可由链接重定向。调用方先解析所选媒体库的根。"""
+    try:
+        return all(path.resolve() == path for path in paths)
+    except (OSError, ValueError):
+        return False
+
+
 def write_thumbnail(source: Path | SmbResource, target: Path, edge: int, quality: int | None = None) -> None:
     module = native_stream.extension() if isinstance(source, Path) else None
     with source.open('rb') as file, DECODE_SLOTS:

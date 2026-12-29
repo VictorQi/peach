@@ -415,12 +415,7 @@ class SampleCache:
         # 缩略图签名单独存放，保持每部作品的样张目录只含原件、缩略图与失败标记。
         paths = (folder / f"{n}.jpg", folder / f"{n}.thumb.jpg", folder / f"{n}.miss",
                  self.root / ".rules" / f"{key}.{n}.rule")
-        try:
-            if any(path.resolve() != path for path in paths):
-                return None
-        except (OSError, ValueError):
-            return None
-        return paths
+        return paths if picture.cache_paths_safe(*paths) else None
 
     def _lock(self, original: Path):
         return self._locks[hash(original) % len(self._locks)]

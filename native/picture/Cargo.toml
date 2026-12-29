@@ -6,5 +6,6 @@ license = "AGPL-3.0-or-later"
 publish = false
 
 [dependencies]
-image = { version = "=0.25.9", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+peach-read = { path = "../read" }
+image = { version = "=0.25.9", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "ico"] }
 webpx = { version = "=0.5.1", default-features = false, features = ["std", "encode"] }

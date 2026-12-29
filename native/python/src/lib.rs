@@ -97,6 +97,42 @@ mod _peach_native {
     #[pymodule_export]
     use super::StreamFile;
 
+    type Versions = std::collections::BTreeMap<String, String>;
+
+    #[pyfunction]
+    fn avatar_index(py: Python<'_>, root: PathBuf) -> PyResult<(Versions, Vec<u64>)> {
+        Ok(py.detach(move || peach_picture::artwork::avatar_index(&root))?)
+    }
+
+    #[pyfunction]
+    fn logo_index(py: Python<'_>, root: PathBuf, builtins: PathBuf) -> PyResult<Versions> {
+        Ok(py.detach(move || peach_picture::artwork::logo_index(&root, &builtins))?)
+    }
+
+    #[pyfunction]
+    fn entity_image(py: Python<'_>, root: PathBuf, key: String) -> PyResult<Option<&'static str>> {
+        Ok(py.detach(move || peach_picture::artwork::entity(&root, &key))?)
+    }
+
+    #[pyfunction]
+    fn logo(
+        py: Python<'_>,
+        root: PathBuf,
+        builtins: PathBuf,
+        key: String,
+        variant: String,
+        minimum: u32,
+    ) -> PyResult<Option<(PathBuf, &'static str)>> {
+        Ok(py.detach(move || {
+            peach_picture::artwork::logo(&root, &builtins, &key, &variant, minimum)
+        })?)
+    }
+
+    #[pyfunction]
+    fn inspect_avatar(py: Python<'_>, data: PyBackedBytes) -> Option<(u32, u32, &'static str)> {
+        py.detach(move || peach_picture::inspect_avatar(&data))
+    }
+
     #[pyfunction]
     fn dimensions(py: Python<'_>, data: PyBackedBytes) -> PyResult<Option<(u32, u32)>> {
         Ok(py.detach(move || peach_picture::dimensions(&data))?)
