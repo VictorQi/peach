@@ -134,6 +134,7 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 & .\scripts\test.ps1 -Focus test_native_playback,test_segments,test_mkvindex,test_streaming,test_stream_lifecycle,test_transcodes,test_hardware_transcode
 & .\scripts\test.ps1 -Focus test_native_captions,test_subtitles,test_subtitle_search,test_subtitle_memory,frontend/e2e/player-subtitles.test.ts
 & .\scripts\test.ps1 -Focus test_native_timeline,test_native_indexes,test_timeline_sources,test_timeline_sheets,test_bif,test_web_timeline_thumbnails
+& .\scripts\test.ps1 -Focus test_native_resume,test_native_loudness,test_subtitle_memory,test_ledger_revision,frontend/e2e/playback-resume.test.ts
 ```
 
 `test_native_stream` 在临时目录构建调试扩展，与原实现逐字节核对普通文件、虚拟 MP4、SMB 区间和 STRM 文本。并发用例占满送流线程，再取消同样数量的排队请求，核验文件打开次数和清理。Windows 原播放器用例加载发布扩展，验证音轨解码、全屏、字幕、拖动、续播、关闭和句柄释放。开发时可在已同步的 Windows 环境执行 `& .\scripts\build_native_media.ps1 -TargetDirectory target` 同时构建两个原生组件。
@@ -147,6 +148,8 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 `test_native_captions` 对照全部双字节输入、4096 条生成字节序列、字节序标记、1024 份生成字幕与同目录配对。覆盖读取长度、目录联接、挂载无响应和并发保存进度。Windows 浏览器用例从原播放器导入 UTF-16 编码 ASS，延后 500 毫秒，关闭后通过真实的记忆和字幕接口恢复。
 
 `test_native_indexes` 对照本地索引时间、格子和错误。 `test_native_timeline` 核对抽帧结果、并发去重、取消保留旧图、目录授权变化和原页面悬停与拖动。
+
+`test_native_resume` 用两份隔离账本和清单比较进度、字幕、转向、倍速、观看心跳和通知中心。本机浏览器用第 6 秒检查原页面续播。`test_native_loudness` 对照单声道、立体声和静音，检查取消后不写缓存。
 
 源码运行前执行 `cargo build --release --locked -p peach-media --target-dir target`，扫描入口会使用 `target/release` 下的程序。Windows 打包入口调用 `scripts/build_native_media.ps1`，核对程序与目标依赖许可后放入 `tools/native`。定向验证不签发交付记录。流程与剩余 Python 依赖见[迁移矩阵](NATIVE_MIGRATION.md)。
 

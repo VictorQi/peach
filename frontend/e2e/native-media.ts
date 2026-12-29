@@ -43,10 +43,17 @@ try {
     assert.equal(response.request().postDataJSON().action, 'resume');
   } else if (action === 'portraits') {
     await portraits();
+  } else if (action === 'continue') {
+    await continueWatching();
   } else if (action === 'pictures') {
     await pictures();
   } else {
-    assert.ok(action === 'play' || action === 'seek' || action === 'hls' || action === 'captions' || action === 'timeline');
+    assert.ok(action === 'play' || action === 'seek' || action === 'hls' || action === 'captions' || action === 'timeline' || action === 'history');
+    if (action === 'history') await startLoudness();
+    const gain = action === 'history' ? page.waitForResponse(async response => {
+      if (new URL(response.url()).pathname !== '/api/playback-loudness' || !response.ok()) return false;
+      return (await response.json()).status === 'ready';
+    }).then(async response => (await response.json()).gain_db as number) : undefined;
     const slices = new Set<string>();
     if (action === 'hls') {
       page.on('response', response => {
@@ -86,6 +93,8 @@ try {
       assert.equal(first.segments, 2);
       await seekAndResume(card, video, first.src);
       assert.equal(slices.size, 2);
+    } else if (gain) {
+      await recentPlayback(video, gain);
     } else if (action === 'timeline') {
       await timelinePreview(video);
     } else if (action === 'captions') {
@@ -435,4 +444,52 @@ async function closePlayback() {
   await page.locator('#closeStage').click();
   await page.locator('#stage[open]').waitFor({ state: 'detached' });
   assert.equal((await cancelled).status(), 200);
+}
+
+async function startLoudness() {
+  await page.locator('#settingsBtn').click();
+  await page.locator('#settingsPanel [data-tab="browsing"]').click();
+  await page.locator('[data-copy-key="settings.preferencesPanel.playbackLoudness"]').click();
+  await page.locator('#settingsClose').click();
+  await page.locator('#settingsPanel').waitFor({ state: 'hidden' });
+}
+
+async function recentPlayback(video: Locator, ready: Promise<number>) {
+  const gain = await ready;
+  assert.ok(Number.isFinite(gain) && gain <= 6);
+  const activity = page.waitForResponse(r => new URL(r.url()).pathname === '/api/activity' && r.ok());
+  const seconds = await pauseAndSeek(video);
+  const receipt = await (await activity).json();
+  assert.ok(receipt.play_seconds > 0);
+  await closePlayback();
+  const recent = page.waitForResponse(r => new URL(r.url()).pathname === '/api/player/recent');
+  await page.locator('#notificationCenter').click();
+  const response = await recent;
+  assert.ok(response.ok());
+  assert.equal(response.headers()['cache-control'], 'no-store');
+  const items = (await response.json()).items;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].key, 'item:1');
+  assert.equal(items[0].position.seconds, seconds);
+  await page.locator('[data-notification-categories] button').filter({ hasText: '观看' }).click();
+  const card = page.locator('[data-notification-presentation="resume"]');
+  await card.filter({ hasText: /fourthmovie/i }).waitFor();
+  await page.screenshot({ path: join(artifacts, 'history.png') });
+}
+
+async function continueWatching() {
+  const recent = page.waitForResponse(r => new URL(r.url()).pathname === '/api/player/recent');
+  await page.locator('#notificationCenter').click();
+  const items = (await (await recent).json()).items;
+  assert.equal(items.length, 1);
+  const seconds = items[0].position.seconds;
+  assert.ok(Math.abs(seconds - 6) < 0.5);
+  await page.locator('[data-notification-categories] button').filter({ hasText: '观看' }).click();
+  const card = page.locator('[data-notification-presentation="resume"]').filter({ hasText: /fourthmovie/i });
+  const started = page.waitForResponse(r => new URL(r.url()).pathname === '/api/play' && r.ok());
+  await card.getByRole('button', { name: '继续观看' }).click();
+  await atPosition(seconds);
+  await started;
+  await page.screenshot({ path: join(artifacts, 'continued.png') });
+  await closePlayback();
 }

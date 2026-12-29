@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import subtitle_memory, subtitle_search, subtitles
+from . import native_stream, subtitle_memory, subtitle_search, subtitles
 from .routes_auth import require_auth
 from .user_messages import error_fields, message_fields
 
@@ -76,15 +76,19 @@ def recent_playback(request: Request):
     contract = state.web_contract
     root = contract.follow_state_root / "player-subtitles"
     with state.database.read_connection() as connection:
-        library = [dict(row) for row in connection.execute(
-            "SELECT a.id,a.name,a.catalog_title,a.original_title,a.creator,a.studio,a.code,a.region,a.snapshot_path,"
-            f"a.release_date,a.duration,a.leave_ratio,{EFFECTIVE_REGION_SQL} AS effective_region "
-            "FROM asset a WHERE medium='video' "
-            "AND disposal IS NULL AND COALESCE(location,'')<>'online' AND last_played IS NOT NULL "
-            "ORDER BY CAST(last_played AS REAL) DESC LIMIT 16")]
-        posts = connection.execute(
-            FollowStore._SELECT + " JOIN follow_playback fp ON fp.follow_item_id=i.id"
-            " ORDER BY fp.last_played DESC LIMIT 12").fetchall()
+        if (module := native_stream.extension()) is not None:
+            rows, posts = module.recent_playback(connection, EFFECTIVE_REGION_SQL, FollowStore._SELECT)
+            library = [dict(row) for row in rows]
+        else:
+            library = [dict(row) for row in connection.execute(
+                "SELECT a.id,a.name,a.catalog_title,a.original_title,a.creator,a.studio,a.code,a.region,a.snapshot_path,"
+                f"a.release_date,a.duration,a.leave_ratio,{EFFECTIVE_REGION_SQL} AS effective_region "
+                "FROM asset a WHERE medium='video' "
+                "AND disposal IS NULL AND COALESCE(location,'')<>'online' AND last_played IS NOT NULL "
+                "ORDER BY CAST(last_played AS REAL) DESC LIMIT 16")]
+            posts = connection.execute(
+                FollowStore._SELECT + " JOIN follow_playback fp ON fp.follow_item_id=i.id"
+                " ORDER BY fp.last_played DESC LIMIT 12").fetchall()
         tag_policy = OnlineTagPolicy(connection)
         online = []
         for row in posts:
@@ -131,7 +135,7 @@ async def remember_subtitles(request: Request, video: str, auto: str = ""):
         if len(data) > subtitle_memory.MAX_BYTES * 2:
             return JSONResponse(message_fields("api.subtitles.memoryTooLarge", key="error"), status_code=413)
     try:
-        value = json.loads(data)
+        value = await run_in_threadpool(json.loads, data)
         saved = await run_in_threadpool(memory.patch, value)
         if "position" in value:
             request.app.state.playback_loudness.note_activity()

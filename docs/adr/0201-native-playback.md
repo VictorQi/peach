@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0201-native-playback.md sha256:7166ea6329ae -->
+<!-- translated-from: docs/zh-CN/adr/0201-native-playback.md sha256:e3bde2cbe6e5 -->
 
 # ADR-0201 Keep conversion choices and cancellation in the player session
 
@@ -28,6 +28,12 @@ Decode a byte-order mark first, then strict UTF-8, GBK, Big5 and Shift_JIS. Keep
 ## Preview frames
 
 Check the current media root before cache lookup. Limit each index to 4 MiB and 20,000 frames. Resolve images relative to the movie directory and read only the BIF index and requested frame. Concurrent cold requests share work. Clearing the cache prevents late publication. A complete staging directory replaces the previous sheets, which survive cancellation. Rollback restores the earlier parser and builder using the same cache format.
+
+## Player memory and heartbeats
+
+Keep the separate keys for library items and individual follow media. Compare millisecond timestamps under the original file lock. Ignore equal or stale positions while merging other settings. A newer zero resets progress. Starts count once and heartbeats update only the progress columns of migration 0054. Recent playback retains the limits of 16 library videos and 12 followed posts.
+
+Idle analysis owns one slot. Playback interrupts background measurements. Recheck identity and cancellation before publishing. Compensate only a single mono or stereo track. Rollback restores the previous handlers with the same ledger, subtitle and position formats.
 
 ## Verification and rollback
 

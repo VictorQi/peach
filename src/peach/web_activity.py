@@ -1,9 +1,11 @@
 """Profile activity and preference writes for the stable web contract."""
 from __future__ import annotations
 
+import math
 import time
 from typing import Protocol
 
+from . import native_stream
 from .personal_records import VANISHED, being_purged
 from .user_messages import UserValueError
 
@@ -22,12 +24,22 @@ def w_activity(contract: ActivityContract, body):
     add = float(body.get("delta", 0))
     ended = bool(body.get("ended"))
     seeks = int(body.get("seeks", 0))
+    if (not 0 < aid < 2**63 or not -(2**63) <= seeks < 2**63 or pos < 0 or dur < 0
+            or not all(math.isfinite(n) for n in (pos, dur, add))):
+        raise ValueError("invalid playback progress")
     # 十秒一次的心跳只改观看进度：不清缓存，触发器也不推 asset 版本（migration 0054），
     # 否则看片期间首页、统计与背景网格每十秒整份重算一轮。
     with contract.write_transaction(notify=False) as connection:
+        if (module := native_stream.extension()) is not None:
+            result = module.playback_event(connection, aid, time.time(), (pos, dur, add, ended, seeks))
+            if result is None:
+                raise UserValueError("api.subtitles.videoMissing", status_code=404)
+            return result
         row = connection.execute(
             "SELECT play_seconds,max_reached,seek_count FROM asset WHERE id=?", (aid,),
         ).fetchone()
+        if row is None:
+            raise UserValueError("api.subtitles.videoMissing", status_code=404)
         secs = (row["play_seconds"] or 0) + max(add, 0)
         ratio = 1.0 if ended else (min(pos / dur, 1.0) if dur > 0 else None)
         maximum = max(row["max_reached"] or 0, ratio or 0)
@@ -48,10 +60,13 @@ def w_play(contract: ActivityContract, body):
     contract.cache_bust()
     aid = int(body["id"])
     with contract.write_transaction() as connection:
-        changed = connection.execute(
-            "UPDATE asset SET play_count=COALESCE(play_count,0)+1, last_played=? WHERE id=?",
-            (time.time(), aid),
-        ).rowcount
+        if (module := native_stream.extension()) is not None:
+            changed = module.play_start(connection, aid, time.time())
+        else:
+            changed = connection.execute(
+                "UPDATE asset SET play_count=COALESCE(play_count,0)+1, last_played=? WHERE id=?",
+                (time.time(), aid),
+            ).rowcount
     from .capacity_history import record_playback
     if changed:
         record_playback(contract)

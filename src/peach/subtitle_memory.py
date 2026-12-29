@@ -10,6 +10,7 @@ from stat import S_ISREG
 
 from filelock import FileLock
 
+from . import native_stream
 from .fsutil import atomic_write_bytes, atomic_write_text, cache_paths_safe
 from .user_messages import UserValueError
 
@@ -118,14 +119,23 @@ class SubtitleMemory:
         return self.patch({"selected": selected, **({"track": track} if track is not None else {})})
 
     def patch(self, patch: dict) -> dict:
-        _validate_patch(patch)
-        selected, track = patch.get("selected"), patch.get("track")
-        details = _track_details(track) if track is not None else None
+        module = native_stream.extension()
+        if module is not None:
+            try:
+                prepared = module.MemoryPatch(json.dumps(patch, ensure_ascii=False), int(time.time() * 1000))
+            except ValueError as error:
+                raise UserValueError(f"errors.subtitleMemory.{error}") from error
+        else:
+            _validate_patch(patch)
+            selected, track = patch.get("selected"), patch.get("track")
+            details = _track_details(track) if track is not None else None
         self._check_directory()
         self.root.mkdir(parents=True, exist_ok=True)
         self._check_directory()
         with FileLock(str(self.manifest) + ".lock"):
             value = self.read()
+            if module is not None:
+                return self._apply(prepared, value)
             if ("position" in patch and
                     patch["position"]["updated_at"] <= value.get("position", {}).get("updated_at", 0)):
                 patch = {key: entry for key, entry in patch.items() if key != "position"}
@@ -154,6 +164,20 @@ class SubtitleMemory:
                     value[field] = patch[field]
             atomic_write_text(self.manifest, json.dumps(value, ensure_ascii=False))
             return value
+
+    def _apply(self, prepared, value: dict) -> dict:
+        track = prepared.track
+        filename = hashlib.sha256(track[0].encode()).hexdigest() + ".vtt" if track else None
+        try:
+            result = prepared.apply(json.dumps(value, ensure_ascii=False), filename)
+        except ValueError as error:
+            raise UserValueError(f"errors.subtitleMemory.{error}") from error
+        if result is None:
+            return value
+        if track:
+            atomic_write_bytes(self.root / filename, track[1].encode("utf-8"))
+        atomic_write_text(self.manifest, result)
+        return json.loads(result)
 
     def track_path(self, filename: str) -> Path | None:
         if not re.fullmatch(r"[a-f0-9]{64}\.vtt", filename):

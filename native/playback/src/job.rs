@@ -25,6 +25,8 @@ pub enum Video {
 pub enum Request {
     Segment(Slice),
     Profile(Source),
+    Audio(Source),
+    Loudness(Source),
     Packets(Source),
     Split {
         input: Source,
@@ -171,6 +173,39 @@ impl Request {
         let (mut command, seconds) = match self {
             Self::Segment(slice) => (slice.command()?, 120),
             Self::Split { input, boundaries } => (split(input, boundaries)?, 120),
+            Self::Audio(input) => {
+                let mut cmd = input.command()?;
+                cmd.stdout(Stdio::piped()).args([
+                    "-select_streams",
+                    "a",
+                    "-show_entries",
+                    "stream=channels",
+                    "-of",
+                    "json",
+                    "fd:",
+                ]);
+                (cmd, 10)
+            }
+            Self::Loudness(input) => {
+                let mut cmd = input.command()?;
+                cmd.stdout(Stdio::null()).args([
+                    "-nostdin",
+                    "-nostats",
+                    "-xerror",
+                    "-v",
+                    "info",
+                    "-i",
+                    "fd:",
+                    "-map",
+                    "0:a:0",
+                    "-af",
+                    "ebur128=peak=true:dualmono=true:framelog=verbose",
+                    "-f",
+                    "null",
+                    "-",
+                ]);
+                (cmd, 180)
+            }
             Self::Packets(input) => {
                 let mut cmd = input.command()?;
                 cmd.stdout(Stdio::piped()).args([

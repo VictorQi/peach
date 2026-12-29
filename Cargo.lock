@@ -449,6 +449,7 @@ dependencies = [
  "encoding_rs",
  "peach-read",
  "regex-automata",
+ "serde_json",
  "tokio",
 ]
 

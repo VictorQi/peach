@@ -152,18 +152,6 @@ def _touch(path: Path) -> None:
         pass
 
 
-def _identity(stat):
-    return (stat.st_size, stat.st_mtime_ns, getattr(stat, 'st_dev', 0), getattr(stat, 'st_ino', 0))
-
-
-def _local_job(binary, source, stat):
-    if (not isinstance(stat, os.stat_result) or not isinstance(source, Path) or not source.is_absolute()
-            or str(source).startswith(('\\\\', '//')) or not 0 < stat.st_ino < 1 << 64
-            or not Path(binary).is_absolute() or not Path(binary).is_file()):
-        return None
-    return native_stream.extension()
-
-
 def _verify_original(source, stat):
     if not isinstance(stat, os.stat_result):
         return
@@ -171,7 +159,7 @@ def _verify_original(source, stat):
         latest = _source_stat(source, None)
     except OSError as error:
         raise TranscodeUnavailable("source unavailable") from error
-    if _identity(latest) != _identity(stat):
+    if native_stream.file_identity(latest) != native_stream.file_identity(stat):
         raise TranscodeUnavailable("source changed during conversion")
 
 
@@ -359,7 +347,7 @@ class TranscodeService:
         `stat` 是调用方刚取过的片源 stat：网盘上每次 stat 都是一趟网络往返，给了就不再问。
         """
         stat = _source_stat(source, stat)
-        key = (str(source), *_identity(stat))
+        key = (str(source), *native_stream.file_identity(stat))
         with self._locks_guard:
             if (known := self._known_profile(key)) is not _UNKNOWN:
                 return known
@@ -537,7 +525,7 @@ class TranscodeService:
             flavor = "-copy"
         else:
             flavor = f"-{max_height}p" if max_height in QUALITY_BITRATES else ""
-        size, modified, device, inode = _identity(stat)
+        size, modified, device, inode = native_stream.file_identity(stat)
         identity = f"-{device:x}-{inode:x}" if inode else ""
         target = self.cache_root / f"{asset_id}-{size}-{modified}{identity}{flavor}.mp4"
         if not cache_paths_safe(target.absolute()):
@@ -566,8 +554,8 @@ class TranscodeService:
         choice = self.resolver.ffprobe()
         if choice is None:
             return None
-        if (module := _local_job(choice.path, source, stat)) is not None:
-            command = module.MediaJob.probe(choice.path, source, _identity(stat))
+        if (module := native_stream.local_job(choice.path, source, stat)) is not None:
+            command = module.MediaJob.probe(choice.path, source, native_stream.file_identity(stat))
         else:
             command = (
                 str(choice.path), "-v", "error", "-show_entries",
@@ -652,7 +640,7 @@ class TranscodeService:
         tracks = codec == 'hevc', profile is not None and profile.audio_codec in {'', 'aac'}
 
         def job(name, encoder=None):
-            request = module.MediaJob.movie(ffmpeg, source, _identity(stat), temporary, tracks,
+            request = module.MediaJob.movie(ffmpeg, source, native_stream.file_identity(stat), temporary, tracks,
                                             SOFTWARE_TRANSCODE_THREADS, encoder)
             return _TranscodeAttempt(name, request)
 
@@ -674,7 +662,7 @@ class TranscodeService:
         """依次尝试的命令。浏览器解得了视频轨时先只换封装（`video-copy`），HEVC 一律写成
         `hvc1` 标签，Safari 不认 `hev1`。画质上限（`max_height`，0 为原画）只管重编码：
         `video-copy` 不缩放，和能直接播放的片子一样保持原画。"""
-        if (module := _local_job(ffmpeg, source, stat)) is not None:
+        if (module := native_stream.local_job(ffmpeg, source, stat)) is not None:
             yield from self._local_attempts(module, ffmpeg, source, stat, temporary, profile,
                                             max_height, decode, remux_only)
             return

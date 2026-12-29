@@ -3,8 +3,11 @@
 pub mod captions;
 pub mod encoder;
 pub mod encoding;
+pub mod history;
 pub mod hls;
 pub mod job;
+pub mod loudness;
+pub mod memory;
 pub mod segment;
 pub mod tracks;
 

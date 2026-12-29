@@ -29,6 +29,18 @@ def extension():
     return load(root)
 
 
+def file_identity(stat):
+    return (stat.st_size, stat.st_mtime_ns, getattr(stat, 'st_dev', 0), getattr(stat, 'st_ino', 0))
+
+
+def local_job(binary, source, stat):
+    if (not isinstance(stat, os.stat_result) or not isinstance(source, Path) or not source.is_absolute()
+            or str(source).startswith(('\\\\', '//')) or not 0 < stat.st_ino < 1 << 64
+            or not Path(binary).is_absolute() or not Path(binary).is_file()):
+        return None
+    return extension()
+
+
 @dataclass(frozen=True)
 class Source:
     path: Path

@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod resume;
 mod timeline;
 use peach_read::reader::{Layout, Reader, Stamp};
 use peach_read::{Form, RangeError, parse};
@@ -187,6 +188,26 @@ struct MediaJob(peach_playback::job::Worker);
 #[pymethods]
 impl MediaJob {
     #[staticmethod]
+    fn audio(program: PathBuf, path: PathBuf, identity: FileIdentity) -> Self {
+        use peach_playback::job::{Request, Source, Worker};
+        Self(Worker::new(Request::Audio(Source {
+            program,
+            path,
+            stamp: file_stamp(identity),
+        })))
+    }
+
+    #[staticmethod]
+    fn loudness(program: PathBuf, path: PathBuf, identity: FileIdentity) -> Self {
+        use peach_playback::job::{Request, Source, Worker};
+        Self(Worker::new(Request::Loudness(Source {
+            program,
+            path,
+            stamp: file_stamp(identity),
+        })))
+    }
+
+    #[staticmethod]
     fn probe(program: PathBuf, path: PathBuf, identity: FileIdentity) -> Self {
         use peach_playback::job::{Request, Source, Worker};
         Self(Worker::new(Request::Profile(Source {
@@ -279,6 +300,14 @@ mod _peach_native {
     #[pymodule_export]
     use super::CaptionRules;
     #[pymodule_export]
+    use super::resume::MemoryPatch;
+    #[pymodule_export]
+    use super::resume::play_start;
+    #[pymodule_export]
+    use super::resume::playback_event;
+    #[pymodule_export]
+    use super::resume::recent_playback;
+    #[pymodule_export]
     use super::timeline::bif_index;
     #[pymodule_export]
     use super::timeline::bif_jpeg;
@@ -294,6 +323,22 @@ mod _peach_native {
     use super::timeline::preview_size;
     #[pymodule_export]
     use super::timeline::preview_vtt;
+
+    #[pyfunction]
+    fn playback_gain(level: f64, peak: f64) -> f64 {
+        peach_playback::loudness::gain(level, peak)
+    }
+
+    #[pyfunction]
+    fn loudness_supported(data: &[u8]) -> PyResult<bool> {
+        peach_playback::loudness::supported(data)
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("invalid audio stream metadata"))
+    }
+
+    #[pyfunction]
+    fn loudness_summary(stderr: &[u8]) -> PyResult<Option<(f64, f64)>> {
+        peach_playback::loudness::summary(stderr).map_err(pyo3::exceptions::PyValueError::new_err)
+    }
 
     #[pyfunction]
     fn preferred_chinese(languages: Vec<String>) -> Option<usize> {
