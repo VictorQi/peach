@@ -4,6 +4,7 @@ mod catalog;
 mod cleanup;
 mod detail;
 mod directory;
+mod dmm;
 mod edit;
 mod entity;
 mod jobs;
@@ -437,6 +438,20 @@ mod _peach_native {
     use super::directory::directory_plan;
     #[pymodule_export]
     use super::directory::directory_rule;
+    #[pymodule_export]
+    use super::dmm::dmm_batch;
+    #[pymodule_export]
+    use super::dmm::dmm_batch_match;
+    #[pymodule_export]
+    use super::dmm::dmm_catalog_genres;
+    #[pymodule_export]
+    use super::dmm::dmm_catalog_number;
+    #[pymodule_export]
+    use super::dmm::dmm_catalog_page;
+    #[pymodule_export]
+    use super::dmm::dmm_listed;
+    #[pymodule_export]
+    use super::dmm::dmm_portraits;
     #[pymodule_export]
     use super::edit::edit_command;
     #[pymodule_export]

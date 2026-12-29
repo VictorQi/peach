@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 //! Source order, collection limits and gallery writes. No credentials or I/O.
+pub mod catalog;
 pub mod release;
 use std::collections::HashSet;
 

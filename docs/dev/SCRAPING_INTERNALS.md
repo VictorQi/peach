@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/SCRAPING_INTERNALS.md sha256:7b4397008c24 -->
+<!-- translated-from: docs/zh-CN/dev/SCRAPING_INTERNALS.md sha256:f81378232a80 -->
 
 # How the source chain works
 
@@ -45,6 +45,8 @@ The file `865TEST-03201-javgg.net.mp4` has the ledger key `865TEST-3201`. An AVB
 The AVBase work ID `TEST-032-01` can locate a volume, but it needs product `865TEST-03201`. Neither `865TEST-3201` nor the adjacent volume `865TEST-03202` qualifies. A query with a three-digit issuer prefix must match exactly one work. When a bare number matches several labels, use only products that independently identify the release and only when they belong to one work. Short product IDs require known equivalent spellings or the AVBase-specific `200GANA` and `300MIUM` rules. Searching for `NTR-123` can locate `348NTR-123`, but a bare product ID or a matching title alone is insufficient.
 
 Task caches, persisted evidence and misses distinguish the full product ID for the source. Batch collection shares the site parser’s query limit. See `tests/test_native_release_codes.py` for the original page and loopback checks.
+
+The DMM catalog and subscription reader deduplicate product IDs and query up to 100 per batch. GraphQL aliases such as `a0` and `a1` identify request slots. A detail response applies only when its `id` equals the requested product ID and any supplied `makerContentId` matches it. A missing publisher code stays empty. In `tests/test_native_catalog_page.py`, `h_068mxdlp00343` matches `MXDLP-0343`, while `1dandy00851c` is rejected for `DANDY-851`.
 
 ## Records that never enter scraping
 
