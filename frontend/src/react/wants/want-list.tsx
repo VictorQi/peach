@@ -39,7 +39,7 @@ import { busyProps, useAction } from '../settings/use-action';
 import { composingKey } from '../components/ime';
 import { useWorkContextMenu, type WorkContextOperation } from '../components/work-context-menu';
 import {
-  addWant, fetchWants, invalidateWants, lastSearchNote, PHASES, removeWants, resetWants, restoreWants, searchNote, wantName,
+  addWant, changeWants, fetchWants, invalidateWants, lastSearchNote, PHASES, restoreWants, searchNote, wantName,
   WANTS_KEY, wantsInterval, type Want,
 } from './wants';
 import { t } from '../../i18n';
@@ -207,13 +207,13 @@ export function WantList({ readOnly, toast, query = '', clearQuery }: WantListPr
     if (event.key === 'Enter' && !composingKey(event.nativeEvent)) { event.preventDefault(); add() }
   };
   const remove = (want: Want) => {
-    void action.run(`remove:${want.id}`, (signal) => removeWants([want.id], signal), () => {
+    void action.run(`remove:${want.id}`, (signal) => changeWants('remove', [want], signal), () => {
       toast(t('catalog:wants.removed', { name: wantName(want) }));
       void invalidateWants();
     });
   };
   const reset = (want: Want) => {
-    void action.run(`reset:${want.id}`, (signal) => resetWants([want.id], signal), () => {
+    void action.run(`reset:${want.id}`, (signal) => changeWants('reset', [want], signal), () => {
       toast(t('catalog:wants.backToSearching', { name: wantName(want) }));
       void invalidateWants();
     });
@@ -236,7 +236,7 @@ export function WantList({ readOnly, toast, query = '', clearQuery }: WantListPr
     key: 'remove', label: t('catalog:shared.remove'), reversal: 'undo',
     confirm: (rows) => ({ title: t('catalog:wants.removeMany'), body: t('catalog:wants.removeManyBody', { count: rows.length }) }),
     run: async (rows) => {
-      const { previous } = await removeWants(rows.map((want) => want.id));
+      const { previous } = await changeWants('remove', rows);
       await invalidateWants();
       return async () => { await restoreWants(previous); await invalidateWants() };
     },
@@ -246,7 +246,7 @@ export function WantList({ readOnly, toast, query = '', clearQuery }: WantListPr
     key: 'reset', label: t('catalog:wants.searchAgain'), reversal: 'undo',
     confirm: (rows) => ({ title: t('catalog:wants.searchAgainMany'), body: t('catalog:wants.searchAgainManyBody', { count: rows.length }) }),
     run: async (rows) => {
-      const { previous } = await resetWants(rows.map((want) => want.id));
+      const { previous } = await changeWants('reset', rows);
       await invalidateWants();
       return async () => { await restoreWants(previous); await invalidateWants() };
     },

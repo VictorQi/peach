@@ -6,7 +6,7 @@ import { selectRange, selectionSummary } from '../../selection';
 import { errorMessage } from '../../api';
 import { SelectionDock } from '../components/selection-dock';
 import { useDense } from '../components/use-dense';
-import { addWant, invalidateWants, removeWants } from '../wants/wants';
+import { addWant, invalidateWants, removeWants, type Want } from '../wants/wants';
 import type { BulkAction, Receipt } from '../components/bulk-action';
 import { JavBatchResources, type BatchResourceWork } from './jav-batch-resources';
 import type { Discovery } from './jav';
@@ -129,7 +129,7 @@ export function JavSelectionProvider({ children, readOnly, receipt, dock = true 
      回执的撤销把这一批新加的那几条移出想要（原本就在想要里的不动）。 */
   const wantAction = (): BulkAction<Discovery> => {
     const done = new Set<string>();
-    const created: number[] = [];
+    const created: Want[] = [];
     return {
       key: 'want', label: t('catalog:javSelection.addToWants'), reversal: 'undo',
       confirm: (items) => ({ title: t('catalog:javSelection.addToWants'), body: t('catalog:javSelection.wantConfirm', { count: items.length }) }),
@@ -139,7 +139,7 @@ export function JavSelectionProvider({ children, readOnly, receipt, dock = true 
             if (done.has(item.code)) continue;
             try {
               const result = await addWant({ code: item.code });
-              if (result?.created) created.push(result.want.id);
+              if (result?.created) created.push(result.want);
             } catch (error) {
               throw Error(t('catalog:javSelection.wantPartialFailed', { count: done.size, code: item.code, error: errorMessage(error) }));
             }

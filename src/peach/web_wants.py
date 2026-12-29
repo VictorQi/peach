@@ -50,41 +50,53 @@ def backlog(connection, cover_root, *, exclude=(), now: datetime | None = None,
     return found
 
 
+def _current(current, before) -> bool:
+    return (current is not None and current['state'] != wants.ACQUIRED
+            and all(current[name] == before[name] for name in (
+                'code_key', 'created_at', 'updated_at', 'state', 'last_search_at', 'search_count', 'scraped_at')))
+
+
+def _collect(contract, provider_factory, row):
+    try:
+        fields, cover = feed_followup.collect(provider_factory(), row['code'], cover_root=contract.cover_root)
+    except Exception as error:  # noqa: BLE001 - 把本条失败原因写入原条目
+        return {}, str(error)[:500]
+    names = feed_followup.performer_names(fields.get('performers'))
+    return dict(title=fields.get('title') or None, cover_url=cover, studio=fields.get('studio') or None,
+                release_date=fields.get('release_date') or None,
+                performers='、'.join(name for name in names if name) or None), None
+
+
 def _scrape_one(contract, provider_factory, want_id: int) -> tuple[bool, bool]:
-    """取一部：缺资料先问来源链，再装封面。返回 (取到资料, 现在有封面)。"""
+    """来源请求不持有账本锁，资料和封面各自在回写前核对原条目。"""
     with contract.database.read_connection() as connection:
         row = wants.get(connection, want_id)
-    if row is None or row["state"] == wants.ACQUIRED or not row["code"]:
+    if row is None or row['state'] == wants.ACQUIRED or not row['code']:
         return False, False
     fetched = False
-    if row["scraped_at"] is None or row["scrape_error"] is not None:
-        try:
-            fields, cover_url = feed_followup.collect(provider_factory(), row["code"], cover_root=contract.cover_root)
-        except Exception as error:  # noqa: BLE001 - 原因写到行上给人看
-            with contract.database.write_transaction() as connection:
-                connection.execute("UPDATE want_item SET scrape_error=?,scraped_at=?,updated_at=?"
-                                   " WHERE id=?", (str(error)[:500], wants.stamp(), wants.stamp(),
-                                                   want_id))
-        else:
-            names = feed_followup.performer_names(fields.get("performers"))
-            with contract.database.write_transaction() as connection:
-                connection.execute(
-                    "UPDATE want_item SET title=COALESCE(title,?),cover_url=COALESCE(cover_url,?),"
-                    "studio=COALESCE(studio,?),release_date=COALESCE(release_date,?),"
-                    "performers=COALESCE(performers,?),scrape_error=NULL,scraped_at=?,updated_at=?"
-                    " WHERE id=?",
-                    (fields.get("title") or None, cover_url, fields.get("studio") or None,
-                     fields.get("release_date") or None,
-                     "、".join(name for name in names if name) or None,
-                     wants.stamp(), wants.stamp(), want_id))
-            fetched = True
-    with contract.database.read_connection() as connection:
-        cover_url = (wants.get(connection, want_id) or {}).get("cover_url")
+    if row['scraped_at'] is None or row['scrape_error'] is not None:
+        fields, error = _collect(contract, provider_factory, row)
+        with contract.database.write_transaction() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            if not _current(wants.get(connection, want_id), row):
+                return False, False
+            moment = wants.stamp()
+            connection.execute(
+                "UPDATE want_item SET title=COALESCE(title,?),cover_url=COALESCE(cover_url,?),"
+                "studio=COALESCE(studio,?),release_date=COALESCE(release_date,?),"
+                "performers=COALESCE(performers,?),scrape_error=?,scraped_at=?,updated_at=? WHERE id=?",
+                (fields.get('title'), fields.get('cover_url'), fields.get('studio'), fields.get('release_date'),
+                 fields.get('performers'), error, moment, moment, want_id))
+            row = wants.get(connection, want_id)
+            fetched = error is None
     try:
-        covered = feed_followup.ensure_cover(contract, row["code"], cover_url)
-    except Exception:  # noqa: BLE001 - 取不到封面这一部照样有资料，隔一阵再试
+        covered = feed_followup.ensure_cover(contract, row['code'], row['cover_url'])
+    except Exception:  # noqa: BLE001 - 未取得封面时保留资料
         covered = False
     with contract.database.write_transaction() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        if not _current(wants.get(connection, want_id), row):
+            return False, False
         connection.execute("UPDATE want_item SET scraped_at=? WHERE id=?", (wants.stamp(), want_id))
     return fetched, covered
 
@@ -237,6 +249,12 @@ def search(contract, job_id: str | None = None, *, sleep=time.sleep) -> dict:
         outcome, note, after = searched
         try:
             with contract.database.write_transaction() as connection:
+                connection.execute('BEGIN IMMEDIATE')
+                current = wants.get(connection, target.id)
+                if not current or current['state'] != wants.WANTED or any(
+                        current[key] != getattr(target, key) for key in (
+                            'code_key', 'created_at', 'updated_at', 'search_count', 'last_search_at', 'release_date')):
+                    continue
                 wants.record_search(connection, target.id, outcome, note=note)
         except UserValueError:
             continue  # 查的时候被移除了
@@ -260,18 +278,18 @@ def reconcile_resources(contract, ids=None) -> int:
     searcher = search_for(contract.follow_secrets_root)
     preferences = _edition_preferences(contract)
     with contract.database.read_connection() as connection:
-        rows = [row for row in wants.list_rows(connection)
+        rows = [row for row in wants.list_rows(connection, ids=ids)
                 if row['code'] and row['state'] in {wants.WANTED, wants.GIVEN_UP}
-                and (ids is None or row['id'] in ids)
                 and (row['state'] == wants.GIVEN_UP or row['last_search_outcome'] != 'found' or row['search_count'])]
     found = [row for row in rows if searcher.known_candidate(row['code'], preferences) is not None]
     if not found:
         return 0
     changed = 0
     with contract.database.write_transaction() as connection:
+        connection.execute('BEGIN IMMEDIATE')
         for row in found:
             current = wants.get(connection, row['id'])
-            if current is None or current['state'] == wants.ACQUIRED or current['code_key'] != row['code_key']:
+            if not _current(current, row):
                 continue
             if current['state'] == wants.WANTED and current['last_search_outcome'] == 'found' and not current['search_count']:
                 continue
@@ -323,12 +341,13 @@ def _cover(contract, row: dict, thumbs: dict) -> tuple[str | None, bool]:
 def _payload(contract, row: dict, today: date, thumbs: dict) -> dict:
     from .wants_magnets import search_for
     cover, remote = _cover(contract, row, thumbs)
+    phase, fresh = wants.status(row['state'], row['release_date'], today)
     return {
         "id": int(row["id"]), "code": row["code"], "origin": row["origin"],
         "has_magnets": search_for(contract.follow_secrets_root).known_magnets(row['code'], row['release_date']) if row['code'] else None,
         "title": row["title"], "link": row["link"], "release_date": row["release_date"],
         "studio": row["studio"], "performers": row["performers"],
-        "phase": wants.phase(row, today), "fresh": wants.is_fresh(row["release_date"], today),
+        "phase": phase, "fresh": fresh,
         "search_count": int(row["search_count"] or 0), "last_search_at": row["last_search_at"],
         "last_search_outcome": row["last_search_outcome"], "given_up_at": row["given_up_at"],
         "acquired_asset_id": row["acquired_asset_id"], "acquired_at": row["acquired_at"],
@@ -343,14 +362,17 @@ def q_wants(contract, args) -> dict:
     """清单页的全部行与四段计数；带 `follow=<条目 id>` 只回这一条关注条目的想要。"""
     today = date.today()
     follow = str(args.get("follow") or "")
+    # 旧链接中的文字参数仍表示完整清单。数值越界不交给 SQLite。
+    if not follow.isdecimal():
+        follow = ''
+    elif len(follow) > 19 or int(follow) >= 2**63:
+        return {"ok": True, "want": None}
     with contract.database.read_connection() as connection:
-        rows = wants.list_rows(connection)
-        if follow.isdigit():
-            rows = [row for row in rows if row["follow_item_id"] == int(follow)]
+        rows = wants.list_rows(connection, follow=int(follow) if follow else None)
         thumbs = web_follow.item_thumbs(
             contract, connection, [row["follow_item_id"] for row in rows if row["follow_item_id"]])
     items = [_payload(contract, row, today, thumbs) for row in rows]
-    if follow.isdigit():
+    if follow:
         return {"ok": True, "want": items[0] if items else None}
     counts = {name: 0 for name in wants.PHASES}
     for item in items:
@@ -364,10 +386,10 @@ def q_wants(contract, args) -> dict:
 
 def _ids(body) -> list[int]:
     raw = body.get("ids")
-    ids = [value for value in (raw if isinstance(raw, list) else [raw]) if type(value) is int]
-    if not ids:
-        raise ValueError("ids must be a nonempty list of want ids")
-    return ids
+    ids = raw if isinstance(raw, list) else [raw]
+    if not 0 < len(ids) <= 1000 or any(type(value) is not int or not 0 < value < 2**63 for value in ids):
+        raise UserValueError('api.entityBatch.selectionInvalid')
+    return sorted(set(ids))
 
 
 def q_want_magnets(contract, args) -> dict:
@@ -376,7 +398,7 @@ def q_want_magnets(contract, args) -> dict:
     from .wants_magnets import search_for
 
     raw = str(args.get("id") or "")
-    if not raw.isdigit():
+    if not raw.isdecimal() or len(raw) > 19 or not 0 < int(raw) < 2**63:
         raise UserValueError("api.wants.missingId")
     with contract.database.read_connection() as connection:
         row = wants.get(connection, int(raw))
@@ -394,11 +416,16 @@ def q_want_magnets(contract, args) -> dict:
 
 
 def _add(connection, body) -> dict:
-    if type(body.get("feed")) is int:
+    if sum(key in body for key in ('feed', 'follow', 'code')) != 1:
+        raise UserValueError('api.entityBatch.selectionInvalid')
+    for key in ('feed', 'follow'):
+        if key in body and (type(body[key]) is not int or not 0 < body[key] < 2**63):
+            raise UserValueError('api.entityBatch.selectionInvalid')
+    if "feed" in body:
         return wants.add_feed(connection, body["feed"])
-    if type(body.get("follow")) is int:
+    if "follow" in body:
         return wants.add_follow(connection, body["follow"])
-    return wants.add_code(connection, str(body.get("code") or ""))
+    return wants.add_code(connection, body.get("code"))
 
 
 def w_wants(contract, body) -> dict:
@@ -410,29 +437,22 @@ def w_wants(contract, body) -> dict:
         return {'ok': True, 'action': action, 'affected': changed}
     if action == "add":
         with contract.database.write_transaction() as connection:
+            connection.execute('BEGIN IMMEDIATE')
             row = _add(connection, body)
-        contract.cache_bust()
-        start_scrape(contract)
-        with contract.database.read_connection() as connection:
-            listed = [item for item in wants.list_rows(connection) if item["id"] == row["id"]]
+            listed = wants.list_rows(connection, item=row["id"])
             thumbs = web_follow.item_thumbs(contract, connection,
                                             [row["follow_item_id"]] if row["follow_item_id"] else [])
+        contract.cache_bust()
+        start_scrape(contract)
         return {"ok": True, "created": row["created"],
                 "want": _payload(contract, listed[0], date.today(), thumbs)}
     if action == "restore":
-        # 撤销移除或重置：`rows` 是那一次回执里的 `previous`，原样写回。
-        rows = body.get("rows")
-        if not isinstance(rows, list) or not 0 < len(rows) <= 1000:
-            raise ValueError("rows must be the earlier receipt's previous rows")
-        with contract.database.write_transaction() as connection:
-            changed = wants.restore_rows(connection, rows)
+        changed = contract.want_history.restore(contract.database, body.get('rows'))
         contract.cache_bust()
         return {"ok": True, "action": action, "affected": changed}
     if action not in ("remove", "reset"):
         raise ValueError(f"unknown want action: {action}")
-    ids = _ids(body)
-    with contract.database.write_transaction() as connection:
-        previous = wants.snapshot(connection, ids)
-        changed = (wants.remove if action == "remove" else wants.reset_search)(connection, ids)
+    previous = contract.want_history.change(contract.database, _ids(body), reset=action == 'reset',
+                                             expected=body.get('expected'))
     contract.cache_bust()
-    return {"ok": True, "action": action, "affected": changed, "previous": previous}
+    return {"ok": True, "action": action, "affected": len(previous), "previous": previous}

@@ -72,7 +72,7 @@ function Work({ code, item, actions, readOnly, cardCover }: WorkProps & { item: 
   const [wantId, setWantId] = useState(item.want_id);
   const want = useAction();
   const toggleWant = () => { void want.run('want', async signal => {
-    if (wantId) { await removeWants([wantId], signal); return null }
+    if (wantId) { await removeWants([{ id: wantId, code: item.code }], signal); return null }
     return (await addWant({ code: item.code }, signal)).want.id;
   }, id => {
     setWantId(id);

@@ -1878,6 +1878,7 @@
     },
     "wants": {
       "codeEmpty": "Cannot recognize a code: (empty)",
+      "filenameOnly": "Enter a code or file name up to 512 characters long. Remove any paths, URLs and control characters.",
       "codeUnrecognized": "Cannot recognize a code: {{text}}",
       "alreadyInLibrary": "{{code}} is already in the library",
       "feedItemMissing": "Cannot find this new release",

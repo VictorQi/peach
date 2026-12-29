@@ -571,7 +571,7 @@ function useDetailWrite(item: FollowDetailItem, actions: FollowDetailActions, on
   const wantMutation = useMutation({
     mutationFn: async (current: Want | null) => {
       if (current) {
-        const result = await removeWants([current.id]);
+        const result = await removeWants([current]);
         return { want: null, receipt: result.previous.length ? t('follow:wantToggle.removed') : '' };
       }
       const result = await addWant({ follow: id });

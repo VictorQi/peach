@@ -344,12 +344,13 @@ describe('写操作', () => {
   });
 
   it('想要：按下去键填实，再按一次按那条想要的 id 移除', async () => {
-    let want: { id: number } | null = null;
+    const entry = { id: 31, code: null, follow_item_id: 7, created_at: '2026-09-30 10:00:00' };
+    let want: typeof entry | null = null;
     const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.startsWith('/api/wants?follow=')) return { ok: true, status: 200, json: async () => ({ want }) };
       const body = JSON.parse(String(init?.body || '{}'));
       const previous = want ? [want] : [];
-      want = body.action === 'add' ? { id: 31 } : null;
+      want = body.action === 'add' ? entry : null;
       return { ok: true, status: 200, json: async () => body.action === 'add' ? { created: true, want } : { previous } };
     });
     vi.stubGlobal('fetch', fetcher);
@@ -368,7 +369,7 @@ describe('写操作', () => {
       expect(key().getAttribute('aria-pressed')).toBe('false');
     });
     expect(posts(fetcher as unknown as ReturnType<typeof serve>)).toEqual([
-      ['/api/wants', { action: 'add', follow: 7 }], ['/api/wants', { action: 'remove', ids: [31] }],
+      ['/api/wants', { action: 'add', follow: 7 }], ['/api/wants', { action: 'remove', ids: [31], expected: [entry] }],
     ]);
   });
 });

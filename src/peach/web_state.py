@@ -50,6 +50,7 @@ from . import native_stream
 from .previews import ENTITY_IMAGE_KINDS, LOGO_VARIANTS, entity_image_key, logo_key
 from .repository import LedgerDatabase, writing_in_background
 from .task_runs import TaskRunStore
+from .want_undo import WantHistory
 
 LOGGER = logging.getLogger(__name__)
 
@@ -246,6 +247,7 @@ class WebContract:
         self.want_search_job = self._job("PeachWantSearchJob", "want-search")
         #: 想要定时查找因来源失败停下后，下一轮最早何时起（`time.monotonic()`）；None 是没在歇。
         self.want_search_resume_at = None
+        self.want_history = WantHistory()
         self.follow_resolve_job = self._job("PeachFollowResolveJob", "follow-resolve")
         self.taste_refresh_job = self._job("PeachTasteRefreshJob", "taste-refresh")
         self.link_prune_job = self._job("PeachLinkPruneJob", "link-prune")

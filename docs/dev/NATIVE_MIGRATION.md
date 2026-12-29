@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:95b14c83d7b5 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:7bc8837a9bd7 -->
 
 # Peach Native migration matrix
 
@@ -38,7 +38,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Original UI verified |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
-| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Pending analysis |
+| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original want list verified (3/16) |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Pending analysis |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
@@ -211,3 +211,11 @@ The original resource page scans, cancels, then confirms with a sustained press.
 The existing settings page supports retry, start, pause, resume and reload. The native reader checks the review file identity on open and reads it in chunks. Tests compare the downloaded bytes with and without gzip. Contract tests cover all 18 endpoints across repairs, reconciliation, sharing and review. The four user paths run against synthetic ledgers through the original UI.
 
 `peach-review` checks task ownership and file versions, schedules retries, selects the scope and projects both task and page status. The ledger receipt and the reset of failed items commit together. Cancelled items remain cancelled. Each code change rechecks the current file name, code and ownership. Only actual changes count towards the receipt and follow-up work. Python retains metadata parsing, custom rules, file locks, backups, execution and receipt publication. Restore the previous build to roll back the implementation. Recover changed data from the pre-repair backup.
+
+## Want list, search state and undo
+
+Enter `PCHX-701-CD1.mp4` and then `pchx701` in the original list. One entry remains after reload. Ambiguous titles, paths, control characters and inputs longer than 512 characters are rejected. Registration shares the catalog file name rules. Existing videos block duplicates. Cover images and vanished videos do not. Registering a discovery or followed item keeps its original identity and clears the corresponding ignore flag.
+
+`peach-catalog` registers, filters, removes and restores items on the existing ledger connection. It derives phases and search counts from the local calendar. Unreleased and acquired items skip resource lookup. Late results are checked against the original entry. For removal and reset, the page sends the identities of up to 1,000 selected items alongside the IDs. A stale item aborts the batch. Older clients can still submit IDs alone. Undo returns `previous` unchanged, including a list revision on its first row. Only the ten most recent receipts can be used, in reverse order. Altered, expired or replayed receipts fail. Restarting or restoring the ledger invalidates earlier receipts.
+
+`tests/test_native_wants.py` covers 80 consecutive changes, concurrent undo, rollback, reused IDs and late results. The original page reads, writes and checks resources using synthetic metadata and a local cache. Authenticated desktop and mobile contexts cover retries for a single source, filtering and reload. Python retains requests, transactions, receipt history, special file names, covers, source access and scheduling. Restore the previous application and web bundle to roll back without a schema change.
