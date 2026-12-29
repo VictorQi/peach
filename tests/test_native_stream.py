@@ -177,21 +177,34 @@ class NativeBoundary(unittest.TestCase):
 
     @windows_ledger_roots
     def test_windows_bundle_loads_only_its_own_reader_and_ships_native_notices(self):
+        import tomllib
+
         root = Path(__file__).resolve().parents[1]
         subprocess.run(['pwsh', '-NoProfile', '-File', 'scripts/build_native_media.ps1',
                         '-TargetDirectory', 'target'], cwd=root, check=True, timeout=600)
         release = root / 'target' / 'release'
-        library = release / '_peach_native.dll'
-        self.assertTrue(library.is_file())
-        notices = (release / 'THIRD_PARTY_NATIVE.txt').read_text('utf-8')
-        for name in ('pyo3 ', 'winapi-util ', 'pyo3-ffi ', 'Copyright', 'enough ', 'webpx ', 'libwebp-sys ',
-                     'Copyright (c) 2026 Imazen', 'Google Inc.', 'Additional IP Rights Grant (Patents)'):
-            self.assertIn(name, notices)
+        with (root / 'Cargo.lock').open('rb') as lock:
+            packages = tomllib.load(lock)['package']
         with tempfile.TemporaryDirectory() as temp:
             frozen = Path(temp).resolve()
             tools = frozen / 'tools' / 'native'
             tools.mkdir(parents=True)
-            shutil.copyfile(library, tools / library.name)
+            for artifact in ('_peach_native.dll', 'THIRD_PARTY_NATIVE.txt'):
+                shutil.copyfile(release / artifact, tools / artifact)
+            self.assertTrue((tools / '_peach_native.dll').is_file())
+            notices = (tools / 'THIRD_PARTY_NATIVE.txt').read_text('utf-8')
+            required = {'pyo3', 'winapi-util', 'pyo3-ffi', 'enough', 'webpx', 'libwebp-sys'}
+            covered = set()
+            for package in packages:
+                name, version = package['name'], package['version']
+                if name in required:
+                    self.assertIn(f'{name} {version} (', notices)
+                    self.assertIn(f'https://crates.io/crates/{name}/{version}', notices)
+                    covered.add(name)
+            self.assertEqual(covered, required)
+            for marker in ('Copyright', 'Copyright (c) 2026 Imazen', 'Google Inc.',
+                           'Additional IP Rights Grant (Patents)'):
+                self.assertIn(marker, notices)
             sample = frozen / '片段.mp4'
             sample.write_bytes(b'0123456789')
             code = """
