@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Source order, collection limits and gallery writes. No credentials or I/O.
 pub mod catalog;
+pub mod gallery;
 pub mod release;
 use std::collections::HashSet;
 
@@ -248,30 +249,7 @@ pub fn preferred(new: Cover, old: Option<Cover>, panels: Option<bool>) -> bool {
 /// Rewrite only the two documented thumbnail shapes. The host validates
 /// the destination against the live provider registry before use.
 pub fn original(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("https://pics.dmm.co.jp/digital/video/")
-        .or_else(|| url.strip_prefix("https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/"))?;
-    let (cid, name) = rest.split_once('/')?;
-    if cid.is_empty()
-        || !cid
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-    {
-        return None;
-    }
-    let tail = name.strip_prefix(cid)?;
-    let position = tail
-        .strip_prefix("jp-")
-        .or_else(|| tail.strip_prefix('-'))?
-        .split('?')
-        .next()?
-        .strip_suffix(".jpg")?;
-    if position.is_empty() || !position.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    Some(format!(
-        "https://pics.dmm.co.jp/digital/video/{cid}/{cid}jp-{position}.jpg"
-    ))
+    gallery::original(url)
 }
 
 // One SQLite statement protects both the fill-only guard and the entire batch.

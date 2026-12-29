@@ -725,6 +725,8 @@ mod _peach_native {
     #[pymodule_export]
     use super::scrape::cover_refresh;
     #[pymodule_export]
+    use super::scrape::sample_candidate;
+    #[pymodule_export]
     use super::scrape::sample_land;
     #[pymodule_export]
     use super::scrape::sample_original;
