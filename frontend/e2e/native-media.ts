@@ -9,7 +9,8 @@ const browser = await launch();
 const artifacts = '../build/agent-verification/native-media';
 await mkdir(artifacts, { recursive: true });
 const action = process.argv[2];
-const route = action === 'save' ? '/configuration' : action === 'resume' ? '/tasks' : '/?thumb=0';
+const route = action === 'save' ? '/configuration' : action === 'resume' ? '/tasks'
+  : action === 'editions' ? '/?thumb=0&sort=new&dir=asc' : '/?thumb=0';
 const opened = await visit(browser, route, VIEWPORTS[0]);
 const { page, problems } = opened;
 try {
@@ -43,6 +44,8 @@ try {
     assert.equal(response.request().postDataJSON().action, 'resume');
   } else if (action === 'portraits') {
     await portraits();
+  } else if (action === 'editions') {
+    await browseEditions();
   } else if (action === 'catalog') {
     await catalogBrowse();
   } else if (action === 'external') {
@@ -595,4 +598,49 @@ async function catalogBrowse() {
   assert.equal(await field.inputValue(), '小米');
   assert.equal(await grid.count(), 1);
   await page.screenshot({ path: join(artifacts, 'catalog-filter.png') });
+}
+
+async function browseEditions() {
+  const card = page.locator('#grid [data-media-card]').filter({ hasText: /DOC-345/ });
+  await card.first().waitFor();
+  assert.equal(await card.count(), 1);
+  assert.deepEqual(await card.locator('[data-media-group]').allTextContents(), ['2 个版本']);
+  // 同组只留排序中的第一张，点击打开的是卡片自身，队列种子并不指定播放项。
+  assert.equal(await card.getAttribute('data-id'), '1');
+  const queue = page.waitForResponse(response => new URL(response.url()).pathname === '/api/editions');
+  await card.locator('[data-media-title]').click();
+  const editions = await (await queue).json();
+  assert.equal(editions.count, 2);
+  assert.deepEqual(editions.items.map((row: { id: number }) => row.id), [1, 2, 3]);
+  const item = (id: number) => page.locator(`#stage [data-queue-item="${id}"]`);
+  const active = (id: number) => page.locator(`#stage [data-queue-item="${id}"][aria-current="true"]`);
+  const decoded = (width: number) => page.waitForFunction(expected => {
+    const v = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return v && v.readyState >= 2 && v.videoWidth === expected;
+  }, width);
+  await active(1).waitFor();
+  await decoded(1280);
+  assert.equal(await page.locator('#stage [data-queue-item]').count(), 3);
+  await page.locator('#stage [data-media-next-row] [data-media-card][data-id="4"]').waitFor({ state: 'attached' });
+  await page.screenshot({ path: join(artifacts, 'detail-parts.png') });
+  await item(3).click();
+  await active(3).waitFor();
+  await decoded(1920);
+  await page.screenshot({ path: join(artifacts, 'detail-version.png') });
+  await item(2).click();
+  await active(2).waitFor();
+  await decoded(1280);
+  await closePlayback();
+  await card.waitFor();
+  const parts = page.waitForResponse(response => new URL(response.url()).pathname === '/api/parts');
+  await page.goto(new URL('/assets/1?parts=1', page.url()).href);
+  const order = await (await parts).json();
+  assert.deepEqual(order.items.map((row: { id: number }) => row.id), [1, 2]);
+  await active(1).waitFor();
+  await item(2).click();
+  await active(2).waitFor();
+  await decoded(1280);
+  assert.equal(await page.locator('#stage [data-queue-item]').count(), 2);
+  await page.screenshot({ path: join(artifacts, 'detail-queue.png') });
+  await closePlayback();
 }

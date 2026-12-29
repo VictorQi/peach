@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0202-native-catalog.md sha256:ffe60eb96362 -->
+<!-- translated-from: docs/zh-CN/adr/0202-native-catalog.md sha256:352f786fa4cb -->
 
 # ADR-0202 Share one read snapshot for a catalog page and its totals
 
@@ -19,3 +19,7 @@ Folder counts use ledger paths and the longest declared root for that source. Ke
 ## Verification and rollback
 
 [Catalog contracts](../dev/TESTING.md) compare two temporary ledgers and an isolated original page, including a concurrent commit and release after failure. Revert this batch for the old queries. No migration, media write or directory move is required.
+
+## Parts, editions and related works
+
+Rust groups versions using file names, duration and resolution, preserves evidenced part order and clusters duplicate copies. Details, recommendation candidates, upgrade goals and link totals use the same connection. Ranking accounts for shared identities and penalizes near duplicates. Rust checks saved source identifiers. Python retains the release vocabulary, title ownership, field validation, card projection, localization, SQLite connections and custom score callbacks. Reverting requires no migration.

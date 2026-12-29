@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:e706b6636c63 -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:e3f07444bb6f -->
 
 # Testing
 
@@ -139,6 +139,7 @@ The rescan comparison checks all nine crops and their dimensions against OCR rec
 & .\scripts\test.ps1 -Focus test_native_resume,test_native_loudness,test_subtitle_memory,test_ledger_revision,frontend/e2e/playback-resume.test.ts
 & .\scripts\test.ps1 -Focus test_native_players,test_native_player_files,test_external_playback,test_interaction,frontend/e2e/external-playback.test.ts
 & .\scripts\test.ps1 -Focus test_native_catalog,test_rm_web,test_search_suggest,test_media_libraries,test_media_folders,test_web_library_shortcuts
+& .\scripts\test.ps1 -Focus test_native_versions,test_related,test_rm_web,test_custom_metadata,test_web_links
 ```
 
 `test_native_stream` builds a debug extension in a separate output directory and compares regular files, virtual MP4 responses, SMB ranges and STRM text against the original implementation. Its concurrency case occupies every streaming thread, cancels an equal number of queued requests and checks open counts and cleanup. The Windows UI case loads the release extension and verifies audio decoding, fullscreen, subtitles, seeking, resume and handle release. In a synced Windows environment run `& .\scripts\build_native_media.ps1 -TargetDirectory target` to build both native components.
@@ -158,6 +159,8 @@ On Windows, `test_native_playback` starts from search and checks two segments, d
 `test_native_players` compares grants, launch arguments and progress sequences including a failed first transaction and retry. `test_native_player_files` covers reveal paths, pipe backpressure and both player responses. The browser uses loopback only and masks the address in screenshots.
 
 `test_native_catalog` compares searches, filters, pages and playback queues on independent ledgers. Another ledger drives the original home page through ascending import order, scrolling, alias search and reload.
+
+`test_native_versions` compares details, queue order, versions, related ranks and reasons on two independent ledgers. The original page switches between a 1080p full movie and its 720p parts and checks decoded width.
 
 For a source checkout, run `cargo build --release --locked -p peach-media --target-dir target`. Scans pick up the binary under `target/release`. The Windows packaging entry calls `scripts/build_native_media.ps1`, checks the binary and target dependency licenses and puts them under `tools/native`. Focused tests do not produce delivery evidence. See the [migration matrix](NATIVE_MIGRATION.md) for behavior and remaining Python dependencies.
 

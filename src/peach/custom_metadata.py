@@ -13,6 +13,7 @@ from urllib.parse import quote, urlsplit
 from curl_cffi import CurlOpt, ffi, lib, requests
 from filelock import FileLock
 
+from . import native_stream
 from .fsutil import atomic_write_text
 from .http import host_addresses, public_https_url
 from .metadata import identifies_code, validate_provider_code
@@ -82,6 +83,12 @@ def load(root: Path) -> list[dict]:
     if not path.exists():
         return []
     rows = json.loads(path.read_text(encoding='utf-8'))
+    if module := native_stream.extension():
+        try:
+            saved = module.saved_sources(rows, MAX_SOURCES)
+        except ValueError as error:
+            raise UserValueError(str(error)) from None
+        return [dict(validate(row), id=row['id']) for row in saved]
     if not isinstance(rows, list) or len(rows) > MAX_SOURCES:
         raise UserValueError("errors.customMetadata.invalidSavedConfig")
     return [dict(validate(row), id=row['id']) for row in rows if _ID.fullmatch(str(row.get('id', '')))]

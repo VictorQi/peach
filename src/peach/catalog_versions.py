@@ -4,19 +4,59 @@ from __future__ import annotations
 import re
 from pathlib import PureWindowsPath
 
-from .catalog_rules import (
-    names_without_shared_part_tail, normalise_code_key, ordered_multipart_items,
-    _jav_code_pattern, duration_clusters, part_marker, release_code_from_filename,
-)
-from . import interface_text
+from .catalog_rules import _jav_code_pattern, normalise_code_key, release_code_from_filename
+from . import catalog_rules, interface_text, native_stream
 from .catalog_vocabulary import CENSORED, EDITION_LABEL_CODE_PREFIX, PROCESSING_MARKERS
 from .field_owners import owner_of
 from .metadata import identifies_code
 
 
+def _native_rows(items):
+    prepared = []
+    for index, row in enumerate(items):
+        name = str(row.get("name") or "")
+        prepared.append((int(row.get("id", index)), name, normalise_code_key(row.get("code")),
+                         PureWindowsPath(name).stem.casefold(), float(row.get("duration") or 0),
+                         int(row.get("size") or 0), str(row.get("edition") or CENSORED),
+                         int(row.get("width") or 0), int(row.get("height") or 0)))
+    return prepared
+
+
+def part_marker(name):
+    if module := native_stream.extension():
+        return module.part_marker(name or "")
+    return catalog_rules.part_marker(name)
+
+
+def fc2_collection_label(item):
+    if module := native_stream.extension():
+        return module.collection_label(normalise_code_key(item.get("code")), str(item.get("name") or ""))
+    return catalog_rules.fc2_collection_label(item)
+
+
+def names_without_shared_part_tail(items):
+    if module := native_stream.extension():
+        return module.strip_part_tail([str(item.get("name") or "") for item in items])
+    return catalog_rules.names_without_shared_part_tail(items)
+
+
+def ordered_multipart_items(items):
+    if module := native_stream.extension():
+        return [items[index] for index in module.ordered_parts(_native_rows(items))]
+    return catalog_rules.ordered_multipart_items(items)
+
+
+def duration_clusters(items):
+    if module := native_stream.extension():
+        return [[items[i] for i in group] for group in module.duration_clusters(_native_rows(items))]
+    return catalog_rules.duration_clusters(items)
+
+
 def resolution_label(row: dict) -> str:
     """探测尺寸优先；没有尺寸时读取显式的清晰度标记。"""
     width, height = int(row.get('width') or 0), int(row.get('height') or 0)
+    if module := native_stream.extension():
+        return module.resolution_label(str(row.get("name") or ""), width, height)
     short = min(width, height)
     if short > 0:
         return next((label for floor, label in ((2000, '4K'), (1400, '1440p'),
@@ -60,6 +100,10 @@ def _version(items: list[dict], *, multipart: bool = False) -> dict:
 
 def partition_versions(items: list[dict]) -> list[dict]:
     """卷号有唯一解释时成套；同规格的整片与显式分卷分别保留。"""
+    if module := native_stream.extension():
+        return [{"id": items[indices[0]]["id"], "signature": signature, "items": [items[i] for i in indices],
+                 "multipart": multipart, "duration": duration, "size": size}
+                for indices, signature, multipart, duration, size in module.partition_versions(_native_rows(items))]
     ordered = ordered_multipart_items(items)
     if ordered:
         return [_version(ordered, multipart=True)]
@@ -93,6 +137,17 @@ def partition_versions(items: list[dict]) -> list[dict]:
 
 def foldable_versions(versions: list[dict]) -> bool:
     """版次差异可直接折叠；规格与整片/分卷差异须有文件番号和时长证据。"""
+    if module := native_stream.extension():
+        result = module.foldable_versions([v["signature"] for v in versions], [v["multipart"] for v in versions],
+                                          [v["duration"] for v in versions])
+        if result == "verify":
+            return all(float(row.get("duration") or 0) > 0 and filename_matches_code(row)
+                       for version in versions for row in version["items"])
+        return result == "edition"
+    return _legacy_foldable(versions)
+
+
+def _legacy_foldable(versions):
     if len(versions) < 2:
         return False
     if len({version['signature'][0] for version in versions}) > 1:
@@ -122,6 +177,8 @@ _SEPARATOR = {'text': ' · '}
 def version_label_parts(versions: list[dict]) -> list[list[dict]]:
     """每个版本的版本名，按段给（前端 `partsLabel` 的形状）：版次是 `labels.catalogEdition.<id>`，
     规格与处理标记取自文件名，原样给 `text`。只在组内需要区分的维度上显示规格，卷数单独承载。"""
+    if module := native_stream.extension():
+        return module.version_label_parts([v["signature"] for v in versions], [v["multipart"] for v in versions])
     show_spec = len({version['signature'] for version in versions}) > 1
     same_editions = len({version['signature'][0] for version in versions}) == 1
     forms = len({version['multipart'] for version in versions}) > 1

@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 mod catalog;
+mod detail;
 mod player;
 mod resume;
 mod search;
 mod timeline;
+mod versions;
 use peach_read::reader::{Layout, Reader, Stamp};
 use peach_read::{Form, RangeError, parse};
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
@@ -317,6 +319,28 @@ mod _peach_native {
     #[pymodule_export]
     use super::catalog::library_index;
     #[pymodule_export]
+    use super::detail::asset_detail;
+    #[pymodule_export]
+    use super::detail::asset_tags;
+    #[pymodule_export]
+    use super::detail::followed_asset;
+    #[pymodule_export]
+    use super::detail::group_rows;
+    #[pymodule_export]
+    use super::detail::link_summary;
+    #[pymodule_export]
+    use super::detail::quality_goals;
+    #[pymodule_export]
+    use super::detail::queue_seed;
+    #[pymodule_export]
+    use super::detail::rank_related;
+    #[pymodule_export]
+    use super::detail::related_candidates;
+    #[pymodule_export]
+    use super::detail::related_entities;
+    #[pymodule_export]
+    use super::detail::saved_sources;
+    #[pymodule_export]
     use super::player::PlayerProgress;
     #[pymodule_export]
     use super::player::external_issue;
@@ -370,6 +394,24 @@ mod _peach_native {
     use super::timeline::preview_size;
     #[pymodule_export]
     use super::timeline::preview_vtt;
+    #[pymodule_export]
+    use super::versions::collection_label;
+    #[pymodule_export]
+    use super::versions::duration_clusters;
+    #[pymodule_export]
+    use super::versions::foldable_versions;
+    #[pymodule_export]
+    use super::versions::ordered_parts;
+    #[pymodule_export]
+    use super::versions::part_marker;
+    #[pymodule_export]
+    use super::versions::partition_versions;
+    #[pymodule_export]
+    use super::versions::resolution_label;
+    #[pymodule_export]
+    use super::versions::strip_part_tail;
+    #[pymodule_export]
+    use super::versions::version_label_parts;
 
     #[pyfunction]
     fn playback_gain(level: f64, peak: f64) -> f64 {

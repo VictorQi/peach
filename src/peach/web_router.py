@@ -209,7 +209,7 @@ RELATED_UNREAD_TABLES = ("feed_source", "feed_item", "feed_discovery", "feed_dis
 
 
 def _get_related(contract, args):
-    """相关推荐走 LRU 缓存：打分是纯 Python 对几千个候选做 MMR，一次几百毫秒。
+    """相关推荐走 LRU 缓存：对数千个候选做多样性排序。
 
     每打开一次资料页都现算太贵，而结果只读不写。键跟着浏览过的资产走、键空间不封闭，
     所以用 `cached_lru()`；按读到的账本表版本与图片目录版本核验，不随每次提交清空：

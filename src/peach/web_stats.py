@@ -783,14 +783,17 @@ def q_quality_goals(contract: WebContract, args):
     limit = min(max(int(args.get("limit", "60")), 1), 200)
     offset = max(int(args.get("offset", "0")), 0)
     with contract.read_connection() as connection:
-        rows = [dict(row) for row in connection.execute(
-            "SELECT a.id,a.name,a.code,a.location,a.path,a.size,a.duration,a.snapshot_path,a.studio,a.release_date,"
-            "g.reason,g.updated_at FROM asset_quality_goal g "
-            "JOIN asset a ON a.id=g.asset_id "
-            "WHERE g.profile_id=? AND g.wanted=1 "
-            "ORDER BY g.updated_at DESC,a.id DESC",
-            (DEFAULT_PROFILE_ID,),
-        )]
+        if module := native_stream.extension():
+            rows = [dict(row) for row in module.quality_goals(connection, DEFAULT_PROFILE_ID)]
+        else:
+            rows = [dict(row) for row in connection.execute(
+                "SELECT a.id,a.name,a.code,a.location,a.path,a.size,a.duration,a.snapshot_path,a.studio,a.release_date,"
+                "g.reason,g.updated_at FROM asset_quality_goal g "
+                "JOIN asset a ON a.id=g.asset_id "
+                "WHERE g.profile_id=? AND g.wanted=1 "
+                "ORDER BY g.updated_at DESC,a.id DESC",
+                (DEFAULT_PROFILE_ID,),
+            )]
     # 按番号或文件名找一部，先于列筛选：列头的候选项跟着搜索结果收窄。
     needle = str(args.get("q") or "").strip().casefold()
     if needle:

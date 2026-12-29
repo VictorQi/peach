@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import interface_text, link_status, studio_sites
+from . import interface_text, link_status, native_stream, studio_sites
 from .coded_text import coded
 from .jobs import BackgroundJob
 
@@ -133,6 +133,8 @@ def _job_result(result: dict) -> dict:
 def w_links(contract: LinkContract, args=None):
     """库里链接的现状。纯读库，随页面一起加载，不联网。"""
     with contract.read_connection() as connection:
+        if module := native_stream.extension():
+            return module.link_summary(connection, lambda url: urlsplit(url).hostname or "")
         rows = [dict(row) for row in connection.execute(
             "SELECT l.id, l.link_kind, l.label, l.url, l.hostname, e.kind AS entity_kind, "
             "e.canonical_name AS entity, e.id AS entity_id "

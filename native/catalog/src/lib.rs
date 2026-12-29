@@ -2,10 +2,15 @@
 //! Catalog statements for the existing Peach ledger. Only trusted column expressions
 //! enter SQL. Search terms and user-selected values always travel as bindings.
 
+pub mod clusters;
+pub mod detail;
 pub mod facets;
 pub mod filters;
 pub mod folders;
+pub mod parts;
+pub mod related;
 pub mod search;
+pub mod versions;
 
 pub const FIRST_SEEN: &str = "CASE WHEN a.first_seen GLOB '????-??-?? ??:??:??' THEN strftime('%Y-%m-%dT%H:%M:%SZ',a.first_seen,'utc') ELSE a.first_seen END";
 

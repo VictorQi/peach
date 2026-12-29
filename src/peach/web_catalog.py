@@ -28,19 +28,17 @@ from .catalog_rules import (
     LENGTH_TAGS,
     canonical_tag_name,
     current_tags,
-    fc2_collection_label,
     is_jav_asset,
     jav_edition_badges,
     jav_display_metadata,
-    names_without_shared_part_tail,
     normalise_code_key,
     release_code_from_filename,
-    part_marker,
     solo_performer_clause,
     tag_cat,
 )
 from .entities import normalize_entity_name, resolve_entity, upsert_asset_entity
-from .catalog_versions import foldable_versions, label_text, partition_versions, version_label_parts
+from .catalog_versions import (fc2_collection_label, foldable_versions, label_text, names_without_shared_part_tail,
+                               part_marker, partition_versions, version_label_parts)
 from .field_owners import parse_owners
 from .metadata_policy import SOURCE_SPECS
 from .media_sources import cost_for
@@ -1046,20 +1044,22 @@ def _catalog_group_rows(contract: WebContract) -> list[dict]:
 
 def _read_group_rows(contract: WebContract) -> list[dict]:
     with contract.read_connection() as connection:
-        rows = [dict(row) for row in connection.execute(
-            "SELECT id,name,path,code,size,duration,width,height,ctx_orient,disposal,catalog_title,field_owners "
-            "FROM asset "
-            "WHERE medium='video' "
-            "AND COALESCE(disposal,'')<>'vanished' AND NOT peach_is_local_extra(name,path) ORDER BY id",
-        )]
-        if not rows:
-            return []
-        # 版次判据同时看文件名和标签（`无码` 可能只登记在标签上），所以标签要一起取。
+        if module := native_stream.extension():
+            records, tag_rows = module.group_rows(connection)
+        else:
+            records = connection.execute(
+                "SELECT id,name,path,code,size,duration,width,height,ctx_orient,disposal,catalog_title,field_owners "
+                "FROM asset "
+                "WHERE medium='video' "
+                "AND COALESCE(disposal,'')<>'vanished' AND NOT peach_is_local_extra(name,path) ORDER BY id",
+            ).fetchall()
+            tag_rows = connection.execute(
+                    "SELECT ae.asset_id aid, e.canonical_name name FROM asset_entity ae "
+                    "JOIN entity e ON e.id=ae.entity_id "
+                    "WHERE e.kind='tag'")
+        rows = [dict(row) for row in records]
         tags: dict[int, list[str]] = {}
-        for row in connection.execute(
-                "SELECT ae.asset_id aid, e.canonical_name name FROM asset_entity ae "
-                "JOIN entity e ON e.id=ae.entity_id "
-                "WHERE e.kind='tag'"):
+        for row in tag_rows:
             tags.setdefault(int(row["aid"]), []).append(str(row["name"]))
     sources = dict(_download_source_names(contract))
     coded = []
@@ -1137,13 +1137,20 @@ def attach_edition_groups(contract: WebContract, rows,
 
 def q_editions(contract: WebContract, args):
     """按版次次序返回同一番号的全部版本。"""
-    asset_id = int(args["id"])
+    with contract.catalog_snapshot():
+        return _editions_queue(contract, int(args["id"]))
+
+
+def _editions_queue(contract, asset_id):
     with contract.read_connection() as connection:
-        seed = connection.execute(
-            "SELECT id,code,name FROM asset WHERE id=? AND medium='video' "
-            "AND disposal IS NULL",
-            (asset_id,),
-        ).fetchone()
+        if module := native_stream.extension():
+            seed = module.queue_seed(connection, asset_id)
+        else:
+            seed = connection.execute(
+                "SELECT id,code,name FROM asset WHERE id=? AND medium='video' "
+                "AND disposal IS NULL",
+                (asset_id,),
+            ).fetchone()
     if not seed:
         return {"error": "edition group not found"}
     code = normalise_code_key(seed['code'] or _filename_fc2_code(seed['name']))
@@ -1247,13 +1254,20 @@ def attach_multipart_groups(contract: WebContract, rows,
 
 def q_parts(contract: WebContract, args):
     """Return an explicitly marked multipart release in playback order."""
-    asset_id = int(args["id"])
+    with contract.catalog_snapshot():
+        return _parts_queue(contract, int(args["id"]))
+
+
+def _parts_queue(contract, asset_id):
     with contract.read_connection() as connection:
-        seed = connection.execute(
-            "SELECT id,code FROM asset WHERE id=? AND medium='video' "
-            "AND disposal IS NULL",
-            (asset_id,),
-        ).fetchone()
+        if module := native_stream.extension():
+            seed = module.queue_seed(connection, asset_id)
+        else:
+            seed = connection.execute(
+                "SELECT id,code FROM asset WHERE id=? AND medium='video' "
+                "AND disposal IS NULL",
+                (asset_id,),
+            ).fetchone()
     if not seed:
         return {"error": "multipart release not found"}
     group = _parts_by_asset(contract).get(asset_id, ('', []))[1]
@@ -1412,57 +1426,12 @@ def q_item(contract: WebContract, aid):
        limit 被覆盖成 1 → find 必然失败 → 走兜底 items[0]，
        于是**每次点击都打开同一个默认列表首项**（一个 12.6 GB 的 PikPak 文件），
        既显示错条目，又反复拉计费流量。按 id 取就按 id 取。"""
-    with contract.read_connection() as c:
-        r = c.execute(
-            "SELECT id,location,path,name,medium,catalog_title,original_title,creator,studio,code,"
-            "release_date,size,duration,width,height,field_owners,mutation_revision,"
-            "ctx_length,ctx_orient,snapshot_path,play_count,leave_ratio,feedback,disposal,disposal_reason,"
-            "rating,o_count,play_seconds,max_reached,seek_count,region,"
-            f"{effective_region_sql('asset')} AS effective_region,"
-            "COALESCE((SELECT p.liked FROM asset_preference p WHERE p.asset_id=asset.id "
-            f"AND p.profile_id='{DEFAULT_PROFILE_ID}'),0) AS liked,"
-            "COALESCE((SELECT p.reason FROM asset_preference p WHERE p.asset_id=asset.id "
-            f"AND p.profile_id='{DEFAULT_PROFILE_ID}'),'') AS like_reason,"
-            "COALESCE((SELECT g.wanted FROM asset_quality_goal g WHERE g.asset_id=asset.id "
-            f"AND g.profile_id='{DEFAULT_PROFILE_ID}'),0) AS better_version,"
-            "COALESCE((SELECT g.reason FROM asset_quality_goal g WHERE g.asset_id=asset.id "
-            f"AND g.profile_id='{DEFAULT_PROFILE_ID}'),'') AS better_version_reason,"
-            "EXISTS(SELECT 1 FROM watch_queue w WHERE w.asset_id=asset.id "
-            f"AND w.profile_id='{DEFAULT_PROFILE_ID}') AS watch_later FROM asset WHERE id=?", (aid,)).fetchone()
-        if not r:
-            return {"error": "not found"}
-        d = dict(r)
-        d["sample_images"] = sample_images.detail_refs(c, d.get("code"))
-        # 真相字段的字段级归属随详情一起下发：页面要显示某个值是谁写的、还能不能
-        # 被自动写入者改，`mutation_revision` 则是编辑时回传的乐观并发凭据。
-        from .item_edit import field_sources
-        d["field_sources"] = field_sources(d.get("field_owners"))
-        d["field_owners"] = parse_owners(d.get("field_owners"))
-        d["mutation_revision"] = int(d.get("mutation_revision") or 0)
-        # 在线资产的 `path` 是来源作品页，不是可播地址；能播的那条代理在
-        # `/follow-stream?id=<follow_item>`。保存时写的是 `follow_item.asset_id`，
-        # 反查一次就能让馆藏详情自己播，不必先跳回关注页。
-        if d.get("location") == "online":
-            row = c.execute(
-                "SELECT id FROM follow_item WHERE asset_id=? ORDER BY id LIMIT 1", (aid,),
-            ).fetchone()
-            d["follow_item_id"] = int(row[0]) if row else None
-        legacy_rows = list(c.execute(
-            "SELECT t.tag,t.source FROM asset_tag t WHERE t.asset_id=? AND "
-            + tag_not_hidden("t.asset_id", "peach_normalize(t.tag)")
-            + " ORDER BY t.tag", (aid,),
-        ))
-        canonical = list(c.execute(
-            "SELECT DISTINCT e.id,e.kind,e.canonical_name FROM asset_entity ae "
-            "JOIN entity e ON e.id=ae.entity_id WHERE ae.asset_id=? "
-            "AND e.kind IN ('tag','performer','creator','studio','series') "
-            "AND (e.kind<>'tag' OR "
-            + tag_not_hidden("ae.asset_id", "e.normalized_name") + ") "
-            "ORDER BY e.kind,e.canonical_name", (aid,),
-        ))
-        canonical, legacy_rows = visible_identity_data(c, canonical, legacy_rows)
-        makers = label_makers(contract, c, aid)
-        user_created = _user_created_ids(c, canonical)
+    with contract.catalog_snapshot():
+        return _item_detail(contract, aid)
+
+
+def _attach_identity(contract, d, canonical, legacy_rows, user_created):
+    """优先展示规范身份，保留未迁入实体表的旧标签和手工归属。"""
     legacy = [row[0] for row in legacy_rows]
     official_tag_names = _official_tag_names(legacy_rows)
     canonical_tags = [name for _, kind, name in canonical if kind == "tag"]
@@ -1504,6 +1473,72 @@ def q_item(contract: WebContract, aid):
         d["creator"] = d["entities"]["creator"][0]
     if d["entities"]["studio"]:
         d["studio"] = d["entities"]["studio"][0]
+
+
+def _item_detail(contract, aid):
+    module = native_stream.extension()
+    with contract.read_connection() as c:
+        if module:
+            r = module.asset_detail(c, aid, effective_region_sql("asset"))
+        else:
+            r = c.execute(
+                "SELECT id,location,path,name,medium,catalog_title,original_title,creator,studio,code,"
+                "release_date,size,duration,width,height,field_owners,mutation_revision,"
+                "ctx_length,ctx_orient,snapshot_path,play_count,leave_ratio,feedback,disposal,disposal_reason,"
+                "rating,o_count,play_seconds,max_reached,seek_count,region,"
+                f"{effective_region_sql('asset')} AS effective_region,"
+                "COALESCE((SELECT p.liked FROM asset_preference p WHERE p.asset_id=asset.id "
+                f"AND p.profile_id='{DEFAULT_PROFILE_ID}'),0) AS liked,"
+                "COALESCE((SELECT p.reason FROM asset_preference p WHERE p.asset_id=asset.id "
+                f"AND p.profile_id='{DEFAULT_PROFILE_ID}'),'') AS like_reason,"
+                "COALESCE((SELECT g.wanted FROM asset_quality_goal g WHERE g.asset_id=asset.id "
+                f"AND g.profile_id='{DEFAULT_PROFILE_ID}'),0) AS better_version,"
+                "COALESCE((SELECT g.reason FROM asset_quality_goal g WHERE g.asset_id=asset.id "
+                f"AND g.profile_id='{DEFAULT_PROFILE_ID}'),'') AS better_version_reason,"
+                "EXISTS(SELECT 1 FROM watch_queue w WHERE w.asset_id=asset.id "
+                f"AND w.profile_id='{DEFAULT_PROFILE_ID}') AS watch_later FROM asset WHERE id=?", (aid,)).fetchone()
+        if not r:
+            return {"error": "not found"}
+        d = dict(r)
+        d["sample_images"] = sample_images.detail_refs(c, d.get("code"))
+        # 真相字段的字段级归属随详情一起下发：页面要显示某个值是谁写的、还能不能
+        # 被自动写入者改，`mutation_revision` 则是编辑时回传的乐观并发凭据。
+        from .item_edit import field_sources
+        d["field_sources"] = field_sources(d.get("field_owners"))
+        d["field_owners"] = parse_owners(d.get("field_owners"))
+        d["mutation_revision"] = int(d.get("mutation_revision") or 0)
+        # 在线资产的 `path` 是来源作品页，不是可播地址；能播的那条代理在
+        # `/follow-stream?id=<follow_item>`。保存时写的是 `follow_item.asset_id`，
+        # 反查一次就能让馆藏详情自己播，不必先跳回关注页。
+        if d.get("location") == "online":
+            if module:
+                row = module.followed_asset(c, aid)
+            else:
+                row = c.execute(
+                    "SELECT id FROM follow_item WHERE asset_id=? ORDER BY id LIMIT 1", (aid,),
+                ).fetchone()
+            d["follow_item_id"] = int(row[0]) if row else None
+        if module:
+            legacy_rows, canonical = module.asset_tags(c, aid, tag_not_hidden("t.asset_id", "peach_normalize(t.tag)"),
+                                                      tag_not_hidden("ae.asset_id", "e.normalized_name"))
+        else:
+            legacy_rows = list(c.execute(
+                "SELECT t.tag,t.source FROM asset_tag t WHERE t.asset_id=? AND "
+                + tag_not_hidden("t.asset_id", "peach_normalize(t.tag)")
+                + " ORDER BY t.tag", (aid,),
+            ))
+            canonical = list(c.execute(
+                "SELECT DISTINCT e.id,e.kind,e.canonical_name FROM asset_entity ae "
+                "JOIN entity e ON e.id=ae.entity_id WHERE ae.asset_id=? "
+                "AND e.kind IN ('tag','performer','creator','studio','series') "
+                "AND (e.kind<>'tag' OR "
+                + tag_not_hidden("ae.asset_id", "e.normalized_name") + ") "
+                "ORDER BY e.kind,e.canonical_name", (aid,),
+            ))
+        canonical, legacy_rows = visible_identity_data(c, canonical, legacy_rows)
+        makers = label_makers(contract, c, aid)
+        user_created = _user_created_ids(c, canonical)
+    _attach_identity(contract, d, canonical, legacy_rows, user_created)
     d["cost"] = cost_for(d['location'], d.get('path'))
     d["has_thumb"] = contract.has_snapshot(d["snapshot_path"])
     d['has_local_poster'] = (contract.poster_root / f"{d['id']}_4.jpg").is_file()
@@ -1589,48 +1624,59 @@ def q_related(contract: WebContract, aid, limit=24):
     """接着看：IDF 抑制泛标签，MMR 避免近重复连续占满列表。"""
     from peach.related import rank_related
 
-    with contract.read_connection() as c:
-        source_row = c.execute(
-            "SELECT id,code,name,duration,release_date FROM asset WHERE id=?", (aid,),
-        ).fetchone()
-        if not source_row:
-            return {"items": []}
-        source_entities = list(c.execute(
-            "SELECT DISTINCT ae.entity_id,e.kind FROM asset_entity ae "
-            "JOIN entity e ON e.id=ae.entity_id WHERE ae.asset_id=? "
-            "AND e.kind IN ('creator','performer','series','studio','tag')", (aid,),
-        ))
-        if not source_entities:
-            return {"items": []}
-        COLS = ("id,location,path,name,catalog_title,original_title,creator,studio,code,size,duration,width,height,"
-                "ctx_orient,snapshot_path,play_count,leave_ratio,feedback,disposal,o_count")
-        source_entity_ids = [row[0] for row in source_entities]
-        source_marks = ",".join("?" * len(source_entity_ids))
-        candidate_rows = [dict(row) for row in c.execute(
-            f"SELECT {COLS},a.release_date,a.region,"
-            f"{EFFECTIVE_REGION_SQL} AS effective_region "
-            "FROM asset a JOIN asset_entity shared "
-            "ON shared.asset_id=a.id WHERE a.medium='video' AND a.id<>? "
-            "AND (a.feedback IS NULL OR a.feedback<>'dislike') AND a.disposal IS NULL "
-            "AND NOT peach_is_local_extra(a.name,a.path) "
-            f"AND shared.entity_id IN ({source_marks}) GROUP BY a.id "
-            "ORDER BY count(DISTINCT shared.entity_id) DESC,a.id LIMIT 4000",
-            (aid, *source_entity_ids),
-        )]
+    module = native_stream.extension()
+    with contract.catalog_snapshot() as c:
+        if module:
+            source_row, candidates = module.related_candidates(c, aid, EFFECTIVE_REGION_SQL)
+            if not source_row or not candidates:
+                return {"items": []}
+            candidate_rows = [dict(row) for row in candidates]
+        else:
+            source_row = c.execute(
+                "SELECT id,code,name,duration,release_date FROM asset WHERE id=?", (aid,),
+            ).fetchone()
+            if not source_row:
+                return {"items": []}
+            source_entities = list(c.execute(
+                "SELECT DISTINCT ae.entity_id,e.kind FROM asset_entity ae "
+                "JOIN entity e ON e.id=ae.entity_id WHERE ae.asset_id=? "
+                "AND e.kind IN ('creator','performer','series','studio','tag')", (aid,),
+            ))
+            if not source_entities:
+                return {"items": []}
+            COLS = ("id,location,path,name,catalog_title,original_title,creator,studio,code,size,duration,width,height,"
+                    "ctx_orient,snapshot_path,play_count,leave_ratio,feedback,disposal,o_count")
+            source_entity_ids = [row[0] for row in source_entities]
+            source_marks = ",".join("?" * len(source_entity_ids))
+            candidate_rows = [dict(row) for row in c.execute(
+                f"SELECT {COLS},a.release_date,a.region,"
+                f"{EFFECTIVE_REGION_SQL} AS effective_region "
+                "FROM asset a JOIN asset_entity shared "
+                "ON shared.asset_id=a.id WHERE a.medium='video' AND a.id<>? "
+                "AND (a.feedback IS NULL OR a.feedback<>'dislike') AND a.disposal IS NULL "
+                "AND NOT peach_is_local_extra(a.name,a.path) "
+                f"AND shared.entity_id IN ({source_marks}) GROUP BY a.id "
+                "ORDER BY count(DISTINCT shared.entity_id) DESC,a.id LIMIT 4000",
+                (aid, *source_entity_ids),
+            )]
         candidate_rows = _one_card_per_release(
             contract, source_row['code'] or _filename_fc2_code(source_row['name']), candidate_rows)
         ids = [aid, *(row["id"] for row in candidate_rows)]
         entities = {asset_id: {} for asset_id in ids}
-        for offset in range(0, len(ids), 800):
-            batch = ids[offset:offset + 800]
-            qm = ",".join("?" * len(batch))
-            for asset_id, entity_id, kind in c.execute(
-                "SELECT ae.asset_id,ae.entity_id,e.kind FROM asset_entity ae "
-                "JOIN entity e ON e.id=ae.entity_id "
-                f"WHERE ae.asset_id IN ({qm}) AND e.kind IN "
-                "('creator','performer','series','studio','tag')", tuple(batch),
-            ):
+        if module:
+            for asset_id, entity_id, kind in module.related_entities(c, ids):
                 entities[asset_id].setdefault(kind, set()).add(entity_id)
+        else:
+            for offset in range(0, len(ids), 800):
+                batch = ids[offset:offset + 800]
+                qm = ",".join("?" * len(batch))
+                for asset_id, entity_id, kind in c.execute(
+                    "SELECT ae.asset_id,ae.entity_id,e.kind FROM asset_entity ae "
+                    "JOIN entity e ON e.id=ae.entity_id "
+                    f"WHERE ae.asset_id IN ({qm}) AND e.kind IN "
+                    "('creator','performer','series','studio','tag')", tuple(batch),
+                ):
+                    entities[asset_id].setdefault(kind, set()).add(entity_id)
 
         def rank_row(row):
             release_date = row.get("release_date") or ""
