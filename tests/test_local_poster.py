@@ -134,12 +134,14 @@ class LocalPosterTests(unittest.TestCase):
         from peach.library_processing import _read_local_posters
         data, size = read_jpeg(self.source)
         third_started = threading.Event()
-        jobs = [(dict(id=index, name=f'{index}.mp4'), Path(str(index)), str(index),
+        for index in range(3):
+            (self.root / str(index)).write_bytes(data)
+        jobs = [(dict(id=index, name=f'{index}.mp4'), self.root / str(index), str(index),
                  self.root / f'{index}.jpg') for index in range(3)]
         def read(source, **_options):
-            if str(source) == '0':
+            if source.name == '0':
                 self.assertTrue(third_started.wait(3))
-            if str(source) == '2':
+            if source.name == '2':
                 third_started.set()
             return data, size
         with patch('peach.local_poster.read_jpeg', side_effect=read):

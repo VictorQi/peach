@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:21b24a07552a -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:bdad417ae20b -->
 
 # Peach Native migration matrix
 
@@ -34,7 +34,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 4 | `cleanup` | Review duplicates and restore discarded files | 18 / 4 | edit, personal | Original UI verified |
 | 4 | `organize` | Preview, apply and roll back file organization | 5 / 0 | cleanup | Original UI verified |
 | 4 | `repair` | Repair a damaged media file | 2 / 0 | organize | Original UI verified |
-| 5 | `sidecar` | Read local NFO files and sidecar artwork | — | repair | Pending analysis |
+| 5 | `sidecar` | Read local NFO files and sidecar artwork | — | repair | Original UI verified |
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Pending analysis |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Pending analysis |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Pending analysis |
@@ -165,3 +165,7 @@ The transitional Python host owns login, command types, local profile selection,
 ## Media timing and index repair
 
 `peach-repair` reads and rebuilds bounded MP4 metadata, validates frame order, corrects presentation and edit timing, and moves 32-bit and 64-bit chunk offsets. For missing indexes Rust selects references, checks durations and decode results and updates the existing ledger under path, active-status and media guards. Staging uses exclusive creation. Replacement checks both files, retains the original alongside the movie and restores it on ledger failure. On Windows a replacement can inherit the previous name’s creation time. That case still requires matching file ID, size and modification time. Python retains the mount worker, tool launches, jobs, scratch directories, file exchange, SQLite connection and legacy sidecar compatibility. Only synthetic movies were changed.
+
+## Local movie metadata and artwork
+
+`peach-sidecar` selects exact, single matching, shared multipart or single-movie descriptions and excludes numbered stills. Input is limited to 1 MiB. The reader rejects DTD and entity declarations, honors the original encoding, repairs only bare ampersands and retains the exact evidence bytes. `peach-picture` validates and converts artwork while preserving user covers. Code assignment checks the active movie, path, location and prior code. Cover publication checks the source identity before and after reading. The host retains directory and mount I/O, release aliases, scheduling, atomic file publication, SQLite connections and review. A title without a confirmed release code stays in review.

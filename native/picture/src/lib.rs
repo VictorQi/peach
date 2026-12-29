@@ -231,16 +231,24 @@ pub struct Cover {
 }
 
 pub fn user_cover(data: &[u8]) -> io::Result<Option<Cover>> {
+    encode_cover(data, 200, 92)
+}
+
+pub fn sidecar_poster(data: &[u8]) -> io::Result<Option<Cover>> {
+    encode_cover(data, 1, 95)
+}
+
+fn encode_cover(data: &[u8], min_side: u32, quality: u8) -> io::Result<Option<Cover>> {
     let Some(format) = supported_format(data)? else {
         return Ok(None);
     };
     let decoder = decoder(data, format, 80_000_000)?;
     let (width, height) = decoder.dimensions();
-    if width.min(height) < 200 {
+    if width.min(height) < min_side {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let image = DynamicImage::from_decoder(decoder).map_err(invalid)?;
-    let data = jpeg(&DynamicImage::ImageRgb8(image.into_rgb8()), 92)?;
+    let data = jpeg(&DynamicImage::ImageRgb8(image.into_rgb8()), quality)?;
     Ok(Some(Cover {
         data,
         width,

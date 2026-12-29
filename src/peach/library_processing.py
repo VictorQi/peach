@@ -32,6 +32,7 @@ from .profiles import read_settings
 from .images import measure_image_file
 from .jav_cover_fetch import MIN_WIDTH, DeadlineExceeded, NotFound
 from .sources.base import SourceFailure
+from . import native_stream
 from .library_nfo import NFO_PARSER_VERSION, sidecars, SidecarIndex
 from .media_io import MountWorker, directory_files, read_nfo, local_art, root_online, file_stat
 from .scan_timings import ScanTimings
@@ -50,7 +51,7 @@ from .metadata_policy import SOURCE_SPECS, preferred_tag_source
 from .platform import translate_ledger_path as _local_ledger_path
 from .review_csv import read_rows_shared, write_rows
 from .scan import ScanRootUnreadable, scan_location
-from .fsutil import atomic_write_text
+from .fsutil import atomic_write_text, atomic_write_bytes, cache_paths_safe
 from . import artifact_rules, upgrade_rules
 from .ffmpeg import FFmpegResolver
 from .jobs import JobDeferred, JobPolicyError
@@ -1342,10 +1343,16 @@ def _queue_local_poster(video, code, cover_root, payload=None, posters=None, *, 
 
 def _read_local_posters(jobs, state, *, update, issue, generated_root=None):
     """按档位领取配套图片，空闲后补位；主线程保存结果并经过安全停点。"""
-    from .cover_artwork import install_cover
+    from .cover_artwork import install_cover, UserCoverKept
     from .local_poster import read_jpeg, TIMEOUT_SECONDS
-    def read(source, derived):
-        stamp = artifact_rules.fingerprint(source) if derived else None
+    from . import media_io
+
+    def fingerprint(source):
+        return media_io.bounded(media_io.mount_key(source), artifact_rules.fingerprint, source,
+                                timeout=TIMEOUT_SECONDS)
+
+    def read(source):
+        stamp = fingerprint(source)
         return (*read_jpeg(source, isolated=True), stamp)
     failed = set()
     done = submitted = 0
@@ -1360,8 +1367,7 @@ def _read_local_posters(jobs, state, *, update, issue, generated_root=None):
             workers = {'low': 1, 'standard': 2, 'high': 4}[state['speed_mode']]
             while submitted < len(jobs) and len(futures) < workers:
                 row, source, code, target = jobs[submitted]
-                derived = generated_root is not None and target.parent == generated_root
-                futures[executor.submit(copy_context().run, read, source, derived)] = (
+                futures[executor.submit(copy_context().run, read, source)] = (
                     row, code, target, source, time.time())
                 submitted += 1
             completed, _ = wait(futures, return_when=FIRST_COMPLETED)
@@ -1370,7 +1376,7 @@ def _read_local_posters(jobs, state, *, update, issue, generated_root=None):
                 try:
                     data, size, stamp = future.result()
                     derived = generated_root is not None and target.parent == generated_root
-                    if derived and stamp != artifact_rules.fingerprint(source):
+                    if stamp != fingerprint(source):
                         raise OSError('companion image changed while being read')
                 except InterruptedError:
                     raise
@@ -1382,11 +1388,16 @@ def _read_local_posters(jobs, state, *, update, issue, generated_root=None):
                     issue(row, message, action='reading_local_cover', retryable=True)
                 else:
                     if not target.is_file() or derived:
-                        install_cover(target, code, data, size)
-                        if derived and not artifact_rules.remember(
-                                target, upgrade_rules.LOCAL_POSTERS, source=source, source_fingerprint=stamp):
-                            raise UserOSError('errors.libraryProcessing.companionImageChangedOnSave')
-                        state['covers'] += 1
+                        try:
+                            install_cover(target, code, data, size, expected_image=None if derived else [])
+                        except UserCoverKept:
+                            # 校验后用户或同号任务已写入，不替换、不计作本轮新增。
+                            pass
+                        else:
+                            if derived and not artifact_rules.remember(
+                                    target, upgrade_rules.LOCAL_POSTERS, source=source, source_fingerprint=stamp):
+                                raise UserOSError('errors.libraryProcessing.companionImageChangedOnSave')
+                            state['covers'] += 1
                 done += 1
                 update(checked=done, covers=state['covers'])
     return failed
@@ -3557,6 +3568,27 @@ def _queue_companion_poster(config, row, video, code, cover_root, payload, poste
               retryable=True)
 
 
+def _confirm_companion(db_path, row, code):
+    """读盘期间影片可能移位、清退或被手动改号。只向仍匹配的原行补空。"""
+    identity = (row['id'], row['path'], row['location'], row['code'])
+    assigning = code and not row['code']
+    with closing(sqlite3.connect(db_path, timeout=30)) as connection, connection:
+        if assigning:
+            connection.execute('BEGIN IMMEDIATE')
+        if module := native_stream.extension():
+            current = module.sidecar_current(connection, *identity)
+        else:
+            current = connection.execute(
+                "SELECT 1 FROM asset WHERE id=? AND path=? AND location=? AND code IS ? "
+                "AND medium='video' AND disposal IS NULL", identity).fetchone()
+        if not current:
+            return False
+        if not assigning:
+            return True
+        result = write_owned_fields(connection, [row['id']], {'code': code}, SCAN_FILENAME, require_empty=True)
+        return 'code' in result.written
+
+
 def _read_local_metadata(config, db_path, row, cover_root, listing, state, update, issue, poster_jobs,
                          code_patterns=()):
     """读取一部影片的本地证据，返回可独立发布的资料与在线核查范围。
@@ -3590,16 +3622,20 @@ def _read_local_metadata(config, db_path, row, cover_root, listing, state, updat
         except (OSError, ValueError, ET.ParseError) as error:
             issue(row, said_of(error), action='reading_local', retryable=isinstance(error, OSError))
             payload = None
-    if code and not row['code']:
-        with closing(sqlite3.connect(db_path, timeout=30)) as connection, connection:
-            write_owned_fields(connection, [row['id']], {'code': code}, SCAN_FILENAME, require_empty=True)
-        state['identified'] += 1
-    _queue_companion_poster(config, row, video, code, cover_root, payload, posters, poster_jobs, issue)
     if payload:
         evidence_path = config.directory('sources') / 'library-metadata' / (hashlib.sha256(raw).hexdigest() + '.nfo')
-        evidence_path.parent.mkdir(parents=True, exist_ok=True)
-        evidence_path.write_bytes(raw)
+        if not cache_paths_safe(evidence_path):
+            issue(row, phrase(_MEDIA_INACCESSIBLE), action='reading_local', retryable=True)
+            return None
+        atomic_write_bytes(evidence_path, raw)
         entries.append(('local_nfo', payload, evidence_path))
+    if payload or posters or (code and not row['code']):
+        if not _confirm_companion(db_path, row, code):
+            issue(row, phrase(_MEDIA_INACCESSIBLE), action='reading_local', retryable=True)
+            return None
+        if code and not row['code']:
+            state['identified'] += 1
+    _queue_companion_poster(config, row, video, code, cover_root, payload, posters, poster_jobs, issue)
     update(identified=state['identified'], covers=state['covers'], current_action='reading_local',
            current_started_at=time.time(), current_deadline_at=None)
     return code, nfo is not None, payload, entries

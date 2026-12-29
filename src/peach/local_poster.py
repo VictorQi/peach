@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 from PIL import Image
+from . import native_stream
 from .task_control import run as run_task_process
 from .user_messages import UserValueError
 
@@ -58,6 +59,11 @@ def _decode(source, *, report=None):
         (report or (lambda size: record_media_read(source, size)))(len(raw))
         if len(raw) > MAX_BYTES:
             raise UserValueError('errors.localPoster.tooLarge')
+        if module := native_stream.extension():
+            result = module.sidecar_poster(raw)
+            if result is not None:
+                data, size = result
+                return bytes(data), size
         with Image.open(io.BytesIO(raw)) as image:
             image.load()
             output = io.BytesIO()

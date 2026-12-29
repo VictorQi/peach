@@ -1,18 +1,17 @@
 """Kodi/Jellyfin 影片及单集 NFO 的本地边车适配。"""
+import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import xml.etree.ElementTree as ET
 
+from . import native_stream
 from .catalog_rules import release_code_from_filename, release_code_from_text, same_release_code
 from .scan import VIDEO
 from .user_messages import UserValueError
 
 
-NFO_PARSER_VERSION = 1
-
-
-NFO_PARSER_VERSION = 1
+NFO_PARSER_VERSION = 2
 
 
 def directory_files(directory: Path) -> dict[str, Path]:
@@ -26,7 +25,7 @@ def directory_files(directory: Path) -> dict[str, Path]:
         return {entry.name.casefold(): directory / entry.name for entry in directory.scandir()
                 if not entry.is_dir and not entry.is_symlink}
     with os.scandir(directory) as entries:
-        return {entry.name.casefold(): Path(entry.path) for entry in entries if entry.is_file()}
+        return {entry.name.casefold(): Path(entry.path) for entry in entries if entry.is_file(follow_symlinks=False)}
 
 
 POSTER_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.tbn')
@@ -71,23 +70,30 @@ class SidecarIndex:
         return self.files.get('movie.nfo') if self.shared[code] else None
 
     def for_video(self, video: Path):
-        nfo = self.files.get((video.stem + '.nfo').casefold())
-        if nfo is None and self.nfos:
+        stem = video.stem.casefold()
+        exact = stem + '.nfo' in self.files
+        matching = []
+        shared = None
+        if not exact and self.nfos:
             code = release_code_from_filename(video.name)
-            matching = [path for path, value in self.nfos if code and same_release_code(code, value)]
-            if len(matching) == 1:
-                nfo = matching[0]
-            elif not matching:
-                nfo = self._shared_movie(code)
-        names = [video.stem + '-poster']
-        match = _NUMBERED.fullmatch(video.stem.casefold())
+            matching = [path.name.casefold() for path, value in self.nfos if code and same_release_code(code, value)]
+            if not matching:
+                shared = self._shared_movie(code)
+        match = _NUMBERED.fullmatch(stem)
         numbered = bool(match and self.numbered.get(match.group(1, 3), set()) - {match.group(2)})
-        if not numbered:
-            names.append(video.stem)
-        if self.single:
-            names.extend(['poster', 'folder', 'cover'])
-        posters = [self.files[name.casefold() + extension] for name in names
-                   for extension in POSTER_EXTENSIONS if name.casefold() + extension in self.files]
+        if module := native_stream.extension():
+            key, names = module.sidecar_select(stem, exact, matching, shared is not None, self.single, numbered)
+            nfo = self.files.get(key)
+        else:
+            nfo = self.files.get(stem + '.nfo') if exact else (
+                self.files[matching[0]] if len(matching) == 1 else shared)
+            names = [stem + '-poster']
+            if not numbered:
+                names.append(stem)
+            if self.single:
+                names.extend(['poster', 'folder', 'cover'])
+        posters = [self.files[name + extension] for name in names
+                   for extension in POSTER_EXTENSIONS if name + extension in self.files]
         return nfo, posters
 
 
@@ -129,6 +135,28 @@ def read_nfo(path: Path):
         raw = handle.read(1024 * 1024 + 1)
     from .processing_traffic import record_media_read
     record_media_read(path, len(raw))
+    if module := native_stream.extension():
+        try:
+            fields, identifiers, generic = module.sidecar_document(raw)
+        except ValueError as error:
+            if str(error) == 'invalid':
+                raise ET.ParseError('invalid XML') from error
+            raise UserValueError(str(error)) from error
+        payload = json.loads(fields)
+    else:
+        payload, identifiers, generic = _legacy_document(raw)
+    # 通用 id 常是 IMDb/TMDb；仅明确的番号形状参与 JAV 身份识别。
+    for value in generic:
+        if re.fullmatch(r'(?:[A-Za-z]{2,12}[-_]\d{2,8}|FC2[-_](?:PPV[-_])?\d+)', value.strip(), re.I):
+            identifiers.append(value)
+    codes = {code for value in identifiers if (code := release_code_from_text(value or ''))}
+    if len(codes) > 1:
+        raise UserValueError('errors.libraryNfo.multipleCodes')
+    payload['id'] = next(iter(codes), '')
+    return payload, raw
+
+
+def _legacy_document(raw):
     # XML 的 UTF-16/32 编码包含零字节；声明检查同样覆盖这些编码。
     declarations = raw.replace(b'\x00', b'').upper()
     if len(raw) > 1024 * 1024 or b'<!DOCTYPE' in declarations or b'<!ENTITY' in declarations:
@@ -142,16 +170,10 @@ def read_nfo(path: Path):
     identifiers = [node.text for node in root.findall('uniqueid')
                    if node.get('type', '').lower() in {'javboss', 'jav', 'javid', 'dvdid', 'num'}]
     identifiers.extend([text('num'), text('sorttitle')])
-    # 通用 id 常是 IMDb/TMDb；仅明确的番号形状参与 JAV 身份识别。
-    for value in [text('id'), *(node.text or '' for node in root.findall('uniqueid'))]:
-        if re.fullmatch(r'(?:[A-Za-z]{2,12}[-_]\d{2,8}|FC2[-_](?:PPV[-_])?\d+)', value.strip(), re.I):
-            identifiers.append(value)
-    codes = {code for value in identifiers if (code := release_code_from_text(value or ''))}
-    if len(codes) > 1:
-        raise UserValueError('errors.libraryNfo.multipleCodes')
+    generic = [text('id'), *(node.text or '' for node in root.findall('uniqueid'))]
     genres = list(dict.fromkeys(node.text.strip() for key in ('genre', 'tag')
                   for node in root.findall(key) if node.text and node.text.strip()))
-    payload = dict(id=next(iter(codes), ''), title=text('title', 'localtitle', 'name'),
+    payload = dict(title=text('title', 'localtitle', 'name'),
         original_title=text('originaltitle'), maker=text('studio'),
         series=text('set/name', 'set', 'showtitle'),
         release_date=text('premiered', 'releasedate', 'aired'),
@@ -160,13 +182,13 @@ def read_nfo(path: Path):
                    for node in root.findall('actor')], genres=genres, local_tags=genres,
         nfo_kind=root.tag, source_generator=text('generator'),
         local_art=text('art/poster', 'thumb[@aspect="poster"]', 'thumb'))
-    return payload, raw
+    return payload, identifiers, generic
 
 
 def local_art(video: Path, payload: dict):
     """仅读取影片所在目录内的本地图片，远端引用保留在原文。"""
     value = payload.get('local_art', '')
-    if not value or '://' in value:
+    if not value or ':' in value or PureWindowsPath(value).anchor or '..' in PureWindowsPath(value).parts:
         return None
     path = (video.parent / value).resolve()
     if path.is_relative_to(video.parent.resolve()) and path.is_file():

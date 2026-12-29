@@ -16,6 +16,7 @@ mod resume;
 mod roots;
 mod scan;
 mod search;
+mod sidecar;
 mod stats;
 mod tags;
 mod taste;
@@ -599,6 +600,14 @@ mod _peach_native {
     use super::search::shortcut_filters;
     #[pymodule_export]
     use super::search::suggest;
+    #[pymodule_export]
+    use super::sidecar::sidecar_current;
+    #[pymodule_export]
+    use super::sidecar::sidecar_document;
+    #[pymodule_export]
+    use super::sidecar::sidecar_poster;
+    #[pymodule_export]
+    use super::sidecar::sidecar_select;
     #[pymodule_export]
     use super::stats::stats_coverage;
     #[pymodule_export]

@@ -45,6 +45,8 @@ try {
     assert.equal(response.request().postDataJSON().action, 'resume');
   } else if (action === 'pause-job' || action === 'resume-job') {
     await restartableJob(action === 'pause-job' ? 'pause' : 'resume');
+  } else if (action.startsWith('scan-nfo')) {
+    await collectSidecar();
   } else if (action.startsWith('scan-')) {
     await scanFolder();
   } else if (action === 'personal' || action === 'personal-reopen') {
@@ -899,12 +901,61 @@ async function restartableJob(action: 'pause' | 'resume') {
   await page.screenshot({ path: join(artifacts, action === 'pause' ? 'job-paused.png' : 'job-done.png') });
 }
 
+async function collectSidecar() {
+  await scanFolder();
+  const home = page.waitForResponse(r => new URL(r.url()).pathname === '/api/items' && !r.url().includes('summary_only=1'));
+  await page.goto(new URL('/?thumb=0', page.url()).href);
+  const { items } = await (await home).json();
+  assert.equal(items.length, 1);
+  assert.equal(items[0].id, 1);
+  if (action === 'scan-nfo-uncoded') {
+    assert.equal(items[0].catalog_title, null);
+    const card = page.locator('#grid [data-media-card]').filter({ hasText: 'fourthmovie.mp4' });
+    await card.waitFor();
+    assert.ok(await width(card.locator('img[src^="/poster"]').first()) > 0);
+    await page.screenshot({ path: join(artifacts, 'nfo-uncoded.png') });
+    return;
+  }
+  const first = action === 'scan-nfo';
+  const expected = first ? '海岸记录 & 片段' : '手工保留的标题';
+  await page.locator('#grid [data-media-card]').waitFor();
+  assert.equal(items[0].catalog_title, expected);
+  const card = page.locator('#grid [data-media-card]').filter({ hasText: expected });
+  await card.waitFor({ timeout: 10_000 });
+  const art = card.locator('img').first();
+  assert.ok(await width(art) > 0);
+  await page.screenshot({ path: join(artifacts, first ? 'nfo-image.png' : 'nfo-kept.png') });
+  await page.goto(new URL('/assets/1', page.url()).href);
+  await page.waitForFunction(() => {
+    const video = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return video && video.readyState >= 2 && video.videoWidth > 0;
+  });
+  await page.locator('#stage [data-item-edit-open]').click();
+  const editor = page.locator('[data-item-edit-dialog]');
+  const field = editor.locator('[data-edit-row="title"]');
+  assert.equal(await field.locator('input').inputValue(), expected);
+  if (first) {
+    await field.locator('input').fill('手工保留的标题');
+    const save = page.waitForResponse(r => new URL(r.url()).pathname === '/api/item-edit' && r.request().method() === 'POST');
+    await editor.locator('[data-modal-confirm]').click();
+    const saved = await save;
+    assert.equal(saved.status(), 200, await saved.text());
+  } else {
+    await field.locator('[data-edit-source][data-owner="user"]').waitFor();
+    await page.screenshot({ path: join(artifacts, 'nfo-done.png') });
+    await page.keyboard.press('Escape');
+  }
+  await editor.waitFor({ state: 'detached' });
+  await closePlayback();
+}
+
 async function scanFolder() {
-  const incremental = action !== 'scan-full';
+  const metadata = action.startsWith('scan-nfo');
+  const incremental = !metadata && action !== 'scan-full';
   const card = page.getByRole('region', { name: '扫描与采集', exact: true });
   await card.getByRole('button', { name: '更多同步方式', exact: true }).click();
   const menu = page.getByRole('menu', { name: '更多同步方式', exact: true });
-  const title = incremental ? '仅发现新增文件' : '扫描全部文件';
+  const title = metadata ? '仅补全影片资料' : incremental ? '仅发现新增文件' : '扫描全部文件';
   const started = page.waitForResponse(r => new URL(r.url()).pathname === '/api/library-processing'
     && r.request().method() === 'POST');
   await menu.getByText(title, { exact: true }).click();
@@ -915,7 +966,7 @@ async function scanFolder() {
   const response = await started;
   assert.equal(response.status(), 200, await response.text());
   const command = response.request().postDataJSON();
-  assert.equal(command.stage, 'scan');
+  assert.equal(command.stage, metadata ? 'metadata' : 'scan');
   assert.equal(command.incremental ?? false, incremental);
   const { run_id } = await response.json();
   assert.ok(Number(run_id) > 0);

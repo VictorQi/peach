@@ -569,6 +569,7 @@ dependencies = [
  "peach-read",
  "peach-repair",
  "peach-scan",
+ "peach-sidecar",
  "pyo3",
  "pyo3-build-config",
 ]
@@ -588,6 +589,15 @@ version = "0.1.0"
 [[package]]
 name = "peach-scan"
 version = "0.1.0"
+
+[[package]]
+name = "peach-sidecar"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "roxmltree",
+ "serde_json",
+]
 
 [[package]]
 name = "pin-project-lite"

@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/README.md sha256:dc1272d0b85c -->
+<!-- translated-from: docs/zh-CN/adr/README.md sha256:a49573c13859 -->
 
 # Architecture decision records (ADR)
 
@@ -370,3 +370,4 @@ Each ADR belongs to exactly one group. The "Relations" column only lists superse
 | [0201](0201-native-playback.md) | Keep conversion choices and cancellation in the player session | Accepted | Keep seeks and fallbacks, reap processes on exit and reject stale slices. | — |
 | [0202](0202-native-catalog.md) | Share one read snapshot for a catalog page and its totals | Accepted | Preserve folder and search identities across concurrent imports. | — |
 | [0203](0203-native-writes.md) | Keep configuration publication and job writes with the existing owners | Accepted | A scan, manual edit or file move can change ownership or job state between preview and commit. | — |
+| [0204](0204-native-collection.md) | Preserve source policy, field ownership and evidence during collection | Accepted | A movie can move and its metadata can change while Peach reads a companion file or waits for a provider. | — |
