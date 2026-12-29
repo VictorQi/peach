@@ -61,6 +61,7 @@ class ResourceSyncContract(Protocol):
     resource_cleanup_enabled: bool
     resource_scan: BackgroundJob
     resource_apply_job: BackgroundJob
+    resource_apply_lock: threading.Lock
 
     def cache_bust(self) -> None: ...
     def read_connection(self): ...
@@ -130,6 +131,14 @@ def configured_resource_locations() -> tuple[str, ...]:
 
 def _compare_listing(expected: dict[str, list[int]], listing) -> tuple[list[int], int]:
     """一个目录的列举结果对账本：返回已不在的行，和读不出来、只能保留的行数。"""
+    if module := native_stream.extension():
+        state = ('missing' if isinstance(listing, FileNotFoundError) else
+                 'unavailable' if isinstance(listing, OSError) else 'listed')
+        # casefold 保持 Windows 账本语义。无效文件名字节也能原样比较。
+        keys = [(key.encode('utf-8', 'surrogatepass'), ids) for key, ids in expected.items()]
+        entries = [(entry.name.casefold().encode('utf-8', 'surrogatepass'), bool(entry.directory), bool(entry.error))
+                   for entry in listing] if state == 'listed' else []
+        return module.resource_listing(keys, state, entries)
     if isinstance(listing, FileNotFoundError):
         return [asset_id for ids in expected.values() for asset_id in ids], 0
     if isinstance(listing, OSError):
@@ -156,6 +165,15 @@ def _compare_listing(expected: dict[str, list[int]], listing) -> tuple[list[int]
 def _directory_key(path: str | os.PathLike[str]) -> str:
     """同一个目录只数一次：账本枚举与目录遍历报上来的写法不一定相同。"""
     return os.path.normcase(os.fspath(path))
+
+
+def _bounded_reads(fn, batches, name):
+    """每个工作线程只预取一批，取消或异常时不为整座馆藏排队。"""
+    workers = min(RESOURCE_SCAN_WORKERS, len(batches))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name) as pool:
+        requests = ((copy_context(), batch) for batch in batches)
+        results = pool.map(lambda item: item[0].run(fn, item[1]), requests, buffersize=workers)
+        return [row for result in results for row in result]
 
 
 def _missing_resource_ids(
@@ -199,12 +217,7 @@ def _missing_resource_ids(
         # CloudDrive directory reads are latency-bound metadata requests.  Keep concurrency
         # deliberately small: enough to hide round trips without turning a scan into a media
         # download or overwhelming either mounted provider.
-        with ThreadPoolExecutor(
-            max_workers=min(RESOURCE_SCAN_WORKERS, len(batches)),
-            thread_name_prefix="PeachResourceScan",
-        ) as executor:
-            futures = [executor.submit(copy_context().run, scan, batch) for batch in batches]
-            results = [row for future in futures for row in future.result()]
+        results = _bounded_reads(scan, batches, "PeachResourceScan")
     missing = [asset_id for _key, ids, _unreadable in results for asset_id in ids]
     unreadable = sum(count for _key, _ids, count in results)
     if unreadable_dirs is not None:
@@ -265,12 +278,7 @@ def _confirm_vanished(rows: Sequence, visited: Visited | None = None) -> list:
         # 读不出来、没答上不等于不存在；只有明确答「不在」的才算。
         return [row for row, answer in zip(batch, answers) if answer is False]
 
-    with ThreadPoolExecutor(
-        max_workers=min(RESOURCE_SCAN_WORKERS, len(batches)),
-        thread_name_prefix="PeachVanishedCheck",
-    ) as executor:
-        futures = [executor.submit(copy_context().run, gone, batch) for batch in batches]
-        return [row for future in futures for row in future.result()]
+    return _bounded_reads(gone, batches, "PeachVanishedCheck")
 
 
 def _source_roots(location: str) -> list[Path]:
@@ -334,6 +342,50 @@ def _keeps_records(contract: ResourceSyncContract, rows: Sequence) -> set[int]:
         return record_holders(connection, in_library)
 
 
+def _local_roots():
+    """只保存在本轮任务里。相同路径换成另一只目录后，旧的清理确认不能再用。"""
+    identities = []
+    for root in _source_roots('local'):
+        try:
+            info = media_io.file_stat(root)
+        except OSError:
+            return None
+        if not getattr(info, 'st_ino', 0):
+            return None
+        identities.append([os.fspath(root), info.st_dev, info.st_ino])
+    return identities
+
+
+def _scan_location(contract, location, total, visited):
+    """同一来源的计数、待复核记录和目录身份一起完成，再发布断点。"""
+    online = source_is_online(location)
+    roots = _local_roots() if online and location == 'local' else []
+    if roots is None:
+        online = False
+    source = {"location": location, "online": online, "total": total,
+              "missing": 0, "vanish": 0, "empty": 0, "unreadable": 0}
+    part = dict(source=source, vanished_ids=[], keep_ids=[], empty_dirs=[], roots=roots)
+    if online:
+        unreadable: set[str] = set()
+        gone = vanished_asset_rows(contract, location, unreadable_dirs=unreadable, visited=visited)
+        empties = _empty_directories(_source_roots(location), unreadable, visited)
+        part['vanished_ids'] = [int(row['id']) for row in gone]
+        keep = _keeps_records(contract, gone)
+        part['keep_ids'] = sorted(keep)
+        part['empty_dirs'] = [os.fspath(path) for path in empties]
+        source.update(missing=len(gone), vanish=len(keep), empty=len(empties),
+                      unreadable=len(unreadable))
+    return part
+
+
+def _resume_parts(previous, locations):
+    """已移除的来源和替换过的本机目录都不能沿用先前的清单。"""
+    parts = {key: part for key, part in (previous.get('parts') or {}).items() if key in locations}
+    if 'local' in parts and (not parts['local'].get('roots') or parts['local']['roots'] != _local_roots()):
+        del parts['local']
+    return parts
+
+
 def _scan_sources(
     contract: ResourceSyncContract,
     progress: Callable[[dict], None] | None = None,
@@ -345,26 +397,15 @@ def _scan_sources(
             "SELECT location,count(*) FROM asset WHERE path IS NOT NULL "
             "AND COALESCE(disposal,'')<>? GROUP BY location", (VANISHED,))}
     previous = (resume_state or {}).get('scan_checkpoint') or {}
-    parts = dict(previous.get('parts') or {})
+    locations = configured_resource_locations()
+    parts = _resume_parts(previous, locations)
     sources = [part['source'] for part in parts.values()]
     completed = {row['location'] for row in sources if row['online'] and not row['unreadable']}
-    for location in configured_resource_locations():
+    for location in locations:
         if location in completed:
             continue
-        online = source_is_online(location)
-        source = {"location": location, "online": online, "total": totals.get(location, 0),
-                  "missing": 0, "vanish": 0, "empty": 0, "unreadable": 0}
-        part = dict(source=source, vanished_ids=[], keep_ids=[], empty_dirs=[])
-        if online:
-            unreadable: set[str] = set()
-            gone = vanished_asset_rows(contract, location, unreadable_dirs=unreadable, visited=visited)
-            empties = _empty_directories(_source_roots(location), unreadable, visited)
-            part['vanished_ids'] = [int(row['id']) for row in gone]
-            keep = _keeps_records(contract, gone)
-            part['keep_ids'] = sorted(keep)
-            part['empty_dirs'] = [os.fspath(path) for path in empties]
-            source.update(missing=len(gone), vanish=len(keep), empty=len(empties),
-                          unreadable=len(unreadable))
+        part = _scan_location(contract, location, totals.get(location, 0), visited)
+        source = part['source']
         sources = [row for row in sources if row['location'] != location] + [source]
         parts[location] = part
         if progress is not None:
@@ -376,7 +417,7 @@ def _scan_sources(
     keep_ids = {value for part in parts.values() for value in part['keep_ids']}
     empty_dirs = {location: part['empty_dirs'] for location, part in parts.items() if part['source']['online']}
     return {"sources": sources, "vanished_ids": vanished_ids, "keep_ids": keep_ids,
-            "empty_dirs": empty_dirs}
+            "empty_dirs": empty_dirs, "local_roots": parts.get('local', {}).get('roots')}
 
 
 def _cache_file(path: Path, kind: str, output: list[tuple[str, Path, int]]) -> None:
@@ -686,22 +727,28 @@ def _run_resource_scan(contract: ResourceSyncContract, scan_id: str) -> None:
     # 物理路径不出服务端。
     job.update(scan_id, status="complete", result=_scan_result(contract, scan),
                vanished_ids=list(scan["vanished_ids"]), empty_dirs=scan["empty_dirs"],
+               local_roots=scan.get("local_roots"),
                completed_at=time.time())
 
 
 def _scan_result(contract: ResourceSyncContract, scan: dict) -> dict:
     keep = scan["keep_ids"]
-    caches = _resource_orphan_plan(
-        contract, [asset_id for asset_id in scan["vanished_ids"] if asset_id not in keep], keep)
     sources = scan["sources"]
-    missing = len(scan["vanished_ids"])
+    if module := native_stream.extension():
+        purge, vanish, empty, unreadable = module.resource_summary(
+            scan["vanished_ids"], list(keep), [(row['empty'], row['unreadable']) for row in sources])
+    else:
+        ids = dict.fromkeys(scan["vanished_ids"])
+        purge = [i for i in ids if i not in keep]
+        vanish = len(ids) - len(purge)
+        empty = sum(source["empty"] for source in sources)
+        unreadable = sum(source["unreadable"] for source in sources)
+    caches = _resource_orphan_plan(contract, purge, keep)
     return {
         "ok": True, "sources": sources,
-        "missing": missing,
+        "missing": len(purge) + vanish,
         # `missing` 拆成两档：执行时永久删除的，和带个人记录、只标「已消失」的。
-        "purge": missing - len(keep), "vanish": len(keep),
-        "empty": sum(source["empty"] for source in sources),
-        "unreadable": sum(source["unreadable"] for source in sources),
+        "purge": len(purge), "vanish": vanish, "empty": empty, "unreadable": unreadable,
         "cache": {"files": caches["total_files"], "bytes": caches["total_bytes"],
                   "by_kind": caches["summary"]},
     }
@@ -736,12 +783,23 @@ def w_resource_sync_scan(contract: ResourceSyncContract, body=None):
     return _scan_result(contract, _scan_sources(contract))
 
 
+def _check_local_roots(state):
+    if state.get("local_roots") and state["local_roots"] != _local_roots():
+        raise ValueError("resource scan expired; scan again")
+
+
 def _completed_scan(contract: ResourceSyncContract, scan_id: str) -> dict:
     """执行只认这一轮检查：别的一轮、还没跑完的一轮、顶掉了的一轮、已经清过的一轮都不算。"""
     state = contract.resource_scan.snapshot()
-    if (not scan_id or state is None or state["scan_id"] != scan_id
-            or state["status"] != "complete" or state.get("applied_at")):
+    if state is None:
         raise ValueError("resource scan expired; scan again")
+    if module := native_stream.extension():
+        valid = module.resource_scan_valid(scan_id, state["scan_id"], state["status"], bool(state.get("applied_at")))
+    else:
+        valid = scan_id and state["scan_id"] == scan_id and state["status"] == "complete" and not state.get("applied_at")
+    if not valid:
+        raise ValueError("resource scan expired; scan again")
+    _check_local_roots(state)
     return state
 
 
@@ -752,7 +810,7 @@ def _rows_by_id(contract: ResourceSyncContract, asset_ids: Sequence[int]) -> lis
             batch = list(asset_ids[offset:offset + 400])
             marks = ",".join("?" for _item in batch)
             rows.extend(connection.execute(
-                "SELECT id,location,path,snapshot_path,disposal FROM asset "
+                "SELECT id,location,path,snapshot_path,disposal,mutation_revision FROM asset "
                 f"WHERE id IN ({marks}) AND path IS NOT NULL", batch,
             ).fetchall())
     return rows
@@ -849,10 +907,16 @@ def _apply_missing_records(contract, state, report, checkpoint, resume_state):
            **message_fields("jobMessage.webResourceSync.recheckingRecords"))
     marked, reattached = list(saved.get('marked') or []), list(saved.get('reattached') or [])
     purge = dict(saved.get('purge') or {'purged': 0, 'blocked': [], 'empty_dirs_removed': 0})
-    pending = [value for value in state['vanished_ids'] if value not in processed]
+    if module := native_stream.extension():
+        pending = module.resource_pending(state['vanished_ids'], list(processed))
+    else:
+        pending = [value for value in dict.fromkeys(state['vanished_ids']) if value not in processed]
     for offset in range(0, len(pending), 100):
         selected = pending[offset:offset + 100]
-        added, attached, confirmed = _mark_record_holders(contract, _recheck_vanished(contract, selected))
+        missing = _recheck_vanished(contract, selected)
+        if any(row["location"] == "local" for row in missing):
+            _check_local_roots(state)
+        added, attached, confirmed = _mark_record_holders(contract, missing)
         marked.extend(added)
         reattached.extend(attached)
         if confirmed:
@@ -864,10 +928,26 @@ def _apply_missing_records(contract, state, report, checkpoint, resume_state):
         processed.update(selected)
         report(checked=len(processed), total=len(state['vanished_ids']),
                **message_fields("jobMessage.webResourceSync.processingRecords"))
-        if checkpoint and not checkpoint(apply_checkpoint=dict(processed=sorted(processed), marked=marked,
+        if checkpoint and not checkpoint(apply_scan_id=state['scan_id'],
+                                          apply_checkpoint=dict(processed=sorted(processed), marked=marked,
                                                                 reattached=reattached, purge=purge)):
             raise UserInterruptedError("errors.webResourceSync.cleanupStopped")
     return marked, reattached, purge
+
+
+def _apply_public(state):
+    """清理断点含内部候选和临时路径，轮询只需要进度和最终回执。"""
+    if not state:
+        return {"status": "idle"}
+    if module := native_stream.extension():
+        keys = module.resource_apply_fields(list(state))
+    else:
+        keys = [key for key in state if not key.endswith('_checkpoint') and key not in {'apply_receipt', 'apply_scan_id'}]
+    return {key: state[key] for key in keys}
+
+
+def q_resource_sync_apply(contract: ResourceSyncContract, _args=None):
+    return _apply_public(contract.resource_apply_job.snapshot())
 
 
 def w_resource_sync_apply(contract: ResourceSyncContract, body, *, progress=None, checkpoint=None, resume_state=None):
@@ -891,9 +971,22 @@ def w_resource_sync_apply(contract: ResourceSyncContract, body, *, progress=None
                 progress=lambda **fields: job.update(job_id, **fields),
                 checkpoint=lambda **fields: job.checkpoint(job_id, **fields), resume_state=job.snapshot())
             job.update(job_id, **result, status="complete", completed_at=time.time())
-        return job.start(work, restart=True, initial=message_fields("jobMessage.webResourceSync.recheckingRecords"))
+        return _apply_public(job.start(work, restart=True, initial={
+            **message_fields("jobMessage.webResourceSync.recheckingRecords"), 'apply_scan_id': scan_id}))
+    if resume_state and (resume_state.get('apply_scan_id') != scan_id and
+                         any(key in resume_state for key in ('apply_scan_id', 'apply_checkpoint', 'apply_receipt'))):
+        raise ValueError("resource scan expired; scan again")
     if (resume_state or {}).get('apply_receipt'):
         return resume_state['apply_receipt']
+    if not contract.resource_apply_lock.acquire(blocking=False):
+        raise ValueError("resource scan expired; scan again")
+    try:
+        return _apply_scan(contract, body, scan_id, progress, checkpoint, resume_state)
+    finally:
+        contract.resource_apply_lock.release()
+
+
+def _apply_scan(contract, body, scan_id, progress, checkpoint, resume_state):
     state = _completed_scan(contract, scan_id)
     report = progress or (lambda **_fields: None)
     marked, reattached, purge = _apply_missing_records(
@@ -910,6 +1003,8 @@ def w_resource_sync_apply(contract: ResourceSyncContract, body, *, progress=None
     for location, paths in state["empty_dirs"].items():
         if location not in configured_resource_locations() or not source_is_online(location):
             continue
+        if location == 'local':
+            _check_local_roots(state)
         removed, errors = _remove_empty_directories([Path(path) for path in paths],
                                                     _source_roots(location), removing)
         dirs_removed += removed
@@ -933,7 +1028,7 @@ def w_resource_sync_apply(contract: ResourceSyncContract, body, *, progress=None
         **cleanup,
     }
     if checkpoint:
-        checkpoint(apply_receipt=receipt)
+        checkpoint(apply_scan_id=scan_id, apply_receipt=receipt)
     contract.resource_scan.update(scan_id, applied_at=time.time())
     return receipt
 

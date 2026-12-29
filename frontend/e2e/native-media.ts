@@ -15,6 +15,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'review-later' ? '/review?category=creator_tags'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'share-preview' ? '/performers/73'
+  : action === 'resource-clean' ? '/data-cleanup/resource-sync'
   : action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
   : action === 'editions' ? '/?thumb=0&sort=new&dir=asc' : '/?thumb=0';
 const opened = await visit(browser, route, VIEWPORTS[0], async page => {
@@ -47,6 +48,8 @@ try {
     await reviewCreator();
   } else if (action === 'share-preview') {
     await sharePreview();
+  } else if (action === 'resource-clean') {
+    await checkResources();
   } else if (action === 'browse-scanning') {
     await browseDuringScan();
   } else if (action === 'resume') {
@@ -194,6 +197,56 @@ try {
   secondSegment.resolve();
   await opened.close();
   await browser.close();
+}
+
+async function checkResources() {
+  const panel = page.locator('#resource-sync');
+  const applyUrl = '/api/resource-sync/apply';
+  const scanUrl = '/api/resource-sync/scan';
+  const submitted: string[] = [];
+  page.on('request', req => {
+    if (new URL(req.url()).pathname === applyUrl && req.method() === 'POST') submitted.push(req.postDataJSON().scan_id);
+  });
+  const scan = page.waitForResponse(async r => new URL(r.url()).pathname === scanUrl
+    && r.ok() && (await r.json()).status === 'complete');
+  await panel.locator('[data-resource-scan]').click();
+  const preview = await (await scan).json();
+  assert.ok(preview.scan_id);
+  assert.equal(preview.missing, 0);
+  assert.equal(preview.empty, 1);
+  assert.equal(preview.unreadable, 0);
+  assert.equal(preview.cache.files, 0);
+  assert.equal(preview.applied, false);
+  assert.deepEqual(preview.sources.map((s: { location: string }) => s.location), ['local']);
+  assert.doesNotMatch(JSON.stringify(preview), /empty-resource-fixture|fourthmovie|empty_dirs|vanished_ids/);
+  const clean = panel.getByRole('button', { name: '清理失效条目', exact: true });
+  await clean.click();
+  const dialog = page.locator('[data-confirm-modal]');
+  await dialog.locator('[data-modal-cancel]').click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.deepEqual(submitted, []);
+  await clean.click();
+  const confirm = dialog.locator('[data-hold-confirm]');
+  await confirm.waitFor();
+  await page.screenshot({ path: join(artifacts, 'resource-confirm.png') });
+  const started = page.waitForResponse(r => new URL(r.url()).pathname === applyUrl && r.request().method() === 'POST');
+  const complete = page.waitForResponse(async r => new URL(r.url()).pathname === applyUrl
+    && r.ok() && (await r.json()).status === 'complete');
+  await confirm.press('Enter', { delay: 2100 });
+  const post = await started;
+  assert.equal(post.status(), 200, await post.text());
+  assert.equal(post.request().postDataJSON().confirm, true);
+  const done = await (await complete).json();
+  assert.equal(done.dirs_removed, 1);
+  assert.equal(done.purged, 0);
+  assert.equal(done.vanished, 0);
+  assert.equal(done.cache_removed, 0);
+  assert.equal(done.blocked_count, 0);
+  assert.deepEqual(submitted, [preview.scan_id]);
+  await panel.getByText(/已永久删除 0 条/).first().waitFor();
+  await page.reload();
+  await panel.getByText(/已永久删除 0 条/).first().waitFor();
+  await page.screenshot({ path: join(artifacts, 'resource-receipt.png') });
 }
 
 async function sharePreview() {
@@ -1573,9 +1626,15 @@ async function chooseAvatar() {
   const portrait = page.locator('[data-entity-portrait][data-entity-kind="performer"] img').first();
   const open = page.locator('[data-avatar-picker] button');
   await open.waitFor();
+  // 首次进入时头像来自九宫格。先验证这次取图已经完成，再选择和裁切新头像。
+  await portrait.waitFor();
+  assert.ok(await width(portrait) > 0);
+  if (action === 'avatar-save') {
+    const initial = new URL(await portrait.evaluate((img: HTMLImageElement) => img.currentSrc));
+    assert.equal(initial.pathname, '/avatar');
+    assert.equal(initial.searchParams.get('id'), '1');
+  }
   if (action === 'avatar-reopen') {
-    await portrait.waitFor();
-    assert.ok(await width(portrait) > 0);
     await page.screenshot({ path: join(artifacts, 'avatar-done.png') });
   }
   const listing = page.waitForResponse(r => new URL(r.url()).pathname === '/api/avatar-choices');

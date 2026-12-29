@@ -14,6 +14,7 @@ mod player;
 mod relations;
 mod release;
 mod repair;
+mod resource;
 mod resume;
 mod review;
 mod roots;
@@ -587,6 +588,18 @@ mod _peach_native {
     use super::repair::repair_replaced;
     #[pymodule_export]
     use super::repair::repair_timing;
+    #[pymodule_export]
+    use super::resource::resource_apply_fields;
+    #[pymodule_export]
+    use super::resource::resource_holders;
+    #[pymodule_export]
+    use super::resource::resource_listing;
+    #[pymodule_export]
+    use super::resource::resource_pending;
+    #[pymodule_export]
+    use super::resource::resource_scan_valid;
+    #[pymodule_export]
+    use super::resource::resource_summary;
     #[pymodule_export]
     use super::resume::MemoryPatch;
     #[pymodule_export]

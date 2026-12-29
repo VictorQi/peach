@@ -36,7 +36,7 @@ from .config import GENERATED_DIR, LOCATION_ROOT_DECLARATIONS
 from .discovery_rules import file_browser_trash_path
 from .field_owners import USER_MANUAL, write_owned_fields
 from .media_sources import SCANNABLE_LOCATIONS
-from .personal_records import VANISHED, being_purged, delete_asset_rows, purging
+from .personal_records import VANISHED, being_purged, delete_asset_rows, purging, record_holders
 from .platform import is_unmapped, root_online, translate_ledger_path, within_root
 from .regions import normalize_region
 from .task_runs import TaskRunHandle
@@ -522,13 +522,29 @@ def _remove_empty_ancestors_bounded(parents: Sequence, source_roots: Sequence[Pa
 def purge_vanished_rows(contract: WebContract, rows) -> dict:
     """永久删除文件已不在盘上的这些行，连同引用与派生产物；返回 `_finish_purge` 的回执。
 
-    带个人记录的在库行到不了这里：资源同步先把它们标「已消失」（ADR-0087）。
+    资源同步先把带个人记录的在库行标「已消失」。存储复核期间才新增的记录留在原处，
+    由下次检查重新判断（ADR-0087）。
 
     `missing_only`：到了删的这一刻文件又在了（复核之后网盘才同步回来），这一行整条
     跳过进 `blocked`，媒体文件一个字节都不碰。这一批要删的只是账本行。
     """
     contract.cache_bust()
-    return _finish_purge(_purge_outside_lock(contract, rows, missing_only=True), contract, bounded=True)
+    observed = {row["id"]: row for row in rows}
+    protected = set()
+
+    def verify(connection):
+        if not connection.in_transaction:
+            connection.execute("BEGIN IMMEDIATE")
+        active = [key for key, row in observed.items() if row["disposal"] is None]
+        protected.update(record_holders(connection, active))
+
+    def eligible(current):
+        key = current["id"]
+        return key not in protected and all(current[field] == observed[key][field]
+            for field in ("location", "disposal", "mutation_revision", "snapshot_path"))
+
+    result = _purge_outside_lock(contract, rows, missing_only=True, verify=verify, eligible=eligible)
+    return _finish_purge(result, contract, bounded=True)
 
 
 def _purge_outside_lock(contract: WebContract, rows, *, missing_only: bool = False,
@@ -570,7 +586,8 @@ def _still_eligible(contract: WebContract, rows, eligible) -> tuple[list, list[d
         for offset in range(0, len(ids), 400):
             chunk = ids[offset:offset + 400]
             current.update((row["id"], row) for row in connection.execute(
-                f"SELECT id,path,disposal,code FROM asset WHERE id IN ({','.join('?' * len(chunk))})", chunk))
+                f"SELECT id,path,disposal,code,location,mutation_revision,snapshot_path FROM asset "
+                f"WHERE id IN ({','.join('?' * len(chunk))})", chunk))
     kept, changed = [], []
     for row in rows:
         now = current.get(row["id"])
@@ -923,7 +940,8 @@ def commit_purge(connection, outcome: dict, *, eligible=None) -> None:
     current = {}
     if items:
         current = {row["id"]: row for row in connection.execute(
-            "SELECT id,path,disposal,code FROM asset WHERE id IN (SELECT value FROM json_each(?))",
+            "SELECT id,path,disposal,code,location,mutation_revision,snapshot_path FROM asset "
+            "WHERE id IN (SELECT value FROM json_each(?))",
             (json.dumps([item["id"] for item in items]),))}
     allowed = {key: (row["path"], eligible is None or bool(eligible(row))) for key, row in current.items()}
     selected = [(item["id"], item["path"]) for item in items]

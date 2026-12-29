@@ -86,8 +86,15 @@ def media_server(case, folder):
                         case.assertTrue(any(Path(m.path) == library for p in servers for m in p.memory_maps()))
                     case.assertFalse(any(Path(f.path) == released for p in servers for f in p.open_files()))
                     tools = {'ffmpeg', 'ffprobe', 'peach-media'}
-                    case.assertFalse(any(p.name().lower().removesuffix('.exe') in tools
-                                         for p in parent.children(recursive=True)))
+                    active = []
+                    for child in parent.children(recursive=True):
+                        try:
+                            name = child.name().lower().removesuffix('.exe')
+                        except psutil.NoSuchProcess:
+                            continue
+                        if name in tools:
+                            active.append((child.pid, name))
+                    case.assertFalse(active, f'{action} 结束后仍有媒体子进程 {active}')
             finally:
                 cls._stop_server()
                 cls.proxy.log = None
@@ -130,7 +137,7 @@ def link_directory(link, target):
 
 
 def playback_sample(case, *, transcode=False, filename='fourthmovie.mp4', folder_name='Fourth',
-                    subtitles=True, sample_rate=48000):
+                    subtitles=True, sample_rate=48000, orphan=False):
     from contextlib import closing
     import sqlite3
     import tempfile
@@ -173,6 +180,8 @@ def playback_sample(case, *, transcode=False, filename='fourthmovie.mp4', folder
             fixture = ROOT / 'tests/fixtures/native-playback.sql'
             with closing(sqlite3.connect(fresh_ledger(Server.root, 'sample.db'))) as template:
                 template.execute(fixture.read_text('utf-8'), dict(name=movie.name, size=movie.stat().st_size))
+                if orphan:
+                    template.execute(fixture.with_name('native-orphan.sql').read_text('utf-8'))
                 template.executescript("""
                     CREATE TRIGGER protect_path BEFORE UPDATE OF path ON asset
                     BEGIN SELECT RAISE(ABORT, 'protected path'); END;
@@ -180,7 +189,8 @@ def playback_sample(case, *, transcode=False, filename='fourthmovie.mp4', folder
                     BEGIN SELECT RAISE(ABORT, 'unexpected addition'); END;
                 """)
                 template.backup(conn)
-            case.assertEqual(conn.execute('SELECT name FROM asset').fetchall(), [(movie.name,)])
+            expected = [(movie.name,), ('SYN-702.mkv',)] if orphan else [(movie.name,)]
+            case.assertEqual(conn.execute('SELECT name FROM asset ORDER BY id').fetchall(), expected)
         else:
             conn.execute("INSERT INTO asset(location,path,name,medium,duration,width,height,has_audio,size) "
                          "VALUES('local',?,?,'video',12,768,576,1,?)", (str(movie), movie.name, movie.stat().st_size))

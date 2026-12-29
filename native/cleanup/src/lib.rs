@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Review selections are stable. The caller owns the transaction and the reversible file moves.
 pub mod maintenance;
+pub mod resource;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub fn candidates(duration: f64, pool: Vec<(i64, f64)>, limit: usize) -> Vec<usize> {
