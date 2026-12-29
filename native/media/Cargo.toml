@@ -1,0 +1,13 @@
+[package]
+name = "peach-media"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+image = { version = "=0.25.9", default-features = false, features = ["jpeg"] }
+regex-automata = { version = "=0.4.19", default-features = false, features = ["std", "meta", "syntax"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
+tokio = { version = "=1.54.2", features = ["rt", "macros", "io-util", "process", "time"] }

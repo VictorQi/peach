@@ -555,11 +555,16 @@ def _processing_line(state: dict) -> str:
     return stage
 
 
-def _processing_printer():
-    """资料处理的进度回调：流量、问题等回报也会走这里，和上一行相同就不再打印。"""
+def _processing_reporter(handle):
+    """托盘首扫与终端共用同一轮进度。中途按任务中心节流，结算前写入最后计数。"""
+    from .task_runs import PROGRESS_INTERVAL
+    from .task_stages import stage_progress
     last = None
     def report(state):
         nonlocal last
+        terminal = state.get('status') in ('complete', 'failed', 'cancelled')
+        handle.store.progress(handle.run_id, current=state.get('checked'), total=state.get('total'),
+                              throttle=0 if terminal else PROGRESS_INTERVAL, **stage_progress(state))
         line = _processing_line(state)
         if line != last:
             print(line, flush=True)
@@ -572,6 +577,7 @@ def _process_library(args: argparse.Namespace) -> int:
 
     后继写成 `pending` 行，由服务的后继通道执行：服务下次派发后继或重启时会领走。
     """
+    from . import native_media
     from .library_processing import process_library
     from .repository import LedgerDatabase
     from .task_runs import cli_run, declared_rows
@@ -583,7 +589,8 @@ def _process_library(args: argparse.Namespace) -> int:
         try:
             result = process_library(config, args.db, config.directory('generated'),
                                      config.directory('generated') / 'covers', location=args.location,
-                                     database=LedgerDatabase(args.db), report=_processing_printer())
+                                     media_worker=native_media.executable(), run_id=handle.run_id,
+                                     database=LedgerDatabase(args.db), report=_processing_reporter(handle))
         except JobCancelled:
             handle.finish('cancelled', error=interface_text.text('server:errors.processingControl.userStopped'),
                           error_code='errors.processingControl.userStopped')

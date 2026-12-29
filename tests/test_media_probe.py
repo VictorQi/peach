@@ -230,6 +230,27 @@ class ProbeUnmeasuredTests(unittest.TestCase):
         self.assertEqual(self.row(pushed)[0], 1800.0)
         self.assertIsNone(self.row(other)[0])
 
+    def test_late_probe_cannot_write_a_moved_disposed_or_already_measured_row(self):
+        for index, (change, expected) in enumerate((
+            ("path='new-file.mp4'", None), ("disposal='trash'", None),
+            ("location='115'", None), ("duration=42", 42),
+        )):
+            asset_id = self.add(ROOT + f'\\late-{index}.mp4')
+            def probe(*_args, change=change, asset_id=asset_id):
+                connection = sqlite3.connect(self.db)
+                try:
+                    connection.execute(f'UPDATE asset SET {change} WHERE id=?', (asset_id,))
+                    connection.commit()
+                finally:
+                    connection.close()
+                return 1800.0, 1920, 1080, 'h264', 30.0, None
+            with self.subTest(change=change), mock.patch.object(media_probe, 'probe_file', probe), \
+                    mock.patch.object(media_probe, 'resolve_case_insensitive', str), \
+                    mock.patch.object(media_probe.junk, 'isolate') as isolate:
+                media_probe.probe_unmeasured(self.db, 'ffprobe', 'local', ROOT, asset_ids=[asset_id])
+                self.assertEqual(self.row(asset_id)[0], expected)
+                isolate.assert_not_called()
+
     def test_controlled_probe_uses_parallel_readers_and_serial_progress(self):
         from peach.processing_control import control_for
         from peach.settings_file import PeachConfig

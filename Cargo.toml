@@ -1,0 +1,6 @@
+[workspace]
+members = ["native/media"]
+resolver = "3"
+
+[profile.release]
+strip = "symbols"

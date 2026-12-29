@@ -34,6 +34,7 @@ media = [
     "test_jobs.py", "test_task_runs.py", "test_followups.py", "test_task_center_integration.py",
     "test_task_control.py", "test_task_resources.py", "test_resource_platform.py", "test_face_models.py",
     "test_frame_capture.py", "test_timeline_sheets.py", "test_processing_control.py",
+    "test_native_media.py",
     "test_processing_traffic.py", "test_processing_inventory.py", "test_web_timeline_thumbnails.py",
     "test_timeline_sources.py", "test_bif.py", "test_interaction.py", "test_media.py", "test_mp4repair.py",
     "test_mp4recover.py", "test_web_media_repair.py", "test_previews.py", "test_preview_transport.py",
@@ -157,6 +158,9 @@ follow = [
 # 一个文件可以落到多个域：读它的测试登记在哪个域，改它就得跑到哪个域。
 # `tests/test_test_planning.py` 按测试源码里真实读到的路径反查这两张表，漏一条本地就红。
 [auto_scope_files]
+"frontend/e2e/native-media.ts" = ["media", "web"]
+"scripts/build_native_media.ps1" = ["media", "packaging", "tooling"]
+"src/peach/native_media.py" = ["media", "metadata", "web"]
 # 升级补修与派生产物的规则版本：没有同名测试，消费者互相导入，按名字和导入者都推不出域。
 # 取直接读它们的测试与补修模块所在的域。
 "src/peach/upgrade_rules.py" = ["catalog", "media", "metadata", "tooling", "web"]
@@ -353,6 +357,10 @@ scopes = ["media"]
 [[auto_scope_prefixes]]
 prefix = "src/peach/listening.py"
 scopes = ["sync", "tooling"]
+
+[[auto_scope_prefixes]]
+prefix = "native/media/"
+scopes = ["media", "metadata", "web"]
 
 [[auto_scope_prefixes]]
 prefix = "src/peach/media.py"

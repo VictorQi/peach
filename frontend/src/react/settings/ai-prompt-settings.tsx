@@ -4,6 +4,7 @@ import { Textarea } from '@/components/base/textarea/textarea';
 import { apiGet, apiSend, errorMessage } from '../../api';
 import { interfaceLanguage, t } from '../../i18n';
 import { Note } from '../components/note';
+import { useOverlayScrollbar } from '../components/overlay-scrollbar';
 import { Help, Stack } from './section';
 
 const URL = '/api/ai-library/prompts?lang=' + interfaceLanguage;
@@ -35,6 +36,7 @@ export function AIPromptEditor({ scope, prompt, busy, divided, readOnly }: {
   scope: AIPromptScope; prompt: ReturnType<typeof useAIPromptSettings>; busy: boolean; divided: boolean; readOnly: boolean;
 }) {
   const label = promptCopy('scopes.' + scope);
+  const editor = useOverlayScrollbar<HTMLTextAreaElement>();
   return <Stack divided={divided}>
     {scope === 'system' ? <Help><span data-copy-key="settings.aiLibrary.prompts.help">{promptCopy('help')}</span></Help> : null}
     {!readOnly && prompt.error ? <Note tone="error">{errorMessage(prompt.error)}</Note> : null}
@@ -49,7 +51,7 @@ export function AIPromptEditor({ scope, prompt, busy, divided, readOnly }: {
       </div>
     </> : prompt.limit === undefined ? (prompt.error ? null : <Help role="status">{promptCopy('loading')}</Help>) : <>
       <Help><span data-copy-key={'settings.aiLibrary.prompts.descriptions.' + scope}>{promptCopy('descriptions.' + scope)}</span></Help>
-      <Textarea label={label} value={prompt.value} onChange={prompt.onChange} isDisabled={busy}
+      <Textarea ref={editor} label={label} value={prompt.value} onChange={prompt.onChange} isDisabled={busy}
         rows={8} maxLength={prompt.limit} showCount resize="vertical" />
     </>}
   </Stack>;

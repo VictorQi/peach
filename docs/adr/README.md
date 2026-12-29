@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/README.md sha256:fc19469a57d6 -->
+<!-- translated-from: docs/zh-CN/adr/README.md sha256:77a4422edc5e -->
 
 # Architecture decision records (ADR)
 
@@ -364,3 +364,4 @@ Each ADR belongs to exactly one group. The "Relations" column only lists superse
 | [0195](0195-catalog-first-content.md) | Show library content first | Accepted | Load the library from the URL and restored local settings while optional requests proceed independently. | — |
 | [0196](0196-fork-release-publisher.md) | Fork release and update publisher | Accepted | Bind updates and cached transactions to the fork publisher and preserve existing user settings. | — |
 | [0197](0197-mp4-layout-normalization.md) | Normalize MP4 at import and use virtual headers for existing media | Accepted | Normalize supported local MP4 headers at import and serve a virtual header for existing files. | — |
+| [0198](0198-native-media-worker.md) | Run local scan operations in a short-lived Rust worker | Accepted | Probe and capture frames from selected local media under existing job and ledger ownership. | — |

@@ -111,6 +111,7 @@ def snapshot(contract, config, *, editable, native_picker, sources=()):
 
 def run(contract, key, handle):
     from .jobs import JobPaused
+    from . import native_media
     from .library_processing import process_library
     config = settings_file.active()
     root_id = key.split(':', 1)[1]
@@ -132,6 +133,7 @@ def run(contract, key, handle):
             last_publish = time.monotonic()
     try:
         result = process_library(scoped, contract.db_path, contract.candidate_root, contract.cover_root,
+                                 media_worker=native_media.executable(),
                                  database=contract.database, state_file=state_file, resume_state=previous,
                                  job_id=f'media-import-{handle.run_id}', report=report,
                                  active=lambda: not contract.followups.stopping)

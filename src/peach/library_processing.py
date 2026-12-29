@@ -40,7 +40,7 @@ from .metadata import (candidate_text_is_valid, source_text_is_valid,
                        extract_catalog_evidence, extract_peach_fields, relay_args,
                        validate_provider_code)
 from . import metadata_routes
-from . import media_identity
+from . import media_identity, native_media
 from . import western_artwork
 from . import western_catalog, western_tpdb
 from .library_processing_scope import directory_config, scoped_config, scoped_assets
@@ -3232,9 +3232,47 @@ def _capture_preview_cell(capture, timestamp, duration, *, deadline, progress):
     return False, diagnostic
 
 
+class _PreviewDisabled(Exception):
+    """任务运行期间用户关闭了预览。"""
+
+
+def _render_preview(choice, video, duration, decode_options, output, *, native, deadline, remaining, progress):
+    if native:
+        try:
+            native_media.sheet(str(choice.path), video, duration, decode_options, output,
+                               timeout=remaining(PREVIEW_TIMEOUT_SECONDS), progress=progress)
+        except native_media.CaptureFailure as error:
+            raise _PreviewCaptureError(error.details) from error
+        return
+
+    from . import frame_capture
+    with tempfile.TemporaryDirectory(prefix='peach-preview-') as temporary:
+        frames = Path(temporary)
+        for index in range(9):
+            progress()
+            timestamp = duration * (0.03 + 0.94 * (index + 0.5) / 9)
+            captured, diagnostic = _capture_preview_cell(
+                lambda at, detail, destination=frames / f's{index:02d}.jpg': frame_capture.capture_with_retry(
+                    str(choice.path), str(video), at, destination,
+                    diagnostics=detail, timeout=remaining(45), decode_options=decode_options),
+                timestamp, duration, deadline=deadline, progress=progress)
+            if not captured:
+                for attempt in diagnostic.get('attempts', []):
+                    attempt['stderr'] = attempt.get('stderr', '').replace(str(video), '<media>')[-4096:]
+                diagnostic['stderr'] = diagnostic.get('stderr', '').replace(str(video), '<media>')[-4096:]
+                diagnostic.update(frame_index=index, duration_seconds=duration,
+                                  tool_source=choice.source if hasattr(choice, 'source') else 'unknown',
+                                  tool_name=Path(choice.path).name)
+                raise _PreviewCaptureError(diagnostic)
+        progress()
+        if not frame_capture.tile_frames(str(choice.path), str(frames / 's%02d.jpg'), 3, 3, output,
+                                         timeout=remaining(60)):
+            raise UserValueError('errors.libraryProcessing.previewNotGenerated')
+
+
 def _generate_preview(config, row, database, resolver, *, progress):
     """复用九宫格抽帧原语，产物可用后在共享写锁内登记。"""
-    from . import frame_capture, media_probe
+    from . import media_probe
     from .fsutil import atomic_path
     from .previews import PreviewUnavailable
 
@@ -3268,49 +3306,43 @@ def _generate_preview(config, row, database, resolver, *, progress):
         probe = resolver.ffprobe()
         if probe is None:
             raise PreviewUnavailable('errors.libraryProcessing.ffprobeMissing')
-        measured = media_probe.measure(str(probe.path), row['id'], str(video), timeout=remaining(20))
+        measured = media_probe.measure(str(probe.path), row['id'], str(video), timeout=remaining(20),
+                                       local_preview=row['location'] == 'local')
         duration = measured[0]
         if duration <= 0:
             raise PreviewUnavailable('errors.libraryProcessing.durationUnavailable')
         progress()
         with database.write_transaction() as connection:
-            connection.execute(media_probe.UPDATE, measured)
+            updated = connection.execute(
+                media_probe.UPDATE + " AND path=? AND location=? AND medium='video' AND disposal IS NULL "
+                "AND (duration IS NULL OR duration<=0)", (*measured, row['path'], row['location']))
+            if not updated.rowcount:
+                return False
     digest = hashlib.sha1(str(row['path']).encode('utf-8')).hexdigest()[:16]
     destination = root / row['location'] / digest[:2] / (digest + '.jpg')
     if not artifact_rules.current(destination) or not measure_image_file(destination):
         from .hardware_transcode import frame_decode_options
         decode_options = frame_decode_options(str(choice.path), str(video))
-        with tempfile.TemporaryDirectory(prefix='peach-preview-') as temporary:
-            frames = Path(temporary)
-            for index in range(9):
-                if metadata_only(config.directory('state')):
-                    return False
-                progress()
-                timestamp = duration * (0.03 + 0.94 * (index + 0.5) / 9)
-                captured, diagnostic = _capture_preview_cell(
-                    lambda at, detail, destination=frames / f's{index:02d}.jpg': frame_capture.capture_with_retry(
-                        str(choice.path), str(video), at, destination,
-                        diagnostics=detail, timeout=remaining(45), decode_options=decode_options),
-                    timestamp, duration, deadline=deadline, progress=progress)
-                if not captured:
-                    for attempt in diagnostic.get('attempts', []):
-                        attempt['stderr'] = attempt.get('stderr', '').replace(str(video), '<media>')[-4096:]
-                    diagnostic['stderr'] = diagnostic.get('stderr', '').replace(str(video), '<media>')[-4096:]
-                    diagnostic.update(frame_index=index, duration_seconds=duration,
-                                      tool_source=choice.source if hasattr(choice, 'source') else 'unknown',
-                                      tool_name=Path(choice.path).name)
-                    raise _PreviewCaptureError(diagnostic)
+        def frame_progress():
+            if metadata_only(config.directory('state')):
+                raise _PreviewDisabled
             progress()
-            try:
-                with atomic_path(destination) as output:
-                    if not frame_capture.tile_frames(str(choice.path), str(frames / 's%02d.jpg'), 3, 3, output,
-                                                     timeout=remaining(60)):
-                        raise UserValueError('errors.libraryProcessing.previewNotGenerated')
-                    if not measure_image_file(output):
-                        raise UserValueError('errors.libraryProcessing.previewUnreadable')
-            except OSError as error:
-                raise _ProcessingPersistenceError('errors.libraryProcessing.previewNotSaved',
-                                                  {'error': str(error)}) from error
+
+        try:
+            with atomic_path(destination) as output:
+                _render_preview(choice, video, duration, decode_options, output,
+                                native=row['location'] == 'local' and native_media.handles(video),
+                                deadline=deadline, remaining=remaining, progress=frame_progress)
+                if not measure_image_file(output):
+                    raise UserValueError('errors.libraryProcessing.previewUnreadable')
+                frame_progress()
+        except _PreviewDisabled:
+            return False
+        except InterruptedError:
+            raise
+        except OSError as error:
+            raise _ProcessingPersistenceError('errors.libraryProcessing.previewNotSaved',
+                                              {'error': str(error)}) from error
     artifact_rules.remember(destination)
     progress()
     with database.write_transaction() as connection:
@@ -3932,12 +3964,31 @@ def _prepare_library_scope(config, db_path, stage, asset_ids, retry_ids, databas
     return config, library_id, selected_ids
 
 
+def _initial_processing_progress(job_id, run_id, *, retrying):
+    """扫描与采集的统一初态，旧式或未登记的调用没有任务中心编号。"""
+    state = dict(job_id=job_id, status='running',
+                 **stage_fields('library.checkCompanions' if retrying else 'library.scanFiles'),
+                 checked=0, total=0, scanned=0, scanned_bytes=0, probed=0, identified=0, candidates=0, covers=0, previews=0,
+                 issue_count=0, paused_count=0, issue_preview=[], issues_truncated=False,
+                 notes={}, retryable_asset_ids=[],
+                 last_progress_at=time.time(), progress_seq=0,
+                 current_asset_id=None, current_asset_name='', current_action='',
+                 current_started_at=None, current_deadline_at=None,
+                 followups=[], offline_skipped=0,
+                 junk_isolated=0, junk_review=0,
+                 started_at=time.time(), **_error_fields(None))
+    if run_id is not None:
+        state['run_id'] = run_id
+    return state
+
+
 def process_library(config, db_path, candidate_root, cover_root, *, location='configured',
                     report=lambda state: None, provider_factory=None, job_id=None,
                     retry_ids=None, active=lambda: True, stage=ALL_STAGES,
                     database=None, route_overrides=None, state_file=None, asset_ids=None,
                     resume_state=None, speed_mode=None, protected_ids=(), recheck_existing=False,
-                    incremental=False, network=None, library_id=None, allow_metered=False, directory=None):
+                    incremental=False, network=None, library_id=None, allow_metered=False, directory=None,
+                    media_worker=None, run_id=None):
     """登记文件与确定的番号，外部资料保留为可复核候选。
 
     `retry_ids` 为 `None` 时处理整个馆藏；给定时只处理这些项目（上一任务记录的
@@ -3990,24 +4041,14 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
         report(dict(state))
     from .update_tasks import activity
     # 后台任务要让路时，`as active` 换上的那个会转为假；后面的检查点与闭包都读这一个。
-    with (activity(Path(db_path), 'library-processing'), traffic.bind(),
+    with (activity(Path(db_path), 'library-processing'), traffic.bind(), native_media.bind(media_worker),
           _processing_lock(config, background=state_file is not None, active=active) as active,
           bind_control(control, identity, publish=control_report, active=active, db_path=Path(db_path),
                        mode=speed_mode)):
-        state = dict(job_id=identity, status='running',
-                     **stage_fields('library.checkCompanions' if retrying else 'library.scanFiles'),
-                     checked=0, total=0, scanned=0, scanned_bytes=0, probed=0, identified=0, candidates=0, covers=0, previews=0,
-                     requested_stage=stage, asset_ids=scope_ids, incremental=incremental, allow_metered=allow_metered,
-                     directory=directory,
-                     library_id=library_id, library_name=config.library_catalog.get(library_id, {}).get('name', ''),
-                     issue_count=0, paused_count=0, issue_preview=[], issues_truncated=False,
-                     notes={}, retryable_asset_ids=[],
-                     last_progress_at=time.time(), progress_seq=0,
-                     current_asset_id=None, current_asset_name='', current_action='',
-                     current_started_at=None, current_deadline_at=None,
-                     followups=[], offline_skipped=0,
-                     junk_isolated=0, junk_review=0,
-                     started_at=time.time(), **_error_fields(None))
+        state = _initial_processing_progress(identity, run_id, retrying=retrying)
+        state.update(requested_stage=stage, asset_ids=scope_ids, incremental=incremental,
+                     allow_metered=allow_metered, directory=directory, library_id=library_id,
+                     library_name=config.library_catalog.get(library_id, {}).get('name', ''))
         state.update(initial_estimate(config, db_path, stage, initial_ids, speed_mode))
         if incremental:
             state['incremental_ids'] = initial_ids

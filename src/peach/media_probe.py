@@ -30,7 +30,7 @@ from .strm import skip_background_read
 from .processing_control import current_control, checkpoint
 from .catalog_rules import is_local_extra
 from .catalog_vocabulary import LANDSCAPE, LENGTH_BANDS, PORTRAIT, QUALITY_BANDS
-from . import junk, record_rehome
+from . import junk, native_media, record_rehome
 from .user_messages import UserValueError
 
 #: 一次探测最多等多久。ffprobe 只读文件头，网盘上实测一两秒。
@@ -115,17 +115,20 @@ def probe_file(ffprobe: str, path: str, timeout: float = TIMEOUT_SECONDS) -> tup
     )
 
 
-def measure(ffprobe: str, asset_id: int, path: str, timeout: float = TIMEOUT_SECONDS, *, layout_root=None) -> tuple:
-    """这一行的 `UPDATE` 参数。探不出来的一律是 -1 那一行，不抛。"""
+def measure(ffprobe: str, asset_id: int, path: str, timeout: float = TIMEOUT_SECONDS, *,
+            layout_root=None, local_preview=False) -> tuple:
+    """媒体不可读记为 -1，取消或执行器故障让本行保持待测。"""
     try:
         native = resolve_case_insensitive(path)
         from pathlib import Path
         from .mp4layout import prepare_local
         with prepare_local(Path(native), layout_root) if layout_root is not None else nullcontext(False) as changed:
-            duration, width, height, codec, fps, audio = probe_file(ffprobe, native, timeout)
+            probe = native_media.probe if (
+                (layout_root is not None or local_preview) and native_media.handles(native)) else probe_file
+            duration, width, height, codec, fps, audio = probe(ffprobe, native, timeout)
             if changed and duration <= 0:
                 raise ValueError('MP4 probe found no valid duration after layout fix. Original header restored.')
-    except InterruptedError:
+    except (InterruptedError, native_media.WorkerError):
         raise
     except Exception as error:  # 超时、文件读不到、输出不是 JSON：对这一行都是「没拿到」
         if isinstance(error, subprocess.TimeoutExpired):
@@ -167,7 +170,7 @@ def probe_unmeasured(
     rows = [row for row in rows if cost_for(location, row[1], config) == 'free']
     roots = tuple(value for values in config.locations.values() for value in values) if config else (root,)
     return _record(db_path, ffprobe, rows, report, protected_ids=protected_ids, on_junk=on_junk,
-                   library_roots=roots, normalize_local=location == 'local')
+                   library_roots=roots, location=location)
 
 
 def probe_path(db_path, ffprobe: str | None, location: str, path: str, *, config=None) -> int:
@@ -181,31 +184,38 @@ def probe_path(db_path, ffprobe: str | None, location: str, path: str, *, config
             (location, str(PureWindowsPath(path)))).fetchall()
     roots = tuple(value for values in config.locations.values() for value in values) if config else ()
     return _record(db_path, ffprobe, rows, lambda done, total: None, library_roots=roots,
-                   normalize_local=location == 'local')
+                   location=location)
 
 
-def _record(db_path, ffprobe: str, rows: Sequence, report: Callable[[int, int], None], *,
-            protected_ids=(), on_junk=lambda result: None, library_roots=(), normalize_local=False) -> int:
+def _record(db_path, ffprobe: str, rows: Sequence, report: Callable[[int, int], None], *, location,
+            protected_ids=(), on_junk=lambda result: None, library_roots=()) -> int:
     """探完一条写一条。`report` 抛出来（任务被停）时，还没开始的那些不再探。"""
     rows = [row for row in rows if not skip_background_read(row[1])
             and not is_local_extra(PureWindowsPath(row[1]).name, row[1], library_roots=library_roots)]
     if not rows:
         return 0
-    done = 0
+    paths = dict(rows)
+    committed = []
     from pathlib import Path
     from .update_tasks import state_for
-    layout_root = state_for(Path(db_path)).parent / 'mp4-layout' if normalize_local else None
+    layout_root = state_for(Path(db_path)).parent / 'mp4-layout' if location == 'local' else None
     with closing(sqlite3.connect(db_path, timeout=120)) as connection:
         report(0, len(rows))
-        for measured in _measure_batches(ffprobe, rows, layout_root=layout_root):
-            connection.execute(UPDATE, measured)
+        for done, measured in enumerate(_measure_batches(ffprobe, rows, layout_root=layout_root), 1):
+            checkpoint()
+            identity = measured[-1]
+            changed = connection.execute(f"{UPDATE} AND path=? AND {_UNMEASURED}",
+                                         (*measured, paths[identity], location)).rowcount
             connection.commit()
-            done += 1
+            if changed:
+                committed.append(identity)
             report(done, len(rows))
-        record_rehome.reattach(connection, [row[0] for row in rows])
+        if not committed:
+            return 0
+        record_rehome.reattach(connection, committed)
         connection.commit()
-    on_junk(junk.isolate(db_path, asset_ids=[row[0] for row in rows], protected_ids=protected_ids))
-    return done
+    on_junk(junk.isolate(db_path, asset_ids=committed, protected_ids=protected_ids))
+    return len(committed)
 
 
 def _measure_batches(ffprobe, rows, *, layout_root=None):

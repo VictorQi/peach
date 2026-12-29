@@ -26,6 +26,12 @@
 | 参考实现 | 外部项目不适合作运行依赖、但数据模型或算法更成熟时，固定 revision 作参考；许可不允许派生或来源不稳定时只作行为证据，不复制代码。`docs/reference-sources.json` 登记哈希、revision 与参考时的许可，原文只缓存在本机数据目录（ADR-0186） | 仅评审 |
 | 保留自研 | 写明被拒绝的候选和不可替代的约束，不能只写「特殊需求」；登记进本文对应的表 | 仅评审 |
 
+## 本地媒体进程
+
+在工作区的 `Cargo.toml` 与 `Cargo.lock` 中固定直接依赖和解析结果。用 `--locked` 构建，依赖变化后运行 `cargo audit`。Dependabot 跟踪仓库根的 Cargo 清单。
+
+FFprobe 和 FFmpeg 沿用 Peach 选择的工具。Tokio 负责子进程、并发排空管道和超时。Serde 与 serde_json 处理有限长的请求和回执，保留浮点往返精度。image 只启用 JPEG，限制尺寸和解码内存，避免把损坏帧当成功。regex-automata 匹配原有的色彩错误类别。这里不引入通用 HTTP 服务、第二套数据库或 FFmpeg 原生链接。取舍见 [ADR-0198](../adr/0198-native-media-worker.md)。
+
 ## 许可证兼容
 
 Peach 以 AGPL-3.0-or-later 发布。现行做法：

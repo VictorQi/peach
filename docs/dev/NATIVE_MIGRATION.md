@@ -1,0 +1,65 @@
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:d9dbf83088d9 -->
+
+# Peach Native migration matrix
+
+**English** · [简体中文](../zh-CN/dev/NATIVE_MIGRATION.md)
+
+[Assessment](RUST_BACKEND_ASSESSMENT.md) · [UI call sites](REACT_PYTHON_ROUTES.md) · [Endpoint ownership](NATIVE_ROUTES.tsv) · [Local media boundary](../adr/0198-native-media-worker.md)
+
+Each row represents an independently verifiable user path. The module identifies the local Beads issue `native-<module>`. Prerequisites give the verification order. A path moves through pending analysis, behavior characterized, tests established, Rust implemented, contract verified, original UI verified, Python implementation removed and delivered. A transitional change can merge earlier. Delivery requires retiring all production Python callers for that path and recording verification and integration.
+
+The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path gives 340 entries with identified React call sites under `react`. Another 246 candidates under `supplement` cover pages, HEAD, browser integrations, redirects, development endpoints, static resources and dispatch templates. The inventory includes 168 entries registered by `web_router`, alongside FastAPI decorators, explicit registrations and static mounts. Each wildcard counts once. Conditional reachability, dynamic callbacks and URLs returned to other clients still need separate runtime checks. Counts only help find omissions.
+
+| Phase | Module | User path | Baseline / additional | Requires | Current state |
+| --- | --- | --- | --- | --- | --- |
+| 0–1 | `media` | Scan the fourth folder and publish a nine-frame preview | — | — | Original UI verified |
+| 2 | `read` | Seek and close direct playback | 1 / 3 | media | Pending analysis |
+| 2 | `picture` | View artwork, photos and thumbnails | 13 / 7 | read | Pending analysis |
+| 2 | `portrait` | Load people and organization images | 6 / 12 | picture | Pending analysis |
+| 2 | `hls` | Plan playback, transcode and cancel sessions | 4 / 0 | read | Pending analysis |
+| 2 | `captions` | Switch audio and subtitle tracks | 7 / 3 | hls | Pending analysis |
+| 2 | `timeline` | Preview the timeline and hover cards | 1 / 4 | picture, hls | Pending analysis |
+| 2 | `resume` | Restore playback, volume and watch history | 7 / 0 | captions, timeline | Pending analysis |
+| 2 | `players` | Launch an external player and locate the file | 4 / 3 | read, resume | Pending analysis |
+| 3 | `catalog` | Browse and search within a library | 9 / 1 | players | Pending analysis |
+| 3 | `detail` | Inspect editions, parts and related titles | 7 / 0 | catalog | Pending analysis |
+| 3 | `index` | Browse people, tags and organization membership | 2 / 2 | detail | Pending analysis |
+| 3 | `lists` | Read favorites, queues and playlists | 2 / 0 | catalog | Pending analysis |
+| 3 | `stats` | Review statistics and taste | 7 / 1 | index, lists | Pending analysis |
+| 4 | `folders` | Save folders, mounts and library identities | 15 / 0 | stats | Pending analysis |
+| 4 | `jobs` | Control and recover background jobs | 10 / 0 | folders | Pending analysis |
+| 4 | `scan` | Scan incrementally and reconnect moved files | 5 / 0 | jobs | Pending analysis |
+| 4 | `personal` | Edit playlists, queue and search preferences | 5 / 0 | jobs, lists | Pending analysis |
+| 4 | `edit` | Protect manual edits, tags and cover crops | 18 / 2 | scan | Pending analysis |
+| 4 | `cleanup` | Review duplicates and restore discarded files | 18 / 4 | edit, personal | Pending analysis |
+| 4 | `organize` | Preview, apply and roll back file organization | 5 / 0 | cleanup | Pending analysis |
+| 4 | `repair` | Repair a damaged media file | 2 / 0 | organize | Pending analysis |
+| 5 | `sidecar` | Read local NFO files and sidecar artwork | — | repair | Pending analysis |
+| 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Pending analysis |
+| 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Pending analysis |
+| 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Pending analysis |
+| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Pending analysis |
+| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Pending analysis |
+| 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
+| 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
+| 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
+| 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Pending analysis |
+| 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Pending analysis |
+| 6 | `backup` | Upgrade, back up and restore the existing ledger | 3 / 0 | diag | Pending analysis |
+| 6 | `auth` | Complete setup and enforce library access | 16 / 3 | backup | Pending analysis |
+| 6 | `pages` | Serve the existing pages and assets | 0 / 161 | auth | Pending analysis |
+| 6 | `service` | Host settings, network and health endpoints | 11 / 5 | pages | Pending analysis |
+| 6 | `scheduler` | Resume scheduled jobs and file discovery | — | service | Pending analysis |
+| 6 | `cli` | Preserve CLI and maintenance commands | — | scheduler | Pending analysis |
+| 6 | `desktop` | Start, update and quit from the Windows tray | 11 / 2 | cli | Pending analysis |
+| 7 | `retire` | Remove Python from the runtime and build output | — | desktop | Pending analysis |
+| 7 | `setup` | Sign, install, upgrade and roll back on Windows | — | retire | Pending analysis |
+| 7 | `accept` | Approve and verify production rollout | — | setup | Pending analysis |
+
+## Adding the fourth folder
+
+The existing settings page sends `POST /api/configuration`. After a revision check the service saves root identities and requests a scan. The tray consumes the request once and runs `process configured`. The task center displays progress and controls the same `task_run`. Rust calls FFprobe and FFmpeg for eligible local files. The existing writer checks asset identity and publishes the validated image. The home page finds the film through `GET /api/items`. The original detail player opens `GET /stream`.
+
+`tests/test_native_media.py` uses independent synthetic inputs to check display size, duration, frame rate, codec, audio, nine sample times and pixels. Separate cases cover invalid files, missing tools, pause, cancellation, timeout, repeat saves, stale results and MP4 recovery. The Windows browser test saves from the original settings page. The harness restarts an isolated server, invokes the tray's first-scan entry, pauses the scan, resumes it from the task center, then searches and plays. Installed tray behavior, real libraries, remote acquisition and system upgrades remain unverified.
+
+Rust currently executes local probes and contact sheets for selected operations. Python owns configuration, access, jobs, classifications, MP4 journals, ledger writes and image publication. Other ingestion paths, remote media, source checkouts without the worker and legacy repairs still call Python. The next path is direct playback and seeking in `read`, starting with Range, HEAD, virtual headers and disconnects.

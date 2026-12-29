@@ -52,13 +52,18 @@ def record_media_read(path, size):
 
 def media_statistics(path, stderr, *, kind=None, successful=False):
     """FFmpeg 的输入读取量；挂载缓存和预读由挂载工具管理。"""
+    if CURRENT.get() is None:
+        return
+    text = stderr.decode('utf-8', 'replace') if isinstance(stderr, bytes) else str(stderr or '')
+    media_reads(path, STATISTICS.findall(text), kind=kind, successful=successful)
+
+
+def media_reads(path, sizes, *, kind, successful):
     meter = CURRENT.get()
     if meter is None:
         return
     from .smb_media import source_identity
     path = source_identity(path)
-    text = stderr.decode('utf-8', 'replace') if isinstance(stderr, bytes) else str(stderr or '')
-    sizes = STATISTICS.findall(text)
     if sizes:
         amount = sum(map(int, sizes))
         record_media_read(path, amount)
