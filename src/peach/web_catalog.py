@@ -2139,6 +2139,8 @@ def w_item_tag(contract: WebContract, body):
     # 这里不手取那把锁再手动 commit/close：任何 execute 抛出都会漏掉回滚和关闭。
     # 那把锁不可重入，所以外层不能再套一个取同一把锁的 with，否则自死锁。
     with contract.write_transaction() as c:
+        if not c.in_transaction:
+            c.execute("BEGIN IMMEDIATE")
         tag = write_item_tag(c, aid, operation, str(body.get("tag", "")))
     return {"ok": True, "operation": operation, "tag": tag,
             "tags": [item["k"] for item in q_item(contract, aid)["tags"]]}
@@ -2168,7 +2170,10 @@ def write_item_tag(c, aid: int, operation: str, raw: str, *, ai_review: dict | N
     if identity is not None:
         tag = c.execute('SELECT canonical_name FROM entity WHERE id=?', (identity,)).fetchone()[0]
         normalized = normalize_entity_name(tag)
-    if operation == "remove":
+    from . import native_stream
+    if module := native_stream.extension():
+        module.edit_tag(c, DEFAULT_PROFILE_ID, aid, tag, normalized, stamp, operation == "remove")
+    elif operation == "remove":
         c.execute(
             "INSERT INTO asset_tag_preference(profile_id,asset_id,normalized_tag,hidden,updated_at) "
             f"VALUES('{DEFAULT_PROFILE_ID}',?,?,1,?) ON CONFLICT(profile_id,asset_id,normalized_tag) "
@@ -2184,6 +2189,7 @@ def write_item_tag(c, aid: int, operation: str, raw: str, *, ai_review: dict | N
             "INSERT OR IGNORE INTO asset_tag(asset_id,tag,confidence,source) "
             "VALUES(?,?,1.0,'web-user')", (aid, tag),
         )
+    if operation == "add":
         entity_id = upsert_asset_entity(
             c, kind="tag", name=tag, asset_id=aid, role="tag",
             source="web-user", confidence=1.0,

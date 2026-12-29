@@ -52,6 +52,7 @@ export interface EntityPageData extends EntityHeroData {
 
 /** 合并的双方：名字与直接作品数。`/api/entity-merge` 直接读，添加别名撞名时也随结果回来。 */
 export interface EntityMergePair {
+  token?: string;
   kind: string;
   alias: string;
   current: { id: number; canonical_name: string; works: number };

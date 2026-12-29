@@ -49,6 +49,10 @@ try {
     await scanFolder();
   } else if (action === 'personal' || action === 'personal-reopen') {
     await editPersonal(action === 'personal-reopen');
+  } else if (action === 'merge-profiles') {
+    await mergeProfiles();
+  } else if (action.startsWith('edit-')) {
+    await editMovie();
   } else if (action === 'rules') {
     await applyFolderRule();
   } else if (action === 'taste') {
@@ -993,4 +997,103 @@ async function editPersonal(reopen: boolean) {
   assert.equal(address.pathname, '/watch-later');
   assert.equal(address.searchParams.get('thumb'), '0');
   await page.screenshot({ path: join(artifacts, reopen ? 'personal-filter.png' : 'personal-save.png') });
+}
+
+async function editMovie() {
+  await page.goto(new URL('/assets/1', page.url()).href);
+  await page.waitForFunction(() => {
+    const video = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return video && video.readyState >= 2 && video.videoWidth > 0;
+  });
+  await page.locator('#stage [data-item-edit-open]').click();
+  const editor = page.locator('[data-item-edit-dialog]');
+  const field = (name: string) => editor.locator('[data-edit-row="' + name + '"]');
+  const title = field('title').locator('input');
+  const tag = editor.locator('[data-detail-tag] [data-tag="合成场景"]');
+  const captured: Array<string> = [];
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname;
+    if (req.method() === 'POST' && ['/api/item-cover', '/api/item-cover/restore', '/api/item-edit'].includes(path))
+      captured.push(path);
+  });
+  if (action === 'edit-film') {
+    await title.fill('手工标题');
+    for (const [role, name] of [['performers', 'Mira Example'], ['studio', 'Peach Studio'], ['series', 'Demo Set']] as const) {
+      const picker = field(role);
+      await picker.getByRole('combobox').fill(name);
+      await picker.locator('[data-entity-option="new"]').click();
+      await picker.locator('[data-entity-name]').filter({ hasText: name }).waitFor();
+    }
+    await editor.locator('#tagPlus').click();
+    await editor.locator('#tagPickSearch').fill('合成场景');
+    await editor.locator('#tagPicker [data-pick="合成场景"]').waitFor();
+    await editor.locator('#tagPickSearch').press('Enter');
+    await tag.waitFor();
+    await editor.locator('[data-cover-frame]').click();
+    await editor.locator('[data-cover-undo]').waitFor();
+  } else {
+    assert.equal(await title.inputValue(), action === 'edit-restore' ? '手工标题' : '自动标题');
+    await field('performers').locator('[data-entity-name]').filter({ hasText: 'Mira Example' }).waitFor();
+    await field('studio').locator('[data-entity-name]').filter({ hasText: 'Peach Studio' }).waitFor();
+    await field('series').locator('[data-entity-name]').filter({ hasText: 'Demo Set' }).waitFor();
+    await tag.waitFor();
+    if (action === 'edit-restore') {
+      await field('title').locator('[data-edit-source][data-owner="user"]').waitFor();
+      await page.screenshot({ path: join(artifacts, 'edit-kept.png') });
+      await field('title').locator('[data-edit-restore]').click();
+      await editor.locator('[data-cover-restore]').click();
+    } else {
+      assert.equal(await editor.locator('[data-cover-restore]').count(), 0);
+      await page.screenshot({ path: join(artifacts, 'edit-collected.png') });
+      await page.keyboard.press('Escape');
+      await editor.waitFor({ state: 'detached' });
+      await closePlayback();
+      return;
+    }
+  }
+  assert.deepEqual(captured, []);
+  await page.screenshot({ path: join(artifacts, action + '.png') });
+  const path = action === 'edit-film' ? '/api/item-cover' : '/api/item-cover/restore';
+  const cover = page.waitForResponse(r => new URL(r.url()).pathname === path);
+  const saved = page.waitForResponse(r => new URL(r.url()).pathname === '/api/item-edit');
+  await editor.locator('[data-modal-confirm]').click();
+  const image = await cover;
+  assert.equal(image.status(), 200, await image.text());
+  assert.equal((await image.json()).item.cover_user, action === 'edit-film');
+  const response = await saved;
+  assert.equal(response.status(), 200, await response.text());
+  assert.equal(response.request().postDataJSON().id, 1);
+  assert.deepEqual(captured, [path, '/api/item-edit']);
+  if (action === 'edit-restore') assert.deepEqual(response.request().postDataJSON().restore, ['title']);
+  else assert.equal((await response.json()).receipt.performers_added[0].created, true);
+  await editor.waitFor({ state: 'detached' });
+  await closePlayback();
+}
+
+async function mergeProfiles() {
+  await page.goto(new URL('/performers/Mira%20Example', page.url()).href);
+  await page.locator('[data-profile-edit-open]').first().click();
+  await page.locator('[data-profile-merge]').click();
+  const dialog = page.locator('[data-entity-merge-dialog]');
+  await dialog.locator('[data-entity-picker] input').fill('Mira Other');
+  const preview = page.waitForResponse(r => new URL(r.url()).pathname === '/api/entity-merge' && r.request().method() === 'GET');
+  await dialog.locator('[data-entity-option]').filter({ hasText: 'Mira Other' }).first().click();
+  const plan = await (await preview).json();
+  assert.equal(plan.current.works, 1);
+  assert.equal(plan.other.works, 1);
+  assert.match(plan.token, /^[a-f0-9]{64}$/);
+  await dialog.locator('[data-entity-merge-summary]').waitFor();
+  await page.screenshot({ path: join(artifacts, 'edit-pair.png') });
+  const submitted = page.waitForResponse(r => new URL(r.url()).pathname === '/api/entity-merge' && r.request().method() === 'POST');
+  await dialog.locator('[data-modal-confirm]').click();
+  const reply = await submitted;
+  assert.equal(reply.status(), 200, await reply.text());
+  const sent = reply.request().postDataJSON();
+  assert.equal(sent.token, plan.token);
+  assert.equal(sent.target_id, plan.current.id);
+  assert.equal(sent.source_id, plan.other.id);
+  assert.equal((await reply.json()).target.canonical_name, 'Mira Example');
+  await dialog.waitFor({ state: 'detached' });
+  await page.locator('[data-entity-card]').first().waitFor();
+  await page.screenshot({ path: join(artifacts, 'edit-merged.png') });
 }

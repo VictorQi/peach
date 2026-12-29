@@ -25,7 +25,7 @@ export function MergeDialog({ kind, currentId, close, onMerged }: {
       const pair = plan.current;
       if (!pair) throw new Error(t('shell:entityMerge.pickFirst'));
       const { keep, absorb } = mergeSides(pair);
-      return apiSend<EntityMergeResult>('/api/entity-merge', { kind, target_id: keep.id, source_id: absorb.id });
+      return apiSend<EntityMergeResult>('/api/entity-merge', { kind, target_id: keep.id, source_id: absorb.id, token: pair.token });
     }}
     onClose={result => {
       if (result.confirmed && result.result?.target) onMerged(result.result);
@@ -43,7 +43,7 @@ function MergeFields({ kind, currentId, onPlan }: { kind: string; currentId: num
     queryFn: ({ signal }) => apiGet<EntityMergePair>(planUrl(kind, currentId, other!), signal),
     enabled: other != null, staleTime: 0,
   });
-  const pair = other != null ? read.data ?? null : null;
+  const pair = other != null && !read.isFetching && !read.isError ? read.data ?? null : null;
   useEffect(() => { onPlan(pair) }, [pair, onPlan]);
   const sides = pair ? mergeSides(pair) : null;
   return (

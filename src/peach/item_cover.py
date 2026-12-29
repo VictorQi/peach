@@ -8,29 +8,18 @@ from __future__ import annotations
 
 import hashlib
 import io
-import os
 import time
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-from .cover_artwork import USER_COVER_SOURCE, cover_group, install_cover, is_user_cover
+from .cover_artwork import USER_COVER_SOURCE, cover_lock, install_cover, is_user_cover, restore_originals
 from .user_messages import UserValueError
 from .western_artwork import artwork_key
 
 MAX_BYTES = 32 * 1024 * 1024
 MAX_PIXELS = 80_000_000
 MIN_SIDE = 200
-ORIGINALS = ".user-cover-originals"
-
-
-def _group(target: Path) -> list[Path]:
-    return cover_group(target)
-
-
-def _kept(backup: Path, target: Path, current: Path) -> Path:
-    """整组文件在备份目录里的位置：保留相对封面目录的路径，竖版正封与封面同名、不能落在同一层。"""
-    return backup / current.relative_to(target.parent)
 
 
 def cover_target(contract, asset_id: int) -> tuple[Path, str]:
@@ -41,10 +30,6 @@ def cover_target(contract, asset_id: int) -> tuple[Path, str]:
         raise UserValueError("errors.itemEdit.assetMissing")
     key = artwork_key(int(asset_id), row[0])
     return Path(contract.cover_root) / f"{key}.jpg", key
-
-
-def _backup_dir(target: Path) -> Path:
-    return target.parent / ORIGINALS
 
 
 def cover_state(cover_root: Path, key: str) -> dict:
@@ -60,6 +45,20 @@ def _encode(data: bytes) -> tuple[bytes, tuple[int, int]]:
         raise UserValueError("errors.itemCover.empty")
     if len(data) > MAX_BYTES:
         raise UserValueError("errors.itemCover.tooLarge")
+    from . import native_stream
+    from .picture import DECODE_SLOTS
+    with DECODE_SLOTS:
+        if module := native_stream.extension():
+            try:
+                encoded = module.user_cover(data)
+            except ValueError as error:
+                raise UserValueError(str(error)) from error
+            if encoded is not None:
+                return encoded
+        return _legacy_encode(data)
+
+
+def _legacy_encode(data):
     try:
         with Image.open(io.BytesIO(data)) as probe:
             width, height = probe.size
@@ -81,42 +80,18 @@ def set_user_cover(contract, asset_id: int, data: bytes, *, origin: str = "uploa
     """把用户给的图装成这一部的封面；原来不是用户封面的那组先挪进备份目录。"""
     payload, size = _encode(data)
     target, key = cover_target(contract, asset_id)
-    moved: list[tuple[Path, Path]] = []
-    if target.is_file() and not is_user_cover(target):
-        backup = _backup_dir(target)
-        backup.mkdir(parents=True, exist_ok=True)
-        for current in _group(target):
-            if current.exists():
-                kept = _kept(backup, target, current)
-                kept.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(current, kept)
-                moved.append((kept, current))
     evidence = {"source": USER_COVER_SOURCE, "origin": origin if origin in {"upload", "frame", "sample"} else "upload",
                 "width": size[0], "height": size[1], "asset_id": int(asset_id),
                 "raw_sha256": hashlib.sha256(payload).hexdigest(), "checked_at": time.time()}
-    try:
-        install_cover(target, key, payload, size, evidence=evidence)
-    except BaseException:
-        # 装不上就把原来那组放回去，不能让这一部变成没有封面。
-        for kept, current in moved:
-            os.replace(kept, current)
-        raise
+    install_cover(target, key, payload, size, evidence=evidence)
     return {"key": key, "width": size[0], "height": size[1]}
 
 
 def restore_user_cover(contract, asset_id: int) -> dict:
     """换回刮削封面：有备份就放回去，没有就撤掉用户那张，等下一次采集补上。"""
     target, key = cover_target(contract, asset_id)
-    if not is_user_cover(target):
-        raise UserValueError("errors.itemCover.nothingToRestore")
-    backup = _backup_dir(target)
-    saved = [_kept(backup, target, current) for current in _group(target)]
-    for current in _group(target):
-        current.unlink(missing_ok=True)
-    restored = False
-    for kept, current in zip(saved, _group(target)):
-        if kept.exists():
-            current.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(kept, current)
-            restored = restored or current == target
+    with cover_lock(target):
+        if not is_user_cover(target):
+            raise UserValueError("errors.itemCover.nothingToRestore")
+        restored = restore_originals(target)
     return {"key": key, "restored": restored}

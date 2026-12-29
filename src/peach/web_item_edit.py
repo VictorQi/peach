@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .item_edit import apply_item_edit
+from .profiles import personal_id
 from .web_catalog import q_item, write_item_tag
 from .web_state import WebContract
 
@@ -13,7 +14,7 @@ def w_item_edit(contract: WebContract, body):
     厂牌与系列给 `{id}` 或 `{name}`）、`restore`（交回自动采集的字段名）、
     `performers.add` / `performers.remove`、`tags.add` / `tags.remove`。
     """
-    asset_id = int(body["id"])
+    asset_id = personal_id(body["id"])
     with contract.write_transaction() as connection:
         receipt = apply_item_edit(connection, asset_id, body, write_tag=write_item_tag)
     contract.cache_bust()

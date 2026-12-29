@@ -223,5 +223,30 @@ pub fn clamp_box(width: u32, height: u32, edges: [f64; 4]) -> Option<[u32; 4]> {
     (x0 < x1 && y0 < y1).then_some([x0, y0, x1, y1])
 }
 
+/// Edit uploads preserve the encoded pixel grid so hand-selected crop coordinates stay valid.
+pub struct Cover {
+    pub data: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn user_cover(data: &[u8]) -> io::Result<Option<Cover>> {
+    let Some(format) = supported_format(data)? else {
+        return Ok(None);
+    };
+    let decoder = decoder(data, format, 80_000_000)?;
+    let (width, height) = decoder.dimensions();
+    if width.min(height) < 200 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let image = DynamicImage::from_decoder(decoder).map_err(invalid)?;
+    let data = jpeg(&DynamicImage::ImageRgb8(image.into_rgb8()), 92)?;
+    Ok(Some(Cover {
+        data,
+        width,
+        height,
+    }))
+}
+
 #[cfg(test)]
 mod tests;

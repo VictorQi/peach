@@ -28,7 +28,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from . import interface_text
+from . import interface_text, native_stream
 from .user_messages import UserFacingError
 
 #: 受归属保护的 `asset` 列，也就是 AGENTS.md 术语表说的真相字段。
@@ -172,6 +172,8 @@ def check_revision(connection, asset_ids: Sequence[int], expected: int | None) -
     ids = sorted({int(asset_id) for asset_id in asset_ids})
     if not ids:
         return
+    if module := native_stream.extension():
+        return module.edit_revision(connection, ids, int(expected))
     marks = ",".join("?" * len(ids))
     stale = {int(row[0]): int(row[1]) for row in connection.execute(
         f"SELECT id,mutation_revision FROM asset WHERE id IN ({marks})", ids)
@@ -222,6 +224,13 @@ def write_owned_fields(
     if kind not in {"user", "review", "auto", "scan", "script"}:
         raise ValueError(f"owner kind is not in the allowed list: {owner!r}")
     _identifier(identifier)
+    if not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")
+    if module := native_stream.extension():
+        expected = int(expected_revision) if expected_revision is not None else None
+        count, updated, skipped, revisions = module.edit_fields(
+            connection, ids, dict(values), owner, bool(require_empty), expected)
+        return FieldWrite(count, tuple(updated), tuple(skipped), revisions)
 
     marks = ",".join("?" * len(ids))
     columns = ",".join(fields)

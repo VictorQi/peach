@@ -986,7 +986,8 @@ def _apply_cover_crop(state, payload: dict):
     if record is None:
         return JSONResponse(message_fields("api.media.invalidCropBox", key="error"), status_code=400)
     # 只串行核验和发布。取景计算期间，另一请求可能已保存了新的手工框。
-    with _generate_lock(jav_poster_crop.sidecar_path(path)):
+    from .cover_artwork import cover_lock
+    with _generate_lock(jav_poster_crop.sidecar_path(path)), cover_lock(path):
         try:
             current = _cover_generation(path)
         except FileNotFoundError:

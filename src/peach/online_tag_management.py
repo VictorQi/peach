@@ -8,6 +8,7 @@ import unicodedata
 from dataclasses import replace
 from datetime import datetime, timezone
 
+from . import native_stream
 from .profiles import DEFAULT_PROFILE_ID, read_settings
 from .user_messages import UserValueError
 
@@ -112,10 +113,9 @@ def _validate_rename(connection, rows, ids, name):
             raise UserValueError('errors.onlineTagManagement.nameTaken', {'name': name, 'tag': group['name']})
 
 
-def preview(connection, body, rows):
-    operation = body.get('operation')
-    if operation not in {'rename', 'merge', 'hide', 'restore', 'block', 'unblock'}:
-        raise ValueError('unknown online tag operation')
+def _selected_groups(connection, rows, operation, body):
+    if 'name' in body and not isinstance(body['name'], str) and (operation == 'rename' or not body.get('ids')):
+        raise UserValueError('errors.onlineTagManagement.nameInvalid')
     if operation in ('hide', 'block') and 'name' in body and not body.get('ids'):
         rows, group_id = _with_named_row(connection, rows, body.get('name'))
         body = {**body, 'ids': [group_id]}
@@ -123,9 +123,18 @@ def preview(connection, body, rows):
     if not isinstance(ids, list) or not 0 < len(ids) <= 2000 or any(not isinstance(value, str) or not value for value in ids):
         raise UserValueError('errors.onlineTagManagement.selectionInvalid')
     ids = sorted(set(ids))
-    selected = [row for row in rows if row['id'] in ids]
+    wanted = set(ids)
+    selected = [row for row in rows if row['id'] in wanted]
     if len(selected) != len(ids):
         raise UserValueError('errors.onlineTagManagement.tagsChanged')
+    return rows, ids, selected
+
+
+def preview(connection, body, rows):
+    operation = body.get('operation')
+    if not isinstance(operation, str) or operation not in {'rename', 'merge', 'hide', 'restore', 'block', 'unblock'}:
+        raise ValueError('unknown online tag operation')
+    rows, ids, selected = _selected_groups(connection, rows, operation, body)
     name = unicodedata.normalize('NFKC', str(body.get('name', ''))).strip()
     target = body.get('target_id')
     scopes, replace_scopes, hidden = _preview_rule_options(operation, body)
@@ -171,6 +180,19 @@ def _with_named_row(connection, rows, raw):
                     'aliases': [], 'members': [tag_key(name)], '_releases': [], 'named': True}], group_id
 
 
+def _merge_groups(target, sources):
+    if module := native_stream.extension():
+        def data(group):
+            return group['name'], group['members'], group['aliases'], block_scopes(group)
+        target['members'], target['aliases'], scopes = module.edit_online_tags(data(target), list(map(data, sources)))
+        _set_block_scopes(target, scopes)
+        return
+    for source in sources:
+        target['members'] = sorted(set([*target['members'], *source['members']]))
+        target['aliases'] = sorted(set([*target['aliases'], source['name'], *source['aliases']]))
+        _set_block_scopes(target, set(block_scopes(target)) | set(block_scopes(source)))
+
+
 def apply_plan(connection, body, rows):
     plan = preview(connection, body, rows)
     if plan['token'] != body.get('token'):
@@ -186,14 +208,8 @@ def apply_plan(connection, body, rows):
         group['aliases'] = sorted(set([*group['aliases'], group['name']]))
         group['name'] = plan['name']
     elif plan['operation'] == 'merge':
-        target = groups[plan['target_id']]
-        for group_id in plan['ids']:
-            if group_id == plan['target_id']:
-                continue
-            source = groups.pop(group_id)
-            target['members'] = sorted(set([*target['members'], *source['members']]))
-            target['aliases'] = sorted(set([*target['aliases'], source['name'], *source['aliases']]))
-            _set_block_scopes(target, set(block_scopes(target)) | set(block_scopes(source)))
+        target = plan['target_id']
+        _merge_groups(groups[target], [groups.pop(i) for i in plan['ids'] if i != target])
     elif plan['operation'] in {'block', 'unblock'}:
         for group_id in plan['ids']:
             group = groups[group_id]

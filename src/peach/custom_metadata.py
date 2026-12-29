@@ -91,7 +91,32 @@ def load(root: Path) -> list[dict]:
         return [dict(validate(row), id=row['id']) for row in saved]
     if not isinstance(rows, list) or len(rows) > MAX_SOURCES:
         raise UserValueError("errors.customMetadata.invalidSavedConfig")
+    if any(not isinstance(row, dict) for row in rows):
+        raise UserValueError("errors.customMetadata.invalidSavedConfig")
     return [dict(validate(row), id=row['id']) for row in rows if _ID.fullmatch(str(row.get('id', '')))]
+
+
+def _source_index(rows, identity, deleting):
+    ids = [row['id'] for row in rows]
+    if module := native_stream.extension():
+        try:
+            return module.edit_sources(ids, identity, deleting, MAX_SOURCES)
+        except ValueError as error:
+            key = str(error)
+            if key == "errors.customMetadata.tooManySources":
+                raise UserValueError(key, {"max": MAX_SOURCES}) from None
+            raise UserValueError(key) from None
+    if len(set(ids)) != len(ids):
+        raise UserValueError("errors.customMetadata.invalidSavedConfig")
+    if identity:
+        if identity not in ids:
+            raise UserValueError("errors.customMetadata.sourceMissing")
+        return ids.index(identity)
+    if deleting:
+        raise UserValueError("errors.customMetadata.chooseSource")
+    if len(rows) >= MAX_SOURCES:
+        raise UserValueError("errors.customMetadata.tooManySources", {"max": MAX_SOURCES})
+    return len(rows)
 
 
 def save(root: Path, body: dict) -> list[dict]:
@@ -100,19 +125,13 @@ def save(root: Path, body: dict) -> list[dict]:
     with FileLock(str(root / 'custom-metadata.lock')):
         rows = load(root)
         identity = str(body.get('id', ''))
-        if identity and not any(row['id'] == identity for row in rows):
-            raise UserValueError("errors.customMetadata.sourceMissing")
-        if body.get('action') == 'delete':
-            if not identity:
-                raise UserValueError("errors.customMetadata.chooseSource")
-            rows = [row for row in rows if row['id'] != identity]
+        deleting = body.get('action') == 'delete'
+        index = _source_index(rows, identity, deleting)
+        if deleting:
+            rows.pop(index)
         else:
             incoming = dict(validate(body), id=identity or 'custom-' + secrets.token_hex(8))
-            rows = [incoming if row['id'] == identity else row for row in rows]
-            if not identity:
-                rows.append(incoming)
-            if len(rows) > MAX_SOURCES:
-                raise UserValueError("errors.customMetadata.tooManySources", {"max": MAX_SOURCES})
+            rows[index:index + 1] = [incoming]
         atomic_write_text(root / 'custom-metadata.json', json.dumps(rows, ensure_ascii=False))
         return rows
 

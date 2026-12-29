@@ -26,7 +26,8 @@ from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import Sequence
 
-from . import interface_text, junk, settings_file
+from . import interface_text, junk, native_stream, settings_file
+from .profiles import personal_id
 from .catalog_rules import duration_clusters, is_jav_code, normalise_code_key
 from .catalog_vocabulary import KEEP_DUPLICATES_NOTE, NOT_JUNK_NOTE
 from .config import GENERATED_DIR, LOCATION_ROOT_DECLARATIONS
@@ -933,7 +934,7 @@ def _batch_duplicate_groups(body) -> list[list[int]] | None:
         raise ValueError("groups only apply to duplicate decisions")
     if not isinstance(raw, list) or not raw or any(not isinstance(group, list) for group in raw):
         raise TypeError("groups must be a list of id lists")
-    groups = [list(dict.fromkeys(int(item) for item in group)) for group in raw]
+    groups = [list(dict.fromkeys(personal_id(item) for item in group)) for group in raw]
     seen: set[int] = set()
     for group in groups:
         if len(group) < 2 or seen & set(group):
@@ -962,7 +963,17 @@ def _batch_previous(body, ids) -> dict[int, object]:
     if not isinstance(raw, dict):
         raise TypeError("previous must map asset ids to their earlier values")
     wanted = set(ids)
-    previous = {int(key): value for key, value in raw.items()}
+    previous = {personal_id(key): value for key, value in raw.items()}
+    if len(previous) != len(raw):
+        raise ValueError("duplicate asset in batch receipt")
+    for value in previous.values():
+        if body["operation"] == "revert-seen" and value not in (None, "seen", "dislike"):
+            raise ValueError("unsupported feedback value")
+        if body["operation"] == "revert-later" and type(value) is not bool:
+            raise ValueError("unsupported queue value")
+        if body["operation"] == "revert-like" and not (
+                value is None or (type(value) in (int, bool) and value in (0, 1))):
+            raise ValueError("unsupported preference value")
     if set(previous) - wanted:
         raise ValueError("previous lists assets outside this batch")
     return previous
@@ -1070,7 +1081,7 @@ def w_batch(contract: WebContract, body, *, limit: int | None = 200):
     raw_ids = [asset_id for group in groups for asset_id in group] if groups else body.get("ids")
     if not isinstance(raw_ids, list):
         raise TypeError("ids must be a list")
-    ids = list(dict.fromkeys(int(item) for item in raw_ids))
+    ids = list(dict.fromkeys(personal_id(item) for item in raw_ids))
     if not ids or (limit is not None and len(ids) > limit):
         raise ValueError("batch requires 1 to 200 assets")
     operation = body.get("operation")
@@ -1100,6 +1111,7 @@ def w_batch(contract: WebContract, body, *, limit: int | None = 200):
                     purge_outcome, valid_ids = _batch_purge(contract, ids)
                 else:
                     with contract.write_transaction() as connection:
+                        connection.execute("BEGIN IMMEDIATE")
                         found = connection.execute(
                             f"SELECT id,path,snapshot_path,disposal,disposal_reason,location FROM asset WHERE id IN ({marks})", ids,
                         ).fetchall()
@@ -1135,6 +1147,18 @@ def _write_batch_operation(connection, operation: str, found, valid_ids: list[in
                            groups, previous, region_value, disposal_reason) -> dict:
     """在写事务里按操作写入选中的行，返回撤销要用的状态回执。"""
     now = time.time()
+    if module := native_stream.extension():
+        if operation in REVERTS:
+            module.edit_revert(connection, DEFAULT_PROFILE_ID, operation.removeprefix("revert-"), previous)
+            return {}
+        if operation in {"like", "later", "seen"}:
+            previous = module.edit_mark(connection, DEFAULT_PROFILE_ID, operation, valid_ids, json.dumps(valid_ids), now)
+            return {"previous": previous}
+        if operation in {"restore", "dispose"}:
+            module.edit_recycle(connection, json.dumps(valid_ids), operation == "restore", now, disposal_reason)
+            if operation == "restore":
+                return {"restored_reasons": {str(row["id"]): row["disposal_reason"] for row in found}}
+            return {}
     state_receipt = _snapshot_marks(connection, operation, valid_ids)
     if operation in REVERTS:
         _write_revert(connection, operation, previous)

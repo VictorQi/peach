@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:278a86617678 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:a77780d8d616 -->
 
 # Peach Native migration matrix
 
@@ -30,7 +30,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 4 | `jobs` | Control and recover background jobs | 10 / 0 | folders | Original UI verified |
 | 4 | `scan` | Scan incrementally and reconnect moved files | 5 / 0 | jobs | Original UI verified |
 | 4 | `personal` | Edit playlists, queue and search preferences | 5 / 0 | jobs, lists | Original UI verified |
-| 4 | `edit` | Protect manual edits, tags and cover crops | 18 / 2 | scan | Pending analysis |
+| 4 | `edit` | Protect manual edits, tags and cover crops | 18 / 2 | scan | Original UI verified |
 | 4 | `cleanup` | Review duplicates and restore discarded files | 18 / 4 | edit, personal | Pending analysis |
 | 4 | `organize` | Preview, apply and roll back file organization | 5 / 0 | cleanup | Pending analysis |
 | 4 | `repair` | Repair a damaged media file | 2 / 0 | organize | Pending analysis |
@@ -149,3 +149,7 @@ Python retains the mount subprocess, identity observations, platform path normal
 The original detail, list and queue controls persist watch-later, likes and notes, creation, additions, removal, renaming, order, resume and deletion. Rust `peach-personal` reads scoped members in the existing write transaction, enforces the total limit after deduplication, and compacts ranks through vacant positions without replacing addition times. Favorites, saved filters and shared search history keep their original scopes.
 
 The transitional Python host owns login, command types, local profile selection, online tag lookup, URL validation, settings serialization and commit. A request runs one implementation. Drain writes before reverting. No schema changes.
+
+## Manual edits, covers and profile merges
+
+`peach-edit` handles ownership, revision checks, manual cast and tag decisions, roster and batch marks, relationship transfers and redirects on the original SQLite connection. Tag paging, duplicate selection and assignment conflicts use the existing vocabulary. React returns the reviewed selection on confirmation. Changed relationships return 409. Legacy direct calls without a preview token remain compatible. A merge savepoint protects earlier work in the same transaction on late failure. `peach-picture` decodes and crops supported manual covers. Originals, portrait and attribution publish or roll back together. Python still handles HTTP, SQLite connections and backups, existing Unicode and source vocabulary, subscription and preference hooks, file locking and publication, other image formats, validation and atomic storage of source settings. Remote lookups remain in the collection phase.

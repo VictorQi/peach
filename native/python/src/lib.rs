@@ -2,16 +2,19 @@
 mod catalog;
 mod detail;
 mod directory;
+mod edit;
 mod entity;
 mod jobs;
 mod lists;
 mod personal;
 mod player;
+mod relations;
 mod resume;
 mod roots;
 mod scan;
 mod search;
 mod stats;
+mod tags;
 mod taste;
 mod timeline;
 mod versions;
@@ -309,6 +312,8 @@ impl CaptionRules {
     }
 }
 
+type EncodedCover = (Vec<u8>, (u32, u32));
+
 #[pymodule]
 mod _peach_native {
     #[pymodule_export]
@@ -361,6 +366,20 @@ mod _peach_native {
     use super::directory::directory_plan;
     #[pymodule_export]
     use super::directory::directory_rule;
+    #[pymodule_export]
+    use super::edit::edit_command;
+    #[pymodule_export]
+    use super::edit::edit_fields;
+    #[pymodule_export]
+    use super::edit::edit_performer;
+    #[pymodule_export]
+    use super::edit::edit_restore;
+    #[pymodule_export]
+    use super::edit::edit_revision;
+    #[pymodule_export]
+    use super::edit::edit_tag;
+    #[pymodule_export]
+    use super::edit::edit_text;
     #[pymodule_export]
     use super::entity::entity_index;
     #[pymodule_export]
@@ -452,6 +471,24 @@ mod _peach_native {
     #[pymodule_export]
     use super::player::vlc_snapshot;
     #[pymodule_export]
+    use super::relations::edit_disposal;
+    #[pymodule_export]
+    use super::relations::edit_mark;
+    #[pymodule_export]
+    use super::relations::edit_membership;
+    #[pymodule_export]
+    use super::relations::edit_merge_relations;
+    #[pymodule_export]
+    use super::relations::edit_quality;
+    #[pymodule_export]
+    use super::relations::edit_recycle;
+    #[pymodule_export]
+    use super::relations::edit_redirect;
+    #[pymodule_export]
+    use super::relations::edit_revert;
+    #[pymodule_export]
+    use super::relations::edit_roster;
+    #[pymodule_export]
     use super::resume::MemoryPatch;
     #[pymodule_export]
     use super::resume::play_start;
@@ -513,6 +550,14 @@ mod _peach_native {
     use super::stats::stats_playback;
     #[pymodule_export]
     use super::stats::stats_storage;
+    #[pymodule_export]
+    use super::tags::edit_online_tags;
+    #[pymodule_export]
+    use super::tags::edit_sources;
+    #[pymodule_export]
+    use super::tags::edit_tag_merges;
+    #[pymodule_export]
+    use super::tags::edit_tag_page;
     #[pymodule_export]
     use super::taste::taste_dashboard;
     #[pymodule_export]
@@ -749,6 +794,19 @@ mod _peach_native {
     #[pyfunction]
     fn clamp_box(width: u32, height: u32, edges: [f64; 4]) -> Option<[u32; 4]> {
         peach_picture::clamp_box(width, height, edges)
+    }
+
+    #[pyfunction]
+    fn user_cover(py: Python<'_>, data: PyBackedBytes) -> PyResult<Option<super::EncodedCover>> {
+        py.detach(move || peach_picture::user_cover(&data))
+            .map(|value| value.map(|image| (image.data, (image.width, image.height))))
+            .map_err(|err| {
+                PyValueError::new_err(match err.kind() {
+                    std::io::ErrorKind::FileTooLarge => "errors.itemCover.tooLarge",
+                    std::io::ErrorKind::InvalidInput => "errors.itemCover.tooSmall",
+                    _ => "errors.itemCover.unreadable",
+                })
+            })
     }
 
     #[pyfunction]

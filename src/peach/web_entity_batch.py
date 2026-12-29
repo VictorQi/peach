@@ -5,9 +5,12 @@
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 
-from . import entities, feeds
+from . import entities, feeds, native_stream
+from .personal_records import being_purged
 from .web_entity_deletion import ROSTER_KINDS, deletion_plan, delete_profiles
 from .user_messages import UserValueError
 from .web_entity import ROSTER_HIDDEN_KEY as HIDDEN_KEY, roster_hidden, scope_predicate
@@ -48,6 +51,8 @@ def _entities(connection, ids: list[int], kinds: frozenset[str]) -> list[dict]:
 def _hide(connection, rows, hidden: bool) -> list[int]:
     changed = []
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if module := native_stream.extension():
+        return module.edit_roster(connection, json.dumps([row["id"] for row in rows]), HIDDEN_KEY, hidden, stamp)
     for row in rows:
         current = connection.execute(
             f"SELECT {roster_hidden('e')} FROM entity e WHERE e.id=?", (row["id"],)).fetchone()[0]
@@ -94,7 +99,11 @@ def _content_ids(connection, rows) -> list[int]:
 def _set_disposal(connection, ids: list[int], trash: bool) -> list[int]:
     """把这批作品移进或移出回收站，只动处于相反状态的那几份。"""
     changed = []
+    if not trash and being_purged(ids):
+        raise UserValueError("errors.webBatch.purgingCannotRestore")
     now = time.time()
+    if module := native_stream.extension():
+        return module.edit_disposal(connection, json.dumps(ids), trash, now)
     for start in range(0, len(ids), 500):
         chunk = ids[start:start + 500]
         marks = ",".join("?" for _ in chunk)
@@ -112,13 +121,23 @@ def _set_disposal(connection, ids: list[int], trash: bool) -> list[int]:
     return sorted(changed)
 
 
+def _trash_plan(connection, rows):
+    assets = _content_ids(connection, rows)
+    signature = hashlib.sha256(json.dumps(rows, sort_keys=True).encode())
+    for row in connection.execute(
+            "SELECT id,mutation_revision,path FROM asset WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
+            (json.dumps(assets),)):
+        signature.update(json.dumps(tuple(row)).encode())
+    return assets, signature.hexdigest()
+
+
 def q_entity_batch_plan(contract, args) -> dict:
     """确认弹窗中的资料和作品范围，资料删除同时返回计划凭据。"""
     values = str(args.get("ids") or "").split(",")
-    if args.get("operation") == "delete" and not all(value.isdecimal() for value in values):
+    if not all(value.isdecimal() and len(value) <= 19 for value in values):
         raise UserValueError("api.entityBatch.selectionInvalid")
-    ids = _ids([int(value) for value in values if value.isdecimal()])
-    with contract.read_connection() as connection:
+    ids = _ids([int(value) for value in values])
+    with contract.catalog_snapshot() as connection:
         if args.get("operation") == "delete":
             if len(ids) > LIMIT:
                 raise UserValueError("api.entityBatch.selectionInvalid")
@@ -127,14 +146,14 @@ def q_entity_batch_plan(contract, args) -> dict:
                     "shared": plan["shared"], "token": plan["token"],
                     "names": [row["canonical_name"] for row in plan["entities"]]}
         rows = _entities(connection, ids, CONTENT_KINDS)
-        assets = _content_ids(connection, rows)
-    return {"entity_ids": [row["id"] for row in rows], "assets": len(assets)}
+        assets, token = _trash_plan(connection, rows)
+    return {"entity_ids": [row["id"] for row in rows], "assets": len(assets), "token": token}
 
 
 def w_entity_batch(contract, body) -> dict:
     """名册多选的写入键。`trash` 与 `restore` 的回执与撤销按作品 id 走，其余按实体 id 走。"""
     operation = body.get("operation")
-    if operation not in OPERATIONS:
+    if not isinstance(operation, str) or operation not in OPERATIONS:
         raise UserValueError("api.entityBatch.operationInvalid")
     if operation == "delete":
         ids = _ids(body.get("entity_ids"))
@@ -144,6 +163,7 @@ def w_entity_batch(contract, body) -> dict:
     sources: list[int] = []
     skipped: list[dict] = []
     with contract.write_transaction() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         if operation == "restore":
             changed = _set_disposal(connection, _ids(body.get("asset_ids")), False)
             result = {"asset_ids": changed}
@@ -158,7 +178,10 @@ def w_entity_batch(contract, body) -> dict:
                 result = {"entity_ids": _hide(connection, rows, operation == "hide")}
             else:
                 rows = _entities(connection, ids, CONTENT_KINDS)
-                result = {"asset_ids": _set_disposal(connection, _content_ids(connection, rows), True)}
+                assets, token = _trash_plan(connection, rows)
+                if "token" in body and body["token"] != token:
+                    raise UserValueError("errors.catalogMembership.planChanged", status_code=409)
+                result = {"asset_ids": _set_disposal(connection, assets, True)}
     contract.cache_bust()
     if sources:
         from .web_feeds import fetch_new_sources

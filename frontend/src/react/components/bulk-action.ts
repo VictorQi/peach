@@ -10,6 +10,8 @@ export type BulkUndo = () => Promise<void>;
 
 /** 确认弹窗的标题与正文。正文写范围（N 项）、做什么、保留什么；能否恢复由 `reversal` 补。 */
 export interface BulkConfirm {
+  /** 当前弹窗的预览凭据，避免同一动作的多个确认窗口相互覆盖。 */
+  token?: string;
   title: string;
   body: string;
   confirmLabel?: string;
@@ -30,7 +32,7 @@ export interface BulkAction<T> {
   /** 弹窗文案；要先向服务端要一份清单（删除计划、预览）时可以是异步的，拒绝就不弹窗。 */
   confirm(items: readonly T[]): BulkConfirm | Promise<BulkConfirm> | 'use-undo';
   /** 写入；`reversal` 为 `undo` 时必须交回撤销函数。 */
-  run(items: readonly T[], choice?: string): Promise<BulkUndo | void>;
+  run(items: readonly T[], choice?: string, token?: string): Promise<BulkUndo | void>;
   /** 过去时回执；交回空串时不发（后台任务的结论由任务自己的回执说）。 */
   receipt(items: readonly T[], result: { undo?: BulkUndo }): string;
 }
@@ -64,14 +66,15 @@ export async function runBulkAction<T>(action: BulkAction<T>, items: readonly T[
   assertBulkAction(action as Partial<BulkAction<unknown>>);
   if (!items.length) return false;
   let undo: BulkUndo | undefined;
+  const confirm = await action.confirm(items);
   const run = async (choice?: string) => {
-    const result = await action.run(items, choice);
+    const result = confirm !== 'use-undo' && confirm.token !== undefined
+      ? await action.run(items, choice, confirm.token) : await action.run(items, choice);
     if (action.reversal === 'undo') {
       if (typeof result !== 'function') throw new Error(`bulk action ${action.key} returned no undo`);
       undo = result;
     }
   };
-  const confirm = await action.confirm(items);
   if (confirm === 'use-undo') {
     if (action.reversal !== 'undo' || action.danger || action.holdToConfirm) {
       throw new Error(`bulk action ${action.key} requires confirmation`);

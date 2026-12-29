@@ -204,7 +204,7 @@ def w_preference(contract: ActivityContract, body):
 
 def w_quality_goal(contract: ActivityContract, body):
     contract.cache_bust()
-    aid = int(body["id"])
+    aid = personal_id(body["id"])
     wanted = 1 if bool(body.get("wanted")) else 0
     reason = body.get("reason", "")
     if not isinstance(reason, str):
@@ -212,9 +212,12 @@ def w_quality_goal(contract: ActivityContract, body):
     if len(reason) > 500:
         raise ValueError("reason is limited to 500 characters")
     with contract.write_transaction() as connection:
+        begin_profile_edit(connection)
         if not connection.execute("SELECT 1 FROM asset WHERE id=?", (aid,)).fetchone():
             raise ValueError("asset not found")
-        if not wanted:
+        if module := native_stream.extension():
+            module.edit_quality(connection, DEFAULT_PROFILE_ID, aid, bool(wanted), reason)
+        elif not wanted:
             connection.execute(
                 "DELETE FROM asset_quality_goal WHERE profile_id=? AND asset_id=?",
                 (DEFAULT_PROFILE_ID, aid),

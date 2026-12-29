@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from . import entity_profile_corrections, tag_management
+from . import entity_profile_corrections, native_stream, tag_management
 from .catalog_rules import current_tags
 from .catalog_vocabulary import is_performer_marker
 from .entities import USER_ALIAS_SOURCE, normalize_entity_name, prefer_entity_name
@@ -39,7 +39,7 @@ def _kind(body, kinds=KINDS):
 
 def _ids(body, field):
     ids = body.get(field, [])
-    if not isinstance(ids, list) or len(ids) > 2000 or any(type(value) is not int or value <= 0 for value in ids):
+    if not isinstance(ids, list) or len(ids) > 2000 or any(type(value) is not int or not 0 < value < 2**63 for value in ids):
         raise UserValueError("errors.catalogMembership.selectionInvalid")
     return sorted(set(ids))
 
@@ -164,6 +164,27 @@ def _edit_profile(contract, connection, kind, body):
     return {"ok": True, "id": entity_id, "name": name}
 
 
+def _membership_changes(rows, entity_ids, linked, names):
+    if module := native_stream.extension():
+        return module.edit_membership(rows, entity_ids, linked, names)
+    changes = {}
+    conflicts = 0
+    if names is not None:
+        entity_id, = entity_ids
+        competing = {asset_id for asset_id, linked_id in linked if linked_id != entity_id}
+        for asset_id, current in rows:
+            if asset_id in competing or (current is not None and current not in names):
+                conflicts += 1
+            elif (asset_id, entity_id) not in linked or current is None:
+                changes[asset_id] = [entity_id]
+    else:
+        for asset_id, _ in rows:
+            missing = [entity_id for entity_id in entity_ids if (asset_id, entity_id) not in linked]
+            if missing:
+                changes[asset_id] = missing
+    return changes, conflicts
+
+
 def _plan(connection, kind, body, scope, params):
     entity_ids = _ids(body, "entity_ids")
     asset_ids = _ids(body, "asset_ids")
@@ -193,24 +214,16 @@ def _plan(connection, kind, body, scope, params):
             "WHERE ae.role=? AND ae.asset_id IN (SELECT value FROM json_each(?)) "
             f"AND (? OR ae.entity_id IN (SELECT value FROM json_each(?))) {hidden_tag}",
             (kind, json.dumps(list(revisions)), kind in ENTITY_FIELDS, json.dumps(entity_ids)))}
-    changes = {}
-    conflicts = 0
+    names = None
     if kind in ENTITY_FIELDS:
         entity_id, name = next(iter(entities.items()))
         names = {normalize_entity_name(name)}
         names.update(row[0] for row in connection.execute("SELECT normalized_alias FROM entity_alias WHERE entity_id=?", (entity_id,)))
-        competing = {asset_id for asset_id, linked_id in linked if linked_id != entity_id}
-        for asset_id, _, studio, series in rows:
-            current = studio if kind == "studio" else series
-            if asset_id in competing or (current and normalize_entity_name(current) not in names):
-                conflicts += 1
-            elif (asset_id, entity_id) not in linked or not current:
-                changes[asset_id] = [entity_id]
+        index = 2 if kind == "studio" else 3
+        selected = [(row[0], normalize_entity_name(row[index]) if row[index] else None) for row in rows]
     else:
-        for asset_id in revisions:
-            missing = [entity_id for entity_id in entity_ids if (asset_id, entity_id) not in linked]
-            if missing:
-                changes[asset_id] = missing
+        selected = [(asset_id, None) for asset_id in revisions]
+    changes, conflicts = _membership_changes(selected, entity_ids, linked, names)
     fingerprint = json.dumps((kind, entities, revisions, changes, conflicts)).encode()
     return {
         "token": hashlib.sha256(fingerprint).hexdigest(),
@@ -222,7 +235,7 @@ def _plan(connection, kind, body, scope, params):
 def w_catalog_membership_preview(contract, body):
     kind = _kind(body)
     scope, params = _folder_scope(contract, body)
-    with contract.read_connection() as connection:
+    with contract.catalog_snapshot() as connection:
         plan, _, _ = _plan(connection, kind, body, scope, params)
     return plan
 

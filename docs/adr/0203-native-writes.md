@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0203-native-writes.md sha256:50abf4363c8f -->
+<!-- translated-from: docs/zh-CN/adr/0203-native-writes.md sha256:dff7372ca701 -->
 
 # ADR-0203 Keep configuration publication and job writes with the existing owners
 
@@ -33,3 +33,7 @@ Python retains the mount subprocess, identity observations, platform path normal
 The original detail, list and queue controls persist watch-later, likes and notes, creation, additions, removal, renaming, order, resume and deletion. Rust `peach-personal` reads scoped members in the existing write transaction, enforces the total limit after deduplication, and compacts ranks through vacant positions without replacing addition times. Favorites, saved filters and shared search history keep their original scopes.
 
 The transitional Python host owns login, command types, local profile selection, online tag lookup, URL validation, settings serialization and commit. A request runs one implementation. Drain writes before reverting. No schema changes.
+
+## Manual edits, covers and profile merges
+
+`peach-edit` handles ownership, revision checks, manual cast and tag decisions, roster and batch marks, relationship transfers and redirects on the original SQLite connection. Tag paging, duplicate selection and assignment conflicts use the existing vocabulary. React returns the reviewed selection on confirmation. Changed relationships return 409. Legacy direct calls without a preview token remain compatible. A merge savepoint protects earlier work in the same transaction on late failure. `peach-picture` decodes and crops supported manual covers. Originals, portrait and attribution publish or roll back together. Python still handles HTTP, SQLite connections and backups, existing Unicode and source vocabulary, subscription and preference hooks, file locking and publication, other image formats, validation and atomic storage of source settings. Remote lookups remain in the collection phase.

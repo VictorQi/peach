@@ -145,6 +145,7 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 & .\scripts\test.ps1 -Focus test_native_jobs,test_task_runs,test_task_control,test_task_center_integration,test_followups,test_update_tasks,test_downloads_retry
 & .\scripts\test.ps1 -Focus test_native_scan,test_scan,test_record_rehome,test_processing_inventory,test_processing_traffic,test_media_probe,test_media_io
 & .\scripts\test.ps1 -Focus test_native_personal,test_native_lists,test_web_library_shortcuts,test_interaction
+& .\scripts\test.ps1 -Focus test_native_edit,test_native_user_cover,test_native_relations,test_native_tags
 ```
 
 `test_native_stream` 在临时目录构建调试扩展，与原实现逐字节核对普通文件、虚拟 MP4、SMB 区间和 STRM 文本。并发用例占满送流线程，再取消同样数量的排队请求，核验文件打开次数和清理。Windows 原播放器用例加载发布扩展，验证音轨解码、全屏、字幕、拖动、续播、关闭和句柄释放。开发时可在已同步的 Windows 环境执行 `& .\scripts\build_native_media.ps1 -TargetDirectory target` 同时构建两个原生组件。
@@ -180,6 +181,8 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 `test_native_scan` 在两份临时账本中对照中断和恢复、单文件登记、1,024 个伴随文件名和 512 组时长候选。注入凭据写入与撤回失败。原页面执行全量、改名和移回后两次增量，核对三个任务与一条影片记录，用手工标题搜到新文件并播放。
 
 `test_native_personal` 回放 96 次有种子的列表操作，验证跨用户、并发、稀疏排序、超限和事务失败。原页面保存稍后观看、喜欢理由、两部影片、重排与筛选，重启后再次打开并核对账本。
+
+`test_native_edit`、`test_native_user_cover`、`test_native_relations` 和 `test_native_tags` 对照原库字段保护、过期版本、封面失败恢复、同数量换片、旧 ID、深层厂牌、任务期间标签快照及撤销。临时原页面编辑并恢复封面，重启后仅交回标题，再从档案页确认归并，核对合并备份与外键。
 
 源码运行前执行 `cargo build --release --locked -p peach-media --target-dir target`，扫描入口会使用 `target/release` 下的程序。Windows 打包入口调用 `scripts/build_native_media.ps1`，核对程序与目标依赖许可后放入 `tools/native`。定向验证不签发交付记录。流程与剩余 Python 依赖见[迁移矩阵](NATIVE_MIGRATION.md)。
 

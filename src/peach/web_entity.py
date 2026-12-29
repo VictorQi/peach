@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -35,6 +36,7 @@ from .entities import (
 from .field_owners import write_owned_fields
 from .migrations import sqlite_backup
 from .social_links import ARCHIVE_HOSTS, is_archive
+from .profiles import personal_id
 from .user_messages import UserValueError
 from .media_sources import cost_for
 from .web_catalog import (
@@ -1531,11 +1533,32 @@ MERGE_ALIAS_SOURCE = "user:identity-merge"
 MERGE_FLAT_OWNER = "user:entity-merge"
 
 
+def _merge_token(connection, left, right):
+    """只比较将要合并的档案和它们的关系，同数量换片也要重新确认。"""
+    pair = tuple(sorted((left, right)))
+    digest = hashlib.sha256()
+    for query in (
+        "SELECT id,kind,canonical_name,metadata_json FROM entity WHERE id IN (?1,?2) ORDER BY id",
+        "SELECT entity_id,alias,source FROM entity_alias WHERE entity_id IN (?1,?2) ORDER BY 1,2,3",
+        "SELECT ae.entity_id,ae.asset_id,ae.role,ae.source,a.mutation_revision,a.disposal "
+        "FROM asset_entity ae JOIN asset a ON a.id=ae.asset_id WHERE ae.entity_id IN (?1,?2) ORDER BY 1,2,3,4",
+        "SELECT member_id,agency_id,source FROM entity_membership WHERE member_id IN (?1,?2) "
+        "OR agency_id IN (?1,?2) ORDER BY 1,2,3",
+        "SELECT label_id,maker_id,source FROM label_maker WHERE label_id IN (?1,?2) "
+        "OR maker_id IN (?1,?2) ORDER BY 1,2,3",
+    ):
+        digest.update(b"\n")
+        for row in connection.execute(query, pair):
+            digest.update(json.dumps(tuple(row)).encode())
+    return digest.hexdigest()
+
+
 def _merge_pair(connection, kind: str, current: tuple[int, str], other: tuple[int, str], alias: str) -> dict:
     """撞名或直接合并时给界面的双方：名字与直接作品数，界面据此说明保留哪一份。"""
     return {
         "kind": kind,
         "alias": alias,
+        "token": _merge_token(connection, current[0], other[0]),
         "current": {"id": current[0], "canonical_name": current[1], "works": _direct_work_count(connection, current[0])},
         "other": {"id": other[0], "canonical_name": other[1], "works": _direct_work_count(connection, other[0])},
     }
@@ -1620,6 +1643,7 @@ def w_entity_alias(contract: WebContract, body):
     if not alias_key:
         raise ValueError("alias is required")
     with contract.write_transaction() as c:
+        c.execute("BEGIN IMMEDIATE")
         row = resolve_entity(c, kind, name)
         if not row:
             raise ValueError("entity not found")
@@ -1671,12 +1695,12 @@ def q_entity_merge(contract: WebContract, args):
     if kind not in MERGE_KINDS:
         raise ValueError("kind must be a mergeable entity kind")
     try:
-        current_id, other_id = int(args.get("id")), int(args.get("other"))
+        current_id, other_id = personal_id(args.get("id")), personal_id(args.get("other"))
     except (TypeError, ValueError) as exc:
         raise ValueError("id and other are required") from exc
     if current_id == other_id:
         raise ValueError("cannot merge a profile into itself")
-    with contract.read_connection() as c:
+    with contract.catalog_snapshot() as c:
         names = {int(row[0]): str(row[2]) for row in c.execute(
             "SELECT id,kind,canonical_name FROM entity WHERE id IN (?,?) AND kind=?",
             (current_id, other_id, kind))}
@@ -1712,12 +1736,10 @@ def w_entity_merge(contract: WebContract, body):
     if kind not in MERGE_KINDS:
         raise ValueError("kind must be a mergeable entity kind")
     try:
-        target_id = int(body.get("target_id"))
-        source_id = int(body.get("source_id"))
+        target_id = personal_id(body.get("target_id"))
+        source_id = personal_id(body.get("source_id"))
     except (TypeError, ValueError) as exc:
         raise ValueError("target_id and source_id are required") from exc
-    if target_id <= 0 or source_id <= 0:
-        raise ValueError("target_id and source_id are required")
     if source_id == target_id:
         raise ValueError("cannot merge a profile into itself")
 
@@ -1735,6 +1757,8 @@ def w_entity_merge(contract: WebContract, body):
             raise ValueError("entity not found")
         if str(target["kind"]) != kind or str(source["kind"]) != kind:
             raise ValueError("only entities of the same kind can be merged")
+        if "token" in body and body["token"] != _merge_token(connection, target_id, source_id):
+            raise UserValueError("errors.catalogMembership.planChanged", status_code=409)
         source_names = _entity_identity_names(connection, source_id)
         third_party = _third_party_names(
             connection, kind, target_id, source_id, source_names)
@@ -1800,6 +1824,7 @@ def w_entity_name(contract: WebContract, body):
     if not chosen:
         raise ValueError("canonical is required")
     with contract.write_transaction() as c:
+        c.execute("BEGIN IMMEDIATE")
         row = resolve_entity(c, kind, name)
         if not row:
             raise ValueError("entity not found")
