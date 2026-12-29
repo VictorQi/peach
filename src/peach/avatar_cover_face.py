@@ -189,10 +189,21 @@ def face_square(record: dict | None, width: int, height: int) -> tuple[int, int,
     「这张封面截出来的样子」就不是批处理真会装上去的那一块。记录里的 `px` 对不上这张
     图时不用它——封面会被更大的那张原子替换，旧记录的脸心落在新图上是一块错位的区域。
     """
-    detail = (record or {}).get("face")
-    px = (record or {}).get("px") or [0, 0]
+    from . import native_stream
+
+    if not isinstance(record, dict) or not (0 < width < 2**32 and 0 < height < 2**32):
+        return None
+    detail, px = record.get("face"), record.get("px")
+    if not isinstance(detail, dict) or not isinstance(px, (list, tuple)) or list(px) != [width, height]:
+        return None
+    coords = (detail.get("cx"), detail.get("cy"), detail.get("w"))
+    if not all(type(v) in (int, float) and 0 <= v <= 1 for v in coords):
+        return None
+    module = native_stream.extension()
+    if module is not None:
+        return module.avatar_square(width, height, *coords, FACE_SPAN)
     face_px = face_px_width(record)
-    if not isinstance(detail, dict) or face_px <= 0 or list(px) != [width, height]:
+    if face_px <= 0:
         return None
     side = max(1, min(round(face_px * FACE_SPAN), width, height))
     left = round(float(detail["cx"]) * width - side / 2)

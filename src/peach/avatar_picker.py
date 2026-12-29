@@ -269,22 +269,27 @@ def name_chain(connection: sqlite3.Connection, entity_id: int) -> list[str]:
     里各是另外几个人，图库只命中一张时补头像不比脸就装。规范名本身短的照查，别名只是它
     换了字形的（`美优` 的 `美優`）也照查，两者在图库里本来就是同一个人的两个键。
     """
-    names: list[str] = []
     row = connection.execute("SELECT canonical_name FROM entity WHERE id=?",
                              (int(entity_id),)).fetchone()
     canonical = str(row[0]) if row and row[0] else ""
-    if canonical:
-        names.append(canonical)
-    same_as_canonical = fold_glyphs(gfriends.normalized(canonical))
-    names += [str(alias) for (alias,) in connection.execute(
-        "SELECT alias FROM entity_alias WHERE entity_id=?", (int(entity_id),))
-        if alias and (not is_short_single_name(str(alias))
-                      or fold_glyphs(gfriends.normalized(str(alias))) == same_as_canonical)]
+    from . import native_stream
+
+    candidates = [canonical] if canonical else []
+    candidates.extend(str(alias) for (alias,) in connection.execute(
+        "SELECT alias FROM entity_alias WHERE entity_id=?", (int(entity_id),)) if alias)
+    canonical_key = fold_glyphs(gfriends.normalized(canonical))
+    entries = []
+    for name in candidates:
+        key = gfriends.normalized(name)
+        allowed = not is_short_single_name(name) or fold_glyphs(key) == canonical_key
+        entries.append((name, key, allowed))
+    module = native_stream.extension()
+    if module is not None:
+        return module.avatar_names(entries)
     seen: set[str] = set()
     ordered: list[str] = []
-    for name in names:
-        key = gfriends.normalized(name)
-        if key and key not in seen:
+    for name, key, allowed in entries:
+        if allowed and key and key not in seen:
             seen.add(key)
             ordered.append(name)
     return ordered
@@ -309,12 +314,19 @@ def cast_sizes(connection: sqlite3.Connection, entity_id: int) -> dict[str, int]
     番号有几条 asset 行时取人数最多的那一行。
     """
     sizes: dict[str, int] = {}
-    for code, cast in connection.execute(
+    from . import native_stream
+
+    module = native_stream.extension()
+    if module is not None:
+        rows = module.avatar_cast(connection, int(entity_id))
+    else:
+        rows = connection.execute(
             "SELECT a.code,(SELECT count(DISTINCT o.entity_id) FROM asset_entity o"
             " WHERE o.asset_id=a.id AND o.role='performer')"
             " FROM asset a JOIN asset_entity ae ON ae.asset_id=a.id"
-            " WHERE ae.entity_id=? AND ae.role='performer' AND coalesce(a.code,'')<>''",
-            (int(entity_id),)):
+            " WHERE ae.entity_id=? AND ae.role='performer' AND coalesce(a.code,'')<>'' "
+            "AND a.disposal IS NULL AND a.medium='video'", (int(entity_id),))
+    for code, cast in rows:
         key = normalise_code_key(code)
         if key:
             sizes[key] = max(sizes.get(key, 0), int(cast or 0))
@@ -506,7 +518,7 @@ def asset_artwork(connection: sqlite3.Connection, cover_root: Path,
     rows = connection.execute(
         "SELECT a.id,a.code,COALESCE(NULLIF(a.catalog_title,''),a.name),a.snapshot_path "
         "FROM asset_entity ae JOIN asset a ON a.id=ae.asset_id "
-        "WHERE ae.entity_id=? AND a.medium='video' "
+        "WHERE ae.entity_id=? AND a.disposal IS NULL AND a.medium='video' "
         "ORDER BY a.size DESC",
         (int(entity_id),),
     ).fetchall()
@@ -720,6 +732,36 @@ def choices(connection: sqlite3.Connection, providers_root: Path,
     }
 
 
+def _choice_keys(choice: Choice, providers_root: Path, cover_root: Path | None) -> set[str]:
+    body = None
+    if choice.source == "gfriends":
+        category, _, filename = choice.ref.partition(":")[2].partition("/")
+        body = AvatarCandidateCache(providers_root / GFRIENDS_CACHE).lookup(
+            gfriends.image_url(category, filename))
+    elif choice.ref.startswith("sha256:"):
+        body = _object_bytes(providers_root, choice.ref.partition(":")[2])
+    elif choice.source == "asset" and cover_root is not None and choice.ref.endswith(":cover"):
+        # 作品组已核对归属；文件名取列表中真实番号，不从客户端 ref 推断路径。
+        key = artwork_key(int(choice.ref.split(":")[1]), choice.label)
+        path = Path(cover_root) / f"{key}.jpg"
+        try:
+            body = path.read_bytes()
+        except OSError:
+            pass
+    keys = {f"ref:{choice.ref}"}
+    if body is not None:
+        upright = images.upright(body)
+        box = choice.focus
+        if box is None:
+            keys.add(hashlib.sha256(body).hexdigest())
+            size = images.measure_image_size(upright)
+            box = (0, 0, *size) if size else None
+        cut = images.crop_to_box(upright, box) if box else None
+        if cut is not None:
+            keys.add(hashlib.sha256(cut).hexdigest())
+    return keys
+
+
 def _distinct_choices(items: list[Choice], providers_root: Path,
                       cover_root: Path | None) -> list[Choice]:
     """同一张本机图片及其默认裁片共用一格，作品底图仍可进入框选。
@@ -727,35 +769,18 @@ def _distinct_choices(items: list[Choice], providers_root: Path,
     只比缓存字节与同一裁切函数的输出哈希，不联网、不做相似人脸猜测。
     图库的整图框选会重编 JPEG，所以它与来源原图的字节哈希可以不同。
     """
+    from . import native_stream
+
+    module = native_stream.extension()
+    if module is not None:
+        entries = [(list(_choice_keys(item, providers_root, cover_root)), item.source,
+                    item.label, item.detail, item.current, list(item.bases)) for item in items]
+        return [replace(items[index], current=current, bases=tuple(bases), detail=detail)
+                for index, current, bases, detail in module.avatar_groups(entries)]
     groups: list[tuple[Choice, set[str]]] = []
     rank = {"asset": 0, "gfriends": 1, "social": 2, "history": 3}
     for choice in items:
-        body = None
-        if choice.source == "gfriends":
-            category, _, filename = choice.ref.partition(":")[2].partition("/")
-            body = AvatarCandidateCache(providers_root / GFRIENDS_CACHE).lookup(
-                gfriends.image_url(category, filename))
-        elif choice.ref.startswith("sha256:"):
-            body = _object_bytes(providers_root, choice.ref.partition(":")[2])
-        elif choice.source == "asset" and cover_root is not None and choice.ref.endswith(":cover"):
-            # 作品组已核对归属；文件名取列表中真实番号，不从客户端 ref 推断路径。
-            key = artwork_key(int(choice.ref.split(":")[1]), choice.label)
-            path = Path(cover_root) / f"{key}.jpg"
-            try:
-                body = path.read_bytes()
-            except OSError:
-                pass
-        keys = {f"ref:{choice.ref}"}
-        if body is not None:
-            upright = images.upright(body)
-            box = choice.focus
-            if box is None:
-                keys.add(hashlib.sha256(body).hexdigest())
-                size = images.measure_image_size(upright)
-                box = (0, 0, *size) if size else None
-            cut = images.crop_to_box(upright, box) if box else None
-            if cut is not None:
-                keys.add(hashlib.sha256(cut).hexdigest())
+        keys = _choice_keys(choice, providers_root, cover_root)
         overlapping = [index for index, (_, existing) in enumerate(groups) if keys & existing]
         if not overlapping:
             groups.append((choice, keys))
@@ -860,6 +885,23 @@ class ArtworkSource:
     frame: Callable[[int, int], Path | None]
 
 
+def _owned_code(connection: sqlite3.Connection, entity_id: int, asset_id: int) -> str:
+    from . import native_stream
+
+    module = native_stream.extension()
+    if module is not None:
+        code = module.avatar_asset(connection, int(entity_id), asset_id)
+    else:
+        row = connection.execute(
+            "SELECT coalesce(a.code,'') FROM asset_entity ae JOIN asset a ON a.id=ae.asset_id "
+            "WHERE ae.entity_id=? AND ae.asset_id=? AND a.disposal IS NULL AND a.medium='video'",
+            (int(entity_id), asset_id)).fetchone()
+        code = row[0] if row else None
+    if code is None:
+        raise PickerError("errors.avatarPicker.assetNotOwned")
+    return code
+
+
 def _asset_image(ref: str, connection: sqlite3.Connection, entity_id: int,
                  artwork: ArtworkSource | None,
                  version: str | None = None) -> tuple[bytes, dict]:
@@ -877,14 +919,11 @@ def _asset_image(ref: str, connection: sqlite3.Connection, entity_id: int,
         asset_id = int(raw_id)
     except ValueError as error:
         raise PickerError("errors.avatarPicker.choiceUnrecognized") from error
-    row = connection.execute(
-        "SELECT a.code FROM asset_entity ae JOIN asset a ON a.id=ae.asset_id "
-        "WHERE ae.entity_id=? AND ae.asset_id=?",
-        (int(entity_id), asset_id)).fetchone()
-    if row is None:
-        raise PickerError("errors.avatarPicker.assetNotOwned")
+    if not 0 < asset_id < 2**63:
+        raise PickerError("errors.avatarPicker.choiceUnrecognized")
+    code = _owned_code(connection, entity_id, asset_id)
     if what == "cover":
-        key = artwork_key(asset_id, row[0])
+        key = artwork_key(asset_id, code)
         path = (Path(artwork.cover_root) / f"{key}.jpg") if key else None
         missing, unreadable, params = ("errors.avatarPicker.assetCoverNotLocal",
                                        "errors.avatarPicker.assetCoverUnreadable", {})
@@ -903,13 +942,23 @@ def _asset_image(ref: str, connection: sqlite3.Connection, entity_id: int,
         raise PickerError("errors.avatarPicker.choiceUnrecognized")
     if path is None or not Path(path).is_file():
         raise PickerError(missing, params)
+    from .fsutil import cache_paths_safe
+
     try:
+        if not cache_paths_safe(Path(path).absolute()) or Path(path).stat().st_size > MAX_IMAGE_BYTES:
+            raise PickerError(unreadable, params)
         body = Path(path).read_bytes()
     except OSError as error:
         raise PickerError(unreadable, params) from error
+    if len(body) > MAX_IMAGE_BYTES:
+        raise PickerError(unreadable, params)
+    if _owned_code(connection, entity_id, asset_id) != code:
+        raise PickerError("errors.avatarPicker.assetNotOwned")
+    if what == "cover":
+        _check_version(path, version)
     return body, {"source": "avatar picker", "provider": "asset",
                   "external_id": f"{asset_id}:{what}",
-                  "asset_id": asset_id, "asset_code": str(row[0] or ""),
+                  "asset_id": asset_id, "asset_code": code,
                   "identity_verified": False}
 
 

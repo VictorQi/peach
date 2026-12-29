@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:dd8ce836baa4 -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:650dcf82a20d -->
 
 # Testing
 
@@ -153,6 +153,7 @@ The rescan comparison checks all nine crops and their dimensions against OCR rec
 & .\scripts\test.ps1 -Focus test_native_repair
 & .\scripts\test.ps1 -Focus test_native_sidecar
 & .\scripts\test.ps1 -Focus test_native_scrape
+& .\scripts\test.ps1 -Focus test_native_avatarpick
 ```
 
 `test_native_stream` builds a debug extension in a separate output directory and compares regular files, virtual MP4 responses, SMB ranges and STRM text against the original implementation. Its concurrency case occupies every streaming thread, cancels an equal number of queued requests and checks open counts and cleanup. The Windows UI case loads the release extension and verifies audio decoding, fullscreen, subtitles, seeking, resume and handle release. In a synced Windows environment run `& .\scripts\build_native_media.ps1 -TargetDirectory target` to build both native components.
@@ -200,6 +201,8 @@ On Windows, `test_native_playback` starts from search and checks two segments, d
 `test_native_sidecar` compares 105 encoded descriptions and 128 folder combinations. The original collection page runs with and without a release code and verifies posters, pending titles, manual edits and repeat collection after restart.
 
 `test_native_scrape` compares candidate ordering, redirects, limits, retries and cover decisions, including interrupted gallery writes. The original source and detail pages reuse a synthetic cover and two samples after restart without outbound traffic. Provider responses and site marks are fixtures.
+
+`test_native_avatarpick` compares alias conflicts, candidate groups and crop coordinates in isolated ledgers. It injects provenance write failures, reassignment and interrupted alias batches. With `PEACH_FACE_MODELS` set to the verified bundled models, the original page selects the cover and then the fifth tile of a synthetic video. After restart, check the active and historical images and confirm background refresh preserves the manual selection.
 
 For a source checkout, run `cargo build --release --locked -p peach-media --target-dir target`. Scans pick up the binary under `target/release`. The Windows packaging entry calls `scripts/build_native_media.ps1`, checks the binary and target dependency licenses and puts them under `tools/native`. Focused tests do not produce delivery evidence. See the [migration matrix](NATIVE_MIGRATION.md) for behavior and remaining Python dependencies.
 

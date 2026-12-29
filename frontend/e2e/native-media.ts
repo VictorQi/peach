@@ -45,6 +45,8 @@ try {
     assert.equal(response.request().postDataJSON().action, 'resume');
   } else if (action === 'pause-job' || action === 'resume-job') {
     await restartableJob(action === 'pause-job' ? 'pause' : 'resume');
+  } else if (action.startsWith('avatar-')) {
+    await chooseAvatar();
   } else if (action.startsWith('source-')) {
     await sourceCollection();
   } else if (action.startsWith('scan-nfo')) {
@@ -1349,4 +1351,85 @@ async function repairMovie() {
   assert.deepEqual([final.found, final.repaired, final.failed], [1, 1, 0]);
   await page.getByRole('button', { name: '开始修复', exact: true }).waitFor();
   await page.screenshot({ path: join(artifacts, 'repair-done.png') });
+}
+
+async function chooseAvatar() {
+  page.setDefaultTimeout(15_000);
+  await page.goto(new URL('/performers/' + encodeURIComponent('蒼野みら'), page.url()).href);
+  const portrait = page.locator('[data-entity-portrait][data-entity-kind="performer"] img').first();
+  const open = page.locator('[data-avatar-picker] button');
+  await open.waitFor();
+  if (action === 'avatar-reopen') {
+    await portrait.waitFor();
+    assert.ok(await width(portrait) > 0);
+    await page.screenshot({ path: join(artifacts, 'avatar-done.png') });
+  }
+  const listing = page.waitForResponse(r => new URL(r.url()).pathname === '/api/avatar-choices');
+  await open.click();
+  const response = await listing;
+  assert.ok(response.ok(), await response.text());
+  const { entity_id, choices, names } = await response.json();
+  assert.equal(entity_id, 71);
+  assert.ok(names.includes('青野みら') && names.includes('美空あかり'));
+  const choice = choices.find((row: { ref: string }) => row.ref === 'asset:1:cover');
+  assert.ok(choice.version);
+  assert.equal(choice.bases.length, 10);
+  if (action === 'avatar-reopen') {
+    const selected = page.locator('[data-avatar-choice][aria-selected="true"]');
+    await selected.waitFor();
+    assert.equal(await selected.count(), 1);
+    assert.equal(choices[0].current, true);
+    const thumbnails = page.locator('[data-avatar-choice] img');
+    assert.equal(await thumbnails.count(), 3);
+    for (const img of await thumbnails.all()) assert.ok(await width(img) > 0);
+    assert.equal(await width(selected.locator('img')), await width(portrait));
+    await page.screenshot({ path: join(artifacts, 'avatar-history.png'), animations: 'disabled' });
+    return;
+  }
+  const option = page.locator('[data-avatar-choice]').filter({ hasText: 'PCHX-702' });
+  assert.equal(await width(option.locator('img')), 960);
+  await option.click();
+  const save = page.getByRole('button', { name: '用这一块', exact: true });
+  await save.waitFor();
+  await page.locator('[data-crop-preview][style]').waitFor();
+  assert.equal(await page.locator('[data-crop-base]').count(), 10);
+  assert.equal(await page.getByRole('button', { name: '整张使用' }).count(), 0);
+  const cell = action === 'avatar-cell';
+  if (cell) {
+    const response = page.waitForResponse(r => new URL(r.url()).searchParams.get('ref') === 'asset:1:cell4');
+    await page.locator('[data-crop-base]').filter({ hasText: '第 5 格' }).click();
+    assert.ok((await response).ok());
+    await page.locator('[data-crop-preview][style*="cell4"]').waitFor();
+  }
+  const preview = page.locator('[data-crop-preview]');
+  const previewSource = await preview.evaluate(element => getComputedStyle(element).backgroundImage);
+  assert.ok(previewSource.includes('/avatar-choice'), previewSource);
+  await preview.evaluate(async element => {
+    const image = new Image();
+    image.src = getComputedStyle(element).backgroundImage.slice(5, -2);
+    await image.decode();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  });
+  await page.screenshot({ path: join(artifacts, cell ? 'avatar-frame.png' : 'avatar-cover.png'), animations: 'disabled' });
+  const saved = page.waitForResponse(r => new URL(r.url()).pathname === '/api/avatar-pick'
+    && r.request().method() === 'POST');
+  await save.click();
+  const reply = await saved;
+  assert.ok(reply.ok(), await reply.text());
+  const post = reply.request().postDataJSON();
+  assert.equal(post.version, cell ? '' : choice.version);
+  assert.equal(post.ref, cell ? 'asset:1:cell4' : choice.ref);
+  assert.equal(post.id, 71);
+  const { crop } = post;
+  assert.equal(crop.x1 - crop.x0, crop.y1 - crop.y0);
+  const result = await reply.json();
+  assert.equal(result.ok, true);
+  assert.equal(result.width, result.height);
+  assert.equal(result.width, crop.x1 - crop.x0);
+  await save.waitFor({ state: 'hidden' });
+  await page.waitForFunction(expected => {
+    const image = document.querySelector<HTMLImageElement>('[data-entity-portrait][data-entity-kind="performer"] img');
+    return image && image.complete && image.naturalWidth === expected;
+  }, result.width);
+  assert.equal(await width(portrait), result.width);
 }

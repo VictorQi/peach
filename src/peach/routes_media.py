@@ -2008,7 +2008,7 @@ def _picker_entity(state, payload: dict) -> int:
     except (TypeError, ValueError):
         return 0
     # 页面开着时实体被并入别人，换上的图要落到现在那一条名下，不留成孤立文件。
-    return current_entity_id(state, entity_id) if entity_id > 0 else 0
+    return current_entity_id(state, entity_id) if 0 < entity_id < 2**63 else 0
 
 
 def _picker_crop(raw: object) -> object:
@@ -2088,18 +2088,21 @@ async def avatar_pick(request: Request, args: dict[str, str] = Depends(require_a
     state = request.app.state.web_contract
     providers_root, avatar_root = _picker_roots(state)
     payload, body = await _picker_request(request)
-    kind = _picker_kind(str(payload.get("kind") or "performer"))
+    kind = str(payload.get("kind") or "performer")
     ref = str(payload.get("ref") or "")
     version = payload.get("version")
     box = _picker_crop(payload.get("crop"))
+
+    def check_target(entity_id: int) -> None:
+        if kind not in ENTITY_IMAGE_KINDS or entity_id <= 0:
+            raise avatar_picker.PickerError("errors.routesMedia.missingEntityId")
+        with state.read_connection() as connection:
+            if not connection.execute("SELECT 1 FROM entity WHERE id=? AND kind=?", (entity_id, kind)).fetchone():
+                raise avatar_picker.PickerError("errors.routesMedia.missingEntityId")
+
     def confirm():
         entity_id = _picker_entity(state, payload)
-        if entity_id <= 0:
-            raise avatar_picker.PickerError("errors.routesMedia.missingEntityId")
-        if kind in {"studio", "series", "agency"}:
-            with state.read_connection() as connection:
-                if not connection.execute("SELECT 1 FROM entity WHERE id=? AND kind=?", (entity_id, kind)).fetchone():
-                    raise avatar_picker.PickerError("errors.routesMedia.missingEntityId")
+        check_target(entity_id)
         selected = body
         if ref:
             with state.read_connection() as connection:
@@ -2120,6 +2123,7 @@ async def avatar_pick(request: Request, args: dict[str, str] = Depends(require_a
             selected, cropped = avatar_picker.crop(selected, box)
             origin = {**origin, **cropped}
         origin = {**origin, "user_selected": True}
+        check_target(entity_id)
         result = avatar_picker.install(providers_root, avatar_root, kind,
                                        entity_id, selected, origin)
         return entity_id, result

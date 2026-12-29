@@ -129,6 +129,12 @@ def main_face(faces: list[Face], margin: float = SCORE_MARGIN) -> Face | None:
     """
     if not faces:
         return None
+    from . import native_stream
+
+    module = native_stream.extension()
+    if module is not None:
+        index = module.avatar_face([(face.score, face.area) for face in faces], margin)
+        return faces[index] if index is not None else None
     best_score = max(face.score for face in faces)
     strong = [face for face in faces if face.score >= best_score - margin]
     return max(strong, key=lambda face: face.area)

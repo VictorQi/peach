@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod avatarpick;
 mod catalog;
 mod cleanup;
 mod detail;
@@ -323,6 +324,26 @@ type EncodedCover = (Vec<u8>, (u32, u32));
 mod _peach_native {
     #[pymodule_export]
     use super::CaptionRules;
+    #[pymodule_export]
+    use super::avatarpick::alias_plan;
+    #[pymodule_export]
+    use super::avatarpick::alias_write;
+    #[pymodule_export]
+    use super::avatarpick::avatar_asset;
+    #[pymodule_export]
+    use super::avatarpick::avatar_cast;
+    #[pymodule_export]
+    use super::avatarpick::avatar_face;
+    #[pymodule_export]
+    use super::avatarpick::avatar_groups;
+    #[pymodule_export]
+    use super::avatarpick::avatar_model;
+    #[pymodule_export]
+    use super::avatarpick::avatar_names;
+    #[pymodule_export]
+    use super::avatarpick::avatar_replace;
+    #[pymodule_export]
+    use super::avatarpick::avatar_square;
     #[pymodule_export]
     use super::catalog::CatalogPage;
     #[pymodule_export]
