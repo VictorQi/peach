@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:af37ea066fcc -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:95b14c83d7b5 -->
 
 # Peach Native migration matrix
 
@@ -37,7 +37,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `sidecar` | Read local NFO files and sidecar artwork | — | repair | Original UI verified |
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Original UI verified |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
-| 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Contract verified (review, sharing and resource sync, 15 / 18) |
+| 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Pending analysis |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Pending analysis |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
@@ -192,7 +192,7 @@ Python retains custom rules, special identifiers, ledger normalization, source r
 
 On the original review page, defer a creator suggestion, restart, restore it and approve it. The ledger retains one previous decision and both tag projections. `peach-review` deduplicates candidates in source order, checks evidence freshness and classifies each queue once for both counts and cards. Rust checks the video scope, records decisions, genre mappings and field revisions, archives prior decisions and reverts verified writes in the existing transaction. Reverts recheck the decision, field value and owner. Empty scopes, stale revisions and concurrent restores leave no partial writes.
 
-`test_native_review` compares access, responses and independent ledgers for five `/api/review` endpoints, including interrupted writes, repeated approvals, manual edits and restart. Python retains HTTP, authorization, CSV reading, provider and entity rules, image installation, backups, transaction boundaries and the path for builds without the extension. Restoring the previous build requires no schema migration. Upgrade repairs have separate checks.
+`test_native_review` compares access, responses and independent ledgers for five `/api/review` endpoints, including interrupted writes, repeated approvals, manual edits and restart. Python retains HTTP, authorization, CSV reading, provider and entity rules, image installation, backups, transaction boundaries and the path for builds without the extension. Restoring the previous build requires no schema migration.
 
 ## Local name suggestions and sharing previews
 
@@ -205,3 +205,9 @@ Submit a suggested translation from the original profile editor, preview it in s
 The original resource page scans, cancels, then confirms with a sustained press. It removes only the confirmed empty directory and shows the receipt after reload. Ratings, likes and play counts from a missing item can be attached to a selected video and persist after restart. Tests use an isolated mount and a synthetic Windows ledger. [ADR 0087](../adr/0087-vanished-files-keep-personal-records.md) governs active and trashed items.
 
 `peach-cleanup` compares directory listings, distinguishes missing from unreadable entries, checks all profiles, summarizes the selection and validates progress. The write transaction rechecks the current path, source, state, revision and personal history. Replacing a local root invalidates the previous confirmation. Reads have bounded concurrency and the status response omits internal checkpoints. Python retains path translation, file operations, jobs, access control, transactions and cache removal. Restoring the previous build rolls back the implementation. Recovering permanently removed records still requires a backup.
+
+## Repair scope and receipts
+
+The existing settings page supports retry, start, pause, resume and reload. The native reader checks the review file identity on open and reads it in chunks. Tests compare the downloaded bytes with and without gzip. Contract tests cover all 18 endpoints across repairs, reconciliation, sharing and review. The four user paths run against synthetic ledgers through the original UI.
+
+`peach-review` checks task ownership and file versions, schedules retries, selects the scope and projects both task and page status. The ledger receipt and the reset of failed items commit together. Cancelled items remain cancelled. Each code change rechecks the current file name, code and ownership. Only actual changes count towards the receipt and follow-up work. Python retains metadata parsing, custom rules, file locks, backups, execution and receipt publication. Restore the previous build to roll back the implementation. Recover changed data from the pre-repair backup.

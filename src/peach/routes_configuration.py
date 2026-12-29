@@ -1407,12 +1407,15 @@ async def apply_confirmed_repair(item: str, request: Request, _args=Depends(requ
 @router.get('/api/configuration/upgrade-repairs/review')
 def upgrade_repairs_review(request: Request, _args=Depends(require_auth)):
     local_only(request)
+    from .native_stream import read_local_artifact
     service = request.app.state.upgrade_repairs
     path = service.root / 'catalog-review.json'
-    if not path.is_file():
-        raise HTTPException(404, message_fields('api.configuration.noUpgradeReview'))
-    return Response(path.read_bytes(), media_type='application/json',
-                    headers={'Content-Disposition': 'attachment; filename="upgrade-review.json"'})
+    try:
+        report = read_local_artifact(path)
+    except FileNotFoundError:
+        raise HTTPException(404, message_fields('api.configuration.noUpgradeReview')) from None
+    return Response(report, media_type='application/json',
+                    headers={'Content-Disposition': 'attachment; filename="upgrade-review.json"', 'Cache-Control': 'no-store'})
 
 
 @router.post("/api/configuration/docker-update")

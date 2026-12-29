@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 
 pub mod sharing;
 pub mod sql;
+pub mod upgrade;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {

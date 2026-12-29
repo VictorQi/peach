@@ -20,7 +20,7 @@ from .followups import FollowupType, Attempts, attempts_root, register
 from .fsutil import atomic_path, atomic_write_text
 from .jobs import DiskSpaceDenied, JobPaused
 from .migrations import sqlite_backup
-from . import interface_text
+from . import interface_text, native_stream
 from .task_outcomes import joined, part, render, said
 from .task_runs import MAX_FOLLOWUPS, run_error, run_progress
 from .task_stages import stage_code, stage_label
@@ -53,6 +53,9 @@ COOLDOWN_RETRY_SECONDS = 3600
 
 def retry_at(attempts: int, now: float) -> float | None:
     """第 `attempts` 次失败之后什么时候自动重派；超过次数是 None（只等用户重试）。"""
+    if module := native_stream.extension():
+        bounded = max(0, min(attempts, MAX_AUTO_RETRIES + 1))
+        return module.repair_retry_at(bounded, now, (RETRY_BASE_SECONDS, RETRY_CAP_SECONDS, MAX_AUTO_RETRIES))
     if attempts > MAX_AUTO_RETRIES:
         return None
     return now + min(RETRY_BASE_SECONDS * 2 ** max(attempts - 1, 0), RETRY_CAP_SECONDS)
@@ -127,31 +130,48 @@ _ITEM_SQL = {
     'dispatch': 'INSERT INTO ledger_upgrade_item(rule,asset_id,generation,state,run_id,updated_at) '
                 "VALUES(:rule,:asset_id,:generation,'queued',:run_id,:at) ON CONFLICT(rule,asset_id) DO UPDATE SET "
                 "state='queued',generation=excluded.generation,run_id=excluded.run_id,updated_at=excluded.updated_at "
-                'WHERE ledger_upgrade_item.run_id IS NOT excluded.run_id',
+                'WHERE ledger_upgrade_item.run_id IS NOT excluded.run_id '
+                "AND (ledger_upgrade_item.state NOT IN ('done','cancelled','queued') "
+                "OR (ledger_upgrade_item.generation<>excluded.generation AND EXISTS "
+                "(SELECT 1 FROM task_run WHERE id=excluded.run_id AND status IN ('pending','running'))))",
     # 按任务终态结算；补测结果留着。
     'settle': 'INSERT INTO ledger_upgrade_item(rule,asset_id,generation,state,run_id,attempts,retry_at,updated_at) '
               'VALUES(:rule,:asset_id,:generation,:state,:run_id,:attempts,:retry_at,:at) '
               'ON CONFLICT(rule,asset_id) DO UPDATE SET state=excluded.state,generation=excluded.generation,'
               'run_id=excluded.run_id,attempts=excluded.attempts,retry_at=excluded.retry_at,'
-              'updated_at=excluded.updated_at',
+              'updated_at=excluded.updated_at '
+              "WHERE ledger_upgrade_item.state IN ('pending','queued') "
+              "AND (ledger_upgrade_item.run_id IS NULL OR ledger_upgrade_item.run_id IS excluded.run_id) "
+              "AND (ledger_upgrade_item.generation='' OR ledger_upgrade_item.generation=excluded.generation)",
     # 处理器自己的结论：完成、延后。结果并进原有的那份（补测前的尺寸留着）。
     'finish': 'INSERT INTO ledger_upgrade_item(rule,asset_id,generation,state,run_id,retry_at,result_json,updated_at) '
               'VALUES(:rule,:asset_id,:generation,:state,:run_id,:retry_at,:result,:at) '
               'ON CONFLICT(rule,asset_id) DO UPDATE SET state=excluded.state,generation=excluded.generation,'
               'run_id=coalesce(excluded.run_id,ledger_upgrade_item.run_id),retry_at=excluded.retry_at,'
               'result_json=json_patch(ledger_upgrade_item.result_json,excluded.result_json),'
-              'updated_at=excluded.updated_at',
+              'updated_at=excluded.updated_at '
+              "WHERE (ledger_upgrade_item.state='queued' AND ledger_upgrade_item.run_id IS excluded.run_id "
+              "AND ledger_upgrade_item.generation=excluded.generation) "
+              "OR (ledger_upgrade_item.state NOT IN ('queued','cancelled') AND (ledger_upgrade_item.run_id IS NULL "
+              "OR ledger_upgrade_item.run_id IS excluded.run_id OR excluded.run_id IS NULL)) "
+              "OR (ledger_upgrade_item.state<>'queued' AND (ledger_upgrade_item.state<>'cancelled' "
+              "OR ledger_upgrade_item.generation<>excluded.generation) AND EXISTS "
+              "(SELECT 1 FROM task_run WHERE id=excluded.run_id AND status='running'))",
 }
 
 
 def upsert_items(connection, rows, *, mode: str) -> None:
     """写 `ledger_upgrade_item`：升级补修每部片一行的状态，写法见 `_ITEM_SQL`。"""
     at = str(time.time())
-    connection.executemany(_ITEM_SQL[mode], [
+    values = [
         {'rule': row['rule'], 'asset_id': int(row['asset_id']), 'generation': row.get('generation') or '',
          'state': row.get('state', 'pending'), 'run_id': row.get('run_id'), 'attempts': row.get('attempts', 0),
          'retry_at': row.get('retry_at'), 'result': json.dumps(row.get('result') or {}, ensure_ascii=False), 'at': at}
-        for row in rows])
+        for row in rows]
+    if module := native_stream.extension():
+        module.repair_items(connection, mode, values)
+    else:
+        connection.executemany(_ITEM_SQL[mode], values)
 
 
 def item_of(key: str) -> tuple[str, int, str] | None:
@@ -287,7 +307,13 @@ def settled(row, generation: str | None, now: float) -> bool:
     `generation` 给了就只认同一文件世代的结论：文件换过的片子按新文件重做。
     `retry_at` 为空的失败只等用户在「自动修复」里点重试。
     """
-    if row is None or (generation is not None and row['generation'] != generation):
+    if row is None:
+        return False
+    current = generation is None or row['generation'] == generation
+    if module := native_stream.extension():
+        due = row['retry_at'] if current and row['state'] in ('failed', 'deferred') else None
+        return module.repair_settled(row['state'], current, float(due) if due is not None else None, now)
+    if not current:
         return False
     if row['state'] in ('done', 'cancelled', 'queued'):
         return True
@@ -910,8 +936,8 @@ def _catalog_plan(connection, sources: Path, *, catalog: bool = True) -> dict:
     text = metadata_text_repair.collect(connection, sources / 'library-metadata')
     if not catalog:
         return {'codes':[], 'fields':[], 'names':[], 'aliases':[], 'text':text, 'catalog':False}
-    from .catalog_rules import (compile_code_patterns, normalise_code_key, release_code_from_filename,
-                                same_release_code)
+    from .catalog_rules import compile_code_patterns, normalise_code_key, same_release_code
+    from .release_codes import release_code_from_filename
     from .profiles import read_settings
     patterns = compile_code_patterns(read_settings(connection).get('codePatterns'))
     codes = []
@@ -937,16 +963,42 @@ def _catalog_plan(connection, sources: Path, *, catalog: bool = True) -> dict:
             'text': text, 'catalog': True}
 
 
+def _repair_codes(connection, rows):
+    """只修复仍归原扫描记录的编号。回执和之后的任务只计入真正写过的影片。"""
+    from .catalog_rules import compile_code_patterns
+    from .profiles import read_settings
+    from .release_codes import release_code_from_filename
+    if not rows:
+        return []
+    if not connection.in_transaction:
+        connection.execute('BEGIN IMMEDIATE')
+    if module := native_stream.extension():
+        requested = [(row['id'], row['current'], row['target']) for row in rows]
+        eligible = module.repair_codes(connection, requested, SCAN_FILENAME)
+    else:
+        eligible = []
+        for row in rows:
+            current = connection.execute("SELECT code,field_owners,name FROM asset WHERE id=? AND medium='video'",
+                                         (row['id'],)).fetchone()
+            if current and current[0] == row['current'] and owner_of(current[1], 'code') == SCAN_FILENAME:
+                eligible.append((row['id'], row['target'], current[2] or ''))
+    patterns = compile_code_patterns(read_settings(connection).get('codePatterns'))
+    changed = []
+    for asset_id, target, name in eligible:
+        if release_code_from_filename(name, patterns=patterns) != target:
+            continue
+        update = write_owned_fields(connection, [asset_id], {'code': target}, SCAN_FILENAME)
+        if 'code' in update.written:
+            changed.append(asset_id)
+    return changed
+
+
 def _catalog_apply(connection, plan: dict) -> dict:
     if not plan.get('catalog', True):
         return {'codes':0, 'probe_retry':0, **metadata_text_repair.apply(connection, plan['text'])}
     from datetime import datetime, timezone
-    changed = {}
-    for row in plan['codes']:
-        current = connection.execute('SELECT code,field_owners FROM asset WHERE id=?', (row['id'],)).fetchone()
-        if current and current[0] == row['current'] and owner_of(current[1], 'code') == SCAN_FILENAME:
-            write_owned_fields(connection, [row['id']], {'code': row['target']}, SCAN_FILENAME)
-    changed['codes'] = len(plan['codes'])
+    repaired = _repair_codes(connection, plan['codes'])
+    changed = {'codes': len(repaired), '_repaired_codes': repaired}
     changed.update(r18_legacy_repair.apply_rows(connection, plan['fields']))
     stamp = datetime.now(timezone.utc).isoformat()
     names = [row for row in plan['names'] if not _manual_name(connection, row['entity_id'])]
@@ -957,9 +1009,12 @@ def _catalog_apply(connection, plan: dict) -> dict:
                if tuple(row[field] for field in fields) in approved and not is_protected(row['source'])]
     changed.update(composite_alias_repair.apply_rows(connection, aliases))
     changed.update(metadata_text_repair.apply(connection, plan['text']))
-    failed = connection.execute("SELECT id FROM asset WHERE medium='video' AND duration<=0 AND disposal IS NULL").fetchall()
-    connection.execute("UPDATE asset SET duration=NULL WHERE medium='video' AND duration<=0 AND disposal IS NULL")
-    changed['probe_retry'] = len(failed)
+    if module := native_stream.extension():
+        probes = module.repair_probes(connection)
+    else:
+        probes = [row[0] for row in connection.execute(
+            "UPDATE asset SET duration=NULL WHERE medium='video' AND duration<=0 AND disposal IS NULL RETURNING id")]
+    changed.update(probe_retry=len(probes), _probe_ids=probes)
     return changed
 
 
@@ -985,6 +1040,20 @@ def _stale_previews(contract, row):
     return (snapshot is not None and contract.snapshot_root is not None
             and snapshot.is_relative_to(contract.snapshot_root) and not artifact_rules.current(snapshot)
             and not metadata_only(contract.follow_state_root))
+
+
+def _progress_states(receipt, counts, blocked):
+    """区分派发开关和已经派出的后继。后继未结束时不能显示为完成。"""
+    enabled, started = bool(receipt.get('enabled')), bool(receipt.get('scope'))
+    complete, local = bool(receipt.get('dispatch_complete')), bool(receipt.get('local'))
+    if module := native_stream.extension():
+        return module.repair_summary((enabled, started, complete, local, blocked), counts)
+    active, failed, waiting, review = counts
+    tasks = 'failed' if blocked else 'running' if active else 'failed' if failed else (
+        'deferred' if waiting else 'review' if review else 'complete' if complete and local else 'pending')
+    if not enabled and not complete and not (blocked or failed):
+        return ('paused' if active or started else 'idle'), tasks
+    return tasks, tasks
 
 
 class UpgradeRepairs:
@@ -1059,15 +1128,11 @@ class UpgradeRepairs:
         review = int(local.get('review_count', 0)) + len(receipt.get('deferred', []))
         paused = receipt.get('media_paused', {})
         # 只剩延后（挂载读不到、来源冷却、退避中）的报「已延后」：没有东西在跑，也不挡用户点重试。
-        state = 'failed' if self.error or paused else 'running' if active else 'failed' if failed else (
-            'deferred' if waiting else 'review' if review else
-            'complete' if receipt.get('dispatch_complete') and local else 'pending')
+        state, tasks = _progress_states(receipt, (active, failed, waiting, review), bool(self.error or paused))
         items = [{'id': REVISION, **_coded('labels.upgradeRepairs.item.existing', key='label'), 'state': local.get('state', 'pending'),
                   'changed': local.get('changed', {}), 'review_count': review},
-                 {'id': 'background', **_coded('labels.upgradeRepairs.item.background', key='label'), 'state': state,
+                 {'id': 'background', **_coded('labels.upgradeRepairs.item.background', key='label'), 'state': tasks,
                   'pending': active, 'failed': failed, 'deferred': waiting, 'queued': len(queued)}]
-        if not receipt.get('enabled') and not receipt.get('dispatch_complete') and not (self.error or paused or failed):
-            state = 'paused' if active or receipt.get('scope') else 'idle'
         return {'state': state, 'items': items, 'available': self.available,
                 'enabled': bool(receipt.get('enabled')), 'started': bool(receipt.get('scope')), **self._message(paused)}
 
@@ -1087,6 +1152,8 @@ class UpgradeRepairs:
         """
         try:
             with self.contract.database.read_connection() as connection:
+                if module := native_stream.extension():
+                    return module.repair_counts(connection)
                 return {row[0]: row[1] for row in connection.execute(
                     "SELECT CASE WHEN state='failed' AND retry_at IS NULL THEN 'failed' ELSE 'deferred' END,count(*) "
                     "FROM ledger_upgrade_item WHERE state IN ('failed','deferred') GROUP BY 1")}
@@ -1211,8 +1278,6 @@ class UpgradeRepairs:
             with contract.database.read_connection() as connection:
                 plan = _catalog_plan(connection, sources, catalog=prior is None)
                 before = _counts(connection)
-                failed = [row[0] for row in connection.execute(
-                    "SELECT id FROM asset WHERE medium='video' AND duration<=0 AND disposal IS NULL")] if prior is None else []
             atomic_write_text(self.root / 'catalog-review.json', json.dumps(plan, ensure_ascii=False, indent=2))
             backup = self._upgrade_backup()
             review = sum(row['reason'] not in ('already-original', 'already-japanese', 'manual-name')
@@ -1225,6 +1290,8 @@ class UpgradeRepairs:
             with contract.database.write_transaction() as connection:
                 violations = {tuple(row) for row in connection.execute('PRAGMA foreign_key_check')}
                 changed = _catalog_apply(connection, plan)
+                repaired = changed.pop('_repaired_codes', [])
+                failed = changed.pop('_probe_ids', [])
                 garbled = changed.pop(metadata_text_repair.RECEIPT_KEY)
                 if connection.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                     raise UserRuntimeError('errors.upgradeRepairs.integrityFailed')
@@ -1235,7 +1302,7 @@ class UpgradeRepairs:
                            'review_count': review, 'before': before, 'after': after, 'backup': str(backup)},
                            'text_media_ids': plan['text']['asset_ids'],
                            metadata_text_repair.RECEIPT_KEY: garbled,
-                           'media_ids': sorted(set(failed + [row['id'] for row in plan['codes']]
+                           'media_ids': sorted(set(failed + repaired
                                                    + previous.get('media_ids', [])
                                                    + plan['text']['asset_ids'])),
                            'queued': dict(previous.get('queued', {})),
@@ -2128,7 +2195,7 @@ class UpgradeRepairs:
         if authoritative is not None and cached != authoritative:
             atomic_write_text(self.receipt, json.dumps(authoritative, ensure_ascii=False))
 
-    def _save_receipt(self, receipt, items=()):
+    def _save_receipt(self, receipt, items=(), *, retry=False):
         """回执与状态表的行（`items`：`(写法, 行)`）同一事务提交。"""
         with self.contract.database.write_transaction(notify=False) as connection:
             stored = connection.execute('SELECT result_json FROM ledger_upgrade_repair WHERE id=?', (REVISION,)).fetchone()
@@ -2144,6 +2211,12 @@ class UpgradeRepairs:
                         display.pop(field, None)
             for mode, rows in items:
                 upsert_items(connection, rows, mode=mode)
+            if retry:
+                if module := native_stream.extension():
+                    module.repair_retry(connection, str(time.time()))
+                else:
+                    connection.execute("UPDATE ledger_upgrade_item SET state='pending',attempts=0,retry_at=NULL,"
+                                       "updated_at=? WHERE state IN ('failed','deferred')", (str(time.time()),))
             encoded = json.dumps(receipt, ensure_ascii=False)
             connection.execute('UPDATE ledger_upgrade_repair SET result_json=? WHERE id=? AND result_json<>?',
                                (encoded, REVISION, encoded))
@@ -2231,8 +2304,7 @@ class UpgradeRepairs:
         with FileLock(str(self.receipt) + '.lock', timeout=0):
             receipt = _read(self.receipt)
             if action == 'start':
-                if not receipt.get('scope') or (receipt.get('dispatch_complete') and not any(
-                        row['status'] in ('pending', 'running') for row in self._family(receipt))):
+                if self._needs_scope(receipt):
                     receipt['scope'] = self._scope()
                     receipt['dispatch_complete'] = False
                 receipt['scope']['at'] = time.time_ns()
@@ -2246,11 +2318,22 @@ class UpgradeRepairs:
         self.tick()
         return self.snapshot()
 
+    def _needs_scope(self, receipt):
+        started, complete = bool(receipt.get('scope')), bool(receipt.get('dispatch_complete'))
+        active = started and complete and any(row['status'] in ('pending', 'running') for row in self._family(receipt))
+        if module := native_stream.extension():
+            return module.repair_needs_scope(started, complete, active)
+        return not started or complete and not active
+
     def _scope(self):
         from . import seed_followup
         with self.contract.database.read_connection() as connection:
-            asset_max = connection.execute('SELECT coalesce(max(id),0) FROM asset').fetchone()[0]
-            entity_max = connection.execute('SELECT coalesce(max(id),0) FROM entity').fetchone()[0]
+            connection.execute('BEGIN')
+            if module := native_stream.extension():
+                asset_max, entity_max = module.repair_scope(connection)
+            else:
+                asset_max, entity_max = connection.execute(
+                    'SELECT coalesce((SELECT max(id) FROM asset),0),coalesce((SELECT max(id) FROM entity),0)').fetchone()
             seeds = [dict(key=row.key, task_key=row.task_key, label=row.label)
                      for row in seed_followup.plan(connection, since_entity_id=entity_max)]
         return {'asset_max': asset_max, 'entity_max': entity_max, 'seeds': seeds}
@@ -2632,10 +2715,7 @@ class UpgradeRepairs:
             # 先把结束了的键结算进状态表，再把失败与延后一并放回待办：旧版留下、只等用户决定的失败也在这里重派。
             settled_rows = self._settle_queue(receipt) or []
             receipt['dispatch_complete'] = False
-            self._save_receipt(receipt, [('settle', settled_rows)])
-            with self.contract.database.write_transaction(notify=False) as connection:
-                connection.execute("UPDATE ledger_upgrade_item SET state='pending',attempts=0,retry_at=NULL,"
-                                   "updated_at=? WHERE state IN ('failed','deferred')", (str(time.time()),))
+            self._save_receipt(receipt, [('settle', settled_rows)], retry=True)
             self.error, self.error_phrase = '', ''
         from . import task_control
         from .update_tasks import _mutex, state_for

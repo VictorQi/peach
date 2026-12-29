@@ -27,6 +27,7 @@ mod stats;
 mod tags;
 mod taste;
 mod timeline;
+mod upgrade;
 mod versions;
 use peach_read::reader::{Layout, Reader, Stamp};
 use peach_read::{Form, RangeError, parse};
@@ -780,6 +781,26 @@ mod _peach_native {
     use super::timeline::preview_size;
     #[pymodule_export]
     use super::timeline::preview_vtt;
+    #[pymodule_export]
+    use super::upgrade::repair_codes;
+    #[pymodule_export]
+    use super::upgrade::repair_counts;
+    #[pymodule_export]
+    use super::upgrade::repair_items;
+    #[pymodule_export]
+    use super::upgrade::repair_needs_scope;
+    #[pymodule_export]
+    use super::upgrade::repair_probes;
+    #[pymodule_export]
+    use super::upgrade::repair_retry;
+    #[pymodule_export]
+    use super::upgrade::repair_retry_at;
+    #[pymodule_export]
+    use super::upgrade::repair_scope;
+    #[pymodule_export]
+    use super::upgrade::repair_settled;
+    #[pymodule_export]
+    use super::upgrade::repair_summary;
     #[pymodule_export]
     use super::versions::collection_label;
     #[pymodule_export]
