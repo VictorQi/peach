@@ -121,7 +121,7 @@ pub fn taste_dashboard<'py>(
             item.set_item("name", rank.name)?;
             item.set_item("score", rank.score)?;
             item.set_item("web_visits", rank.visits)?;
-            item.set_item("peach_score", rank.local)?;
+            item.set_item("peach_score", rank.peach_score)?;
             item.set_item("peach_items", rank.plays)?;
             item.set_item("entity_id", rank.id)?;
             item.set_item("representative_asset_id", rank.asset)?;
