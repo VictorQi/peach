@@ -191,7 +191,7 @@ it('按番号添加：回车就发，回执报番号，输入框清空、清单�
   expect(reads(fetcher)).toHaveLength(2);
 });
 
-it('移除与重新查找按这一条的 id 发', async () => {
+it('移除与重新查找同时提交所选编号、作品身份和登记时间', async () => {
   const fetcher = serve(listed([want(3, { phase: 'given_up', search_count: 3 })]));
   const { host, toast } = await open();
   const row = () => host.querySelector('[data-want-id="3"]')!;
@@ -199,8 +199,9 @@ it('移除与重新查找按这一条的 id 发', async () => {
   await settle();
   await click(buttonNamed('移除', row()));
   await settle();
+  const expected = [{ id: 3, code: 'ABC-3', follow_item_id: null, created_at: '2026-09-30 10:00:00' }];
   expect(posts(fetcher)).toEqual([
-    ['/api/wants', { action: 'reset', ids: [3] }], ['/api/wants', { action: 'remove', ids: [3] }],
+    ['/api/wants', { action: 'reset', ids: [3], expected }], ['/api/wants', { action: 'remove', ids: [3], expected }],
   ]);
   expect(toast.mock.calls.map(([message]) => message)).toEqual(['ABC-3 回到待找', '已移除：ABC-3']);
 });

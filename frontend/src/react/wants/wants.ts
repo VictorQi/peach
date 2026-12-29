@@ -83,12 +83,15 @@ type AddTarget = { code: string } | { follow: number };
 export const addWant = (target: AddTarget, signal?: AbortSignal) =>
   apiSend<{ created: boolean; want: Want }>(WANTS_URL, { action: 'add', ...target }, 'POST', signal);
 
-/** 移除与重置的回执带上之前的整行（`previous`），撤销时交回 `restoreWants` 原样写回。 */
-export const removeWants = (ids: number[], signal?: AbortSignal) =>
-  apiSend<{ previous: object[] }>(WANTS_URL, { action: 'remove', ids }, 'POST', signal);
+type SelectedWant = Pick<Want, 'id' | 'code'> & Partial<Pick<Want, 'follow_item_id' | 'created_at'>>;
 
-export const resetWants = (ids: number[], signal?: AbortSignal) =>
-  apiSend<{ previous: object[] }>(WANTS_URL, { action: 'reset', ids }, 'POST', signal);
+/** 保留旧请求的编号列表，额外核对选中时的作品身份。撤销原样交回本次回执。 */
+export function changeWants(action: 'remove' | 'reset', rows: readonly SelectedWant[], signal?: AbortSignal) {
+  const expected = rows.map(({ id, code, follow_item_id, created_at }) => ({ id, code, follow_item_id, created_at }));
+  return apiSend<{ previous: object[] }>(WANTS_URL, { action, ids: rows.map(row => row.id), expected }, 'POST', signal);
+}
+
+export const removeWants = (rows: readonly SelectedWant[], signal?: AbortSignal) => changeWants('remove', rows, signal);
 
 export const restoreWants = (rows: object[]) => apiSend(WANTS_URL, { action: 'restore', rows });
 

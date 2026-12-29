@@ -109,6 +109,12 @@ class LedgerDatabase:
             connection.create_function(name, arity, function, deterministic=True)
         return connection
 
+    @property
+    def restore_generation(self) -> int:
+        """恢复旧账本后，之前的操作回执即使版本号相同也应失效。"""
+        with self._integrity_lock:
+            return self._restore_generation
+
     def record_restored(self) -> None:
         """经校验的恢复完成后重新允许写入。"""
         with self._integrity_lock:

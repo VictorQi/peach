@@ -40,7 +40,7 @@ def media_server(case, folder):
     from support.browser import chrome_executable
     from support.conditions import pin_capacity_reserve
     from support.ledger import fresh_ledger
-    from tests.test_web_e2e import LoopbackLibraryServer, OfflineProxy, free_port
+    from tests.test_web_e2e import LoopbackLibraryServer, OfflineProxy, e2e_command, free_port
 
     node, chrome = shutil.which('node'), chrome_executable()
     if not node or not chrome:
@@ -72,9 +72,15 @@ def media_server(case, folder):
                     with released.open('rb') as stream:
                         stream.seek(3)
                         env['PEACH_E2E_RANGE'] = stream.read(17).hex()
-                result = process_job.run([node, 'e2e/native-media.ts', action], cwd=ROOT / 'frontend',
+                command = [node, 'e2e/native-media.ts', action]
+                if action.endswith('.test.ts'):
+                    case.assertEqual(Path(action).name, action)
+                    command = e2e_command(node, 1, (f'e2e/{action}',))
+                    env['PEACH_E2E_SUITE_PASSWORD'] = cls.password
+                result = process_job.run(command, cwd=ROOT / 'frontend',
                                          env=env, timeout=120 if action == 'seek' else 100, capture_output=True)
-                case.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
+                details = (result.stdout + result.stderr).decode('utf-8', 'replace').replace(cls.password, '***')
+                case.assertEqual(result.returncode, 0, details)
                 if released is not None:
                     release = ROOT / 'target' / 'release'
                     servers = [p for p in [parent, *children] if p.is_running()]

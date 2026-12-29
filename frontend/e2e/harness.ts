@@ -262,6 +262,17 @@ export async function visit(browser: Browser, path: string, viewport: Viewport,
   const close = () => context.close();
   // 只打开到 load：等哪块主体、何时 settle 由用例决定，见 `settle` 的说明。
   try {
+    // 桌面原生测试使用独立回环服务。每个视口都走本次服务的正常登录。
+    if (process.env.PEACH_E2E_SUITE_PASSWORD) {
+      assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+      assert.equal((await context.request.get(origin + '/api/items')).status(), 401);
+      const login = await context.request.post(origin + '/login', {
+        headers: { Origin: origin }, maxRedirects: 0,
+        form: { token: process.env.PEACH_E2E_SUITE_PASSWORD, days: '0' },
+      });
+      assert.equal(login.status(), 303);
+      assert.equal((await context.request.get(origin + '/api/items')).status(), 200);
+    }
     await isolateBrowseSettings(page);
     // 当前脚本发行信息来自外部服务；需要特定版本的浏览器用例在 prepare 中覆盖。
     await page.route('**/api/configuration/jav-browser/release', route => route.fulfill({ json: { version: null } }));

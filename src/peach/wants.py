@@ -24,12 +24,15 @@
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
-from .catalog_rules import normalise_code_key, release_code_from_text
+from . import native_stream
+from .catalog_rules import normalise_code_key
+from .release_codes import release_code_from_filename
 from .record_rehome import code_key as asset_code_key
 from .user_messages import UserValueError
 
@@ -121,7 +124,10 @@ def stamp(moment: datetime | None = None) -> str:
 
 def _rows(connection, sql: str, params: Sequence = ()) -> list[dict]:
     """查询结果按列名转成字典，不依赖调用方连接上的 `row_factory`。"""
-    cursor = connection.execute(sql, tuple(params))
+    return _records(connection.execute(sql, tuple(params)))
+
+
+def _records(cursor) -> list[dict]:
     names = [column[0] for column in cursor.description]
     return [dict(zip(names, row)) for row in cursor.fetchall()]
 
@@ -138,13 +144,20 @@ def _register(connection) -> None:
 
 def parse_code(text: str | None) -> tuple[str, str]:
     """一段文字里的番号与它的键；认不出就抛，消息直接给人看。"""
-    code = release_code_from_text(str(text or "").strip())
+    raw = text if isinstance(text, str) else ''
+    if not raw.strip():
+        raise UserValueError("errors.wants.codeEmpty")
+    if module := native_stream.extension():
+        valid = module.want_input(raw)
+    else:
+        valid = len(raw) <= 512 and not any(
+            ch in '/\\:' or ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in raw)
+    code = release_code_from_filename(raw.strip()) if valid else None
     key = normalise_code_key(code) if code else ""
     if not key:
-        shown = str(text or '').strip()
-        if not shown:
-            raise UserValueError("errors.wants.codeEmpty")
-        raise UserValueError("errors.wants.codeUnrecognized", {"text": shown})
+        if not valid:
+            raise UserValueError('errors.wants.filenameOnly')
+        raise UserValueError("errors.wants.codeUnrecognized", {"text": raw.strip()})
     return code, key
 
 
@@ -162,19 +175,23 @@ def is_unreleased(release_date: str | None, today: date) -> bool:
 
 def is_fresh(release_date: str | None, today: date) -> bool:
     """发售 `FRESH_DAYS` 天之内（含还没发售的）。发行日缺失按老片算：不知道多新就不当新片。"""
+    return status(WANTED, release_date, today)[1]
+
+
+def status(state: str, release_date: str | None, today: date) -> tuple[str, bool]:
+    """按本地日历计算段与新片标志，保留旧账本的日期解析方式。"""
     released = _day(release_date)
-    return released is not None and released > today - timedelta(days=FRESH_DAYS)
+    age = (today - released).days if released is not None else None
+    if module := native_stream.extension():
+        return module.want_status(state, age)
+    section = (ACQUIRED if state == ACQUIRED else UNRELEASED if age is not None and age < 0
+               else GIVEN_UP if state == GIVEN_UP else SEARCHING)
+    return section, age is not None and age < FRESH_DAYS
 
 
 def phase(row: dict, today: date | None = None) -> str:
     """清单上的那一段：已入库、未发售、暂时放弃、待找。"""
-    if row["state"] == ACQUIRED:
-        return ACQUIRED
-    if is_unreleased(row.get("release_date"), today or date.today()):
-        return UNRELEASED
-    if row["state"] == GIVEN_UP:
-        return GIVEN_UP
-    return SEARCHING
+    return status(row['state'], row.get('release_date'), today or date.today())[0]
 
 
 def get(connection, want_id: int) -> dict | None:
@@ -206,16 +223,17 @@ def in_library(connection, key: str) -> bool:
         " AND normalise_code_key(code)=? LIMIT 1", (key,)).fetchone() is not None
 
 
-def _shell(connection, key: str) -> dict | None:
+def _shell(connection, key: str, feed_id: int | None = None) -> dict | None:
     """同一个番号的 Feed 壳：登记时把它取到的资料抄一份快照。"""
     _register(connection)
+    column, value = ('id', feed_id) if feed_id is not None else ('normalise_code_key(code)', key)
     found = _rows(connection, "SELECT id,code,title,link,cover_url,release_date,studio,performers,"
-                  "scraped_at,scrape_error FROM feed_discovery WHERE normalise_code_key(code)=?"
-                  " ORDER BY id LIMIT 1", (key,))
+                  f"scraped_at,scrape_error FROM feed_discovery WHERE {column}=? ORDER BY id LIMIT 1", (value,))
     return found[0] if found else None
 
 
-def add_code(connection, text: str, *, origin: str = "code", now: str | None = None) -> dict:
+def add_code(connection, text: str, *, origin: str = "code", now: str | None = None,
+             feed_id: int | None = None) -> dict:
     """按番号登记想要，返回那一行（带 `created`）。已登记的原样返回，幂等。
 
     已经在库里的拒绝：那部已经到手了，要换更好的版本走「寻找更好版本」。同一个番号的 Feed 壳
@@ -224,12 +242,22 @@ def add_code(connection, text: str, *, origin: str = "code", now: str | None = N
     if origin not in ("code", "feed"):
         raise ValueError(f"unknown want origin: {origin}")
     code, key = parse_code(text)
+    if feed_id is not None and normalise_code_key(text.strip()) != key:
+        raise UserValueError("errors.wants.codeUnrecognized", {"text": text})
+    moment = now or stamp()
+    if module := native_stream.extension():
+        _register(connection)
+        result = module.want_register(connection, code, key, origin, moment, feed_id)
+        if result is None:
+            raise UserValueError("errors.wants.alreadyInLibrary", {"code": code})
+        want_id, created = result
+        return {**get(connection, want_id), "created": created}
     if in_library(connection, key):
         raise UserValueError("errors.wants.alreadyInLibrary", {"code": code})
-    moment = now or stamp()
-    shell = _shell(connection, key)
+    shell = _shell(connection, key, feed_id)
     if shell is not None:
-        connection.execute("UPDATE feed_discovery SET ignored_at=NULL WHERE id=?", (shell["id"],))
+        connection.execute("UPDATE feed_discovery SET ignored_at=NULL WHERE id=? AND ignored_at IS NOT NULL",
+                           (shell["id"],))
     existing = by_code_key(connection, key)
     if existing is not None:
         if existing["state"] == ACQUIRED:
@@ -238,7 +266,8 @@ def add_code(connection, text: str, *, origin: str = "code", now: str | None = N
                 "UPDATE want_item SET state='wanted',acquired_asset_id=NULL,acquired_at=NULL,"
                 "acquired_source=NULL,acquired_batch=NULL,updated_at=? WHERE id=?",
                 (moment, existing["id"]))
-        if shell is not None:
+        if shell is not None and any(existing[field] is None and shell[field] is not None for field in (
+                'title', 'link', 'cover_url', 'release_date', 'studio', 'performers')):
             _fill_snapshot(connection, existing["id"], shell, moment)
         return {**get(connection, existing["id"]), "created": False}
     snapshot = shell or {}
@@ -268,11 +297,17 @@ def add_feed(connection, discovery_id: int, *, now: str | None = None) -> dict:
         "SELECT code FROM feed_discovery WHERE id=?", (int(discovery_id),)).fetchone()
     if found is None:
         raise UserValueError("errors.wants.feedItemMissing")
-    return add_code(connection, found[0], origin="feed", now=now)
+    return add_code(connection, found[0], origin="feed", now=now, feed_id=int(discovery_id))
 
 
 def add_follow(connection, item_id: int, *, now: str | None = None) -> dict:
     """关注条目的「想要」。条目被忽略过的拉回已看（想要与屏蔽互斥）。"""
+    if module := native_stream.extension():
+        result = module.want_follow(connection, int(item_id), now or stamp())
+        if result is None:
+            raise UserValueError("errors.wants.followItemMissing")
+        want_id, created = result
+        return {**get(connection, want_id), "created": created}
     found = _rows(connection, "SELECT id,title,url,published_at,status FROM follow_item WHERE id=?",
                   (int(item_id),))
     if not found:
@@ -295,6 +330,8 @@ def add_follow(connection, item_id: int, *, now: str | None = None) -> dict:
 def remove(connection, want_ids: Iterable[int]) -> int:
     """用户在清单上移除。已入库的也能移除：那只是这份清单不再列它。"""
     ids = sorted({int(value) for value in want_ids})
+    if module := native_stream.extension():
+        return module.want_change(connection, json.dumps(ids), None)
     removed = 0
     for batch in _chunks(ids):
         removed += connection.execute(
@@ -307,25 +344,32 @@ def snapshot(connection, want_ids: Iterable[int]) -> list[dict]:
     ids = sorted({int(value) for value in want_ids})
     rows: list[dict] = []
     for batch in _chunks(ids):
-        rows.extend(dict(row) for row in connection.execute(
-            f"SELECT * FROM want_item WHERE id IN ({','.join('?' * len(batch))})", batch))
+        rows.extend(_rows(connection, f"SELECT {_COLUMNS} FROM want_item WHERE id IN "
+                          f"({','.join('?' * len(batch))}) ORDER BY id", batch))
     return rows
 
 
-def restore_rows(connection, rows: Iterable[dict]) -> int:
-    """撤销移除或重置：按 `snapshot` 交回的整行写回，已存在的按 id 覆盖。只认表里有的列。"""
-    columns = [row[1] for row in connection.execute("PRAGMA table_info(want_item)")]
-    restored = 0
-    for row in rows:
-        if not isinstance(row, dict) or type(row.get("id")) is not int:
-            raise ValueError("each restored want needs its integer id")
-        keys = [column for column in columns if column in row]
-        updates = ",".join(f"{column}=excluded.{column}" for column in keys if column != "id")
-        connection.execute(
-            f"INSERT INTO want_item({','.join(keys)}) VALUES({','.join('?' * len(keys))}) "
-            f"ON CONFLICT(id) DO UPDATE SET {updates}", [row[column] for column in keys])
-        restored += 1
-    return restored
+def restore_rows(connection, rows: Iterable[dict], *, reset: bool = False) -> int:
+    """移除只允许插回空位。重置只恢复本次修改过的四列。调用方核验回执并持有写事务。"""
+    batch = list(rows)
+    fields = set(_COLUMNS.split(','))
+    if not all(isinstance(row, dict) and type(row.get('id')) is int and fields <= row.keys() for row in batch):
+        raise UserValueError('api.entityBatch.selectionInvalid')
+    try:
+        if module := native_stream.extension():
+            count = module.want_restore(connection, batch, reset)
+        else:
+            statement = (
+                "UPDATE want_item SET state=:state,search_count=:search_count,given_up_at=:given_up_at,"
+                "updated_at=:updated_at WHERE id=:id AND code_key IS :code_key AND follow_item_id IS :follow_item_id"
+                " AND created_at=:created_at AND state='wanted' AND search_count=0" if reset else
+                f"INSERT INTO want_item({_COLUMNS}) VALUES(:{_COLUMNS.replace(',', ',:')})")
+            count = connection.executemany(statement, batch).rowcount
+    except sqlite3.IntegrityError as exc:
+        raise UserValueError('api.entityBatch.selectionChanged') from exc
+    if count != len(batch):
+        raise UserValueError('api.entityBatch.selectionChanged')
+    return count
 
 
 def drop_codes(connection, codes: Iterable[str]) -> int:
@@ -429,6 +473,12 @@ def record_search(connection, want_id: int, outcome: str, *, note: str = "",
         return ACQUIRED
     moment = now or stamp()
     count, state, given_up = int(row["search_count"] or 0), row["state"], row["given_up_at"]
+    if module := native_stream.extension():
+        fresh = is_fresh(row["release_date"], day)
+        limit = cadence(connection).attempt_limit if outcome == "none" and not fresh else 0
+        state = module.want_search(connection, int(want_id), (state, count, given_up),
+                                   (outcome, note[:500] or None), moment, fresh, limit)
+        return status(state, row['release_date'], day)[0]
     if outcome == "found":
         count, state, given_up = 0, WANTED, None
     elif outcome == "none" and not is_fresh(row["release_date"], day):
@@ -447,6 +497,8 @@ def reset_search(connection, want_ids: Iterable[int], *, now: str | None = None)
     """手动重置：暂时放弃的回到待找，计数清零。已入库的不动。"""
     ids = sorted({int(value) for value in want_ids})
     moment = now or stamp()
+    if module := native_stream.extension():
+        return module.want_change(connection, json.dumps(ids), moment)
     changed = 0
     for batch in _chunks(ids):
         changed += connection.execute(
@@ -479,6 +531,8 @@ class WantTarget:
     last_search_at: str | None
     #: 上次查找的结果（`SEARCH_OUTCOMES` 之一），没查过为 None。
     last_search_outcome: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 def pending_targets(connection, *, today: date | None = None) -> list[WantTarget]:
@@ -489,21 +543,25 @@ def pending_targets(connection, *, today: date | None = None) -> list[WantTarget
     """
     day = today or date.today()
     _register(connection)
-    rows = _rows(
-        connection,
-        "SELECT w.id,w.code,w.code_key,w.title,w.release_date,w.studio,w.performers,w.link,"
-        "w.follow_item_id,f.url AS follow_url,w.search_count,w.last_search_at,w.last_search_outcome,w.state"
-        " FROM want_item w LEFT JOIN follow_item f ON f.id=w.follow_item_id"
-        " WHERE w.state='wanted' AND (w.code_key IS NULL OR NOT EXISTS"
-        " (SELECT 1 FROM asset a WHERE a.code IS NOT NULL AND COALESCE(a.disposal,'')<>'vanished'"
-        " AND normalise_code_key(a.code)=w.code_key))"
-        " ORDER BY w.created_at, w.id")
+    if module := native_stream.extension():
+        rows = _records(module.want_pending(connection))
+    else:
+        rows = _rows(
+            connection,
+            "SELECT w.id,w.code,w.code_key,w.title,w.release_date,w.studio,w.performers,w.link,"
+            "w.follow_item_id,f.url AS follow_url,w.search_count,w.last_search_at,w.last_search_outcome,"
+            "w.state,w.created_at,w.updated_at FROM want_item w LEFT JOIN follow_item f ON f.id=w.follow_item_id"
+            " WHERE w.state='wanted' AND (w.code_key IS NULL OR w.code_key NOT IN"
+            " (SELECT coalesce(normalise_code_key(code),'') FROM asset WHERE medium='video'"
+            " AND code IS NOT NULL AND coalesce(disposal,'')<>'vanished'))"
+            " ORDER BY w.created_at, w.id")
     targets = [WantTarget(
         id=int(row["id"]), code=row["code"], code_key=row["code_key"], title=row["title"],
         release_date=row["release_date"], studio=row["studio"], performers=row["performers"],
         link=row["link"], follow_item_id=row["follow_item_id"], follow_url=row["follow_url"],
         fresh=is_fresh(row["release_date"], day), search_count=int(row["search_count"] or 0),
-        last_search_at=row["last_search_at"], last_search_outcome=row["last_search_outcome"])
+        last_search_at=row["last_search_at"], last_search_outcome=row["last_search_outcome"],
+        created_at=row["created_at"], updated_at=row["updated_at"])
         for row in rows if phase(row, day) == SEARCHING]
     return sorted(targets, key=lambda target: not target.fresh)
 
@@ -539,10 +597,20 @@ def due_targets(connection, *, now: datetime | None = None,
     return sorted(due, key=lambda target: (target.last_search_at is not None, not target.fresh))
 
 
-def list_rows(connection) -> list[dict]:
-    """清单页的全部行，带关注条目的来源与状态。"""
+def list_rows(connection, *, follow=None, item=None, ids=None) -> list[dict]:
+    """清单页和单条查询共用同一投影，限制条件在数据库里应用。"""
+    selection = json.dumps(list(ids)) if ids is not None else None
+    if module := native_stream.extension():
+        return _records(module.want_list(connection, follow, item, selection))
+    clause, values = '', ()
+    if follow is not None:
+        clause, values = ' WHERE w.follow_item_id=?', (follow,)
+    elif item is not None:
+        clause, values = ' WHERE w.id=?', (item,)
+    elif selection is not None:
+        clause, values = ' WHERE w.id IN (SELECT value FROM json_each(?))', (selection,)
     return _rows(connection, f"SELECT {', '.join('w.' + name for name in _COLUMNS.split(','))},"
                  " s.provider AS follow_provider, f.status AS follow_status"
                  " FROM want_item w LEFT JOIN follow_item f ON f.id=w.follow_item_id"
-                 " LEFT JOIN follow_source s ON s.id=f.source_id"
-                 " ORDER BY w.created_at DESC, w.id DESC")
+                 f" LEFT JOIN follow_source s ON s.id=f.source_id{clause}"
+                 " ORDER BY w.created_at DESC, w.id DESC", values)

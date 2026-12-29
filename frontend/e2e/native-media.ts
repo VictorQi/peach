@@ -16,6 +16,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'share-preview' ? '/performers/73'
   : action === 'resource-clean' ? '/data-cleanup/resource-sync'
+  : action === 'want-list' ? '/jav?tab=wants'
   : action === 'upgrade-controls' ? '/settings/library?section=' + encodeURIComponent('应用与维护')
   : action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
   : action === 'editions' ? '/?thumb=0&sort=new&dir=asc' : '/?thumb=0';
@@ -51,6 +52,8 @@ try {
     await sharePreview();
   } else if (action === 'resource-clean') {
     await checkResources();
+  } else if (action === 'want-list') {
+    await verifyWants();
   } else if (action === 'upgrade-controls') {
     await upgradeControls();
   } else if (action === 'browse-scanning') {
@@ -200,6 +203,63 @@ try {
   secondSegment.resolve();
   await opened.close();
   await browser.close();
+}
+
+async function verifyWants() {
+  const form = page.getByRole('textbox', { name: '番号', exact: true });
+  const saved = () => page.waitForResponse(r => new URL(r.url()).pathname === '/api/wants' && r.request().method() === 'POST');
+  for (const fresh of [true, false]) {
+    await form.fill(fresh ? 'PCHX-701-CD1.mp4' : 'pchx701');
+    const response = saved();
+    await form.press('Enter');
+    const sent = await response;
+    assert.equal(sent.status(), 200, await sent.text());
+    const answer = await sent.json();
+    assert.equal(answer.created, fresh);
+    assert.equal(answer.want.code, 'PCHX-701');
+    assert.equal(answer.want.phase, 'unreleased');
+    assert.equal(answer.want.title, '远山记录');
+  }
+  const row = page.locator('[data-want-id]').filter({ hasText: 'PCHX-701' });
+  await row.waitFor();
+  await page.reload();
+  await row.waitFor();
+  assert.equal(await row.count(), 1);
+  await page.screenshot({path:join(artifacts,'want-row.png')});
+  await page.locator('#selectMode').click();
+  await row.getByRole('checkbox').press('Space');
+  const dock = page.getByLabel('所选想要的操作', { exact: true });
+  await dock.getByRole('button', {name: '移除', exact:true}).click();
+  const dialog = page.locator('[data-confirm-modal]');
+  const removed = saved();
+  await dialog.locator('[data-modal-confirm]').click();
+  const removal = await removed;
+  assert.equal(removal.request().postDataJSON().expected[0].code, 'PCHX-701');
+  assert.equal((await removal.json()).affected, 1);
+  await row.waitFor({state:'detached'});
+  const restored = saved();
+  await page.getByRole('button', { name: '撤销', exact: true }).last().click();
+  assert.equal((await (await restored).json()).affected, 1);
+  await row.waitFor();
+  await page.reload();
+  await row.waitFor();
+  assert.equal(await row.count(), 1);
+  await page.screenshot({path:join(artifacts,'want-restored.png')});
+  const unavailable = await page.request.get(new URL('/api/wants/magnets?id=1', page.url()).href);
+  assert.equal((await unavailable.json()).state, 'unavailable');
+  const ready = page.waitForResponse(r => new URL(r.url()).pathname === '/api/wants/magnets'
+    && new URL(r.url()).searchParams.get('id') === '2');
+  await form.fill('PCHX-703');
+  const adding = saved();
+  await form.press('Enter');
+  assert.equal((await (await adding).json()).want.phase, 'searching');
+  const pending = page.locator('[data-want-id="2"] [data-want-magnets]');
+  await pending.scrollIntoViewIfNeeded();
+  const resources = await (await ready).json();
+  assert.equal(resources.state, 'ready');
+  assert.equal(resources.complete, true);
+  assert.deepEqual(resources.items, []);
+  await page.screenshot({path:join(artifacts,'want-resources.png')});
 }
 
 async function upgradeControls() {

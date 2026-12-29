@@ -1878,6 +1878,7 @@
     },
     "wants": {
       "codeEmpty": "认不出番号：（空）",
+      "filenameOnly": "请输入番号或文件名，最多 512 个字符。请去掉路径、网址和控制字符。",
       "codeUnrecognized": "认不出番号：{{text}}",
       "alreadyInLibrary": "{{code}} 已经在库里",
       "feedItemMissing": "找不到这条新作",
