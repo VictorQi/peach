@@ -86,8 +86,15 @@ def media_server(case, folder):
                         case.assertTrue(any(Path(m.path) == library for p in servers for m in p.memory_maps()))
                     case.assertFalse(any(Path(f.path) == released for p in servers for f in p.open_files()))
                     tools = {'ffmpeg', 'ffprobe', 'peach-media'}
-                    case.assertFalse(any(p.name().lower().removesuffix('.exe') in tools
-                                         for p in parent.children(recursive=True)))
+                    active = []
+                    for child in parent.children(recursive=True):
+                        try:
+                            name = child.name().lower().removesuffix('.exe')
+                        except psutil.NoSuchProcess:
+                            continue
+                        if name in tools:
+                            active.append((child.pid, name))
+                    case.assertFalse(active, f'{action} 结束后仍有媒体子进程 {active}')
             finally:
                 cls._stop_server()
                 cls.proxy.log = None

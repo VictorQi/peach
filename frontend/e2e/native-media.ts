@@ -1626,9 +1626,15 @@ async function chooseAvatar() {
   const portrait = page.locator('[data-entity-portrait][data-entity-kind="performer"] img').first();
   const open = page.locator('[data-avatar-picker] button');
   await open.waitFor();
+  // 首次进入时头像来自九宫格。先验证这次取图已经完成，再选择和裁切新头像。
+  await portrait.waitFor();
+  assert.ok(await width(portrait) > 0);
+  if (action === 'avatar-save') {
+    const initial = new URL(await portrait.evaluate((img: HTMLImageElement) => img.currentSrc));
+    assert.equal(initial.pathname, '/avatar');
+    assert.equal(initial.searchParams.get('id'), '1');
+  }
   if (action === 'avatar-reopen') {
-    await portrait.waitFor();
-    assert.ok(await width(portrait) > 0);
     await page.screenshot({ path: join(artifacts, 'avatar-done.png') });
   }
   const listing = page.waitForResponse(r => new URL(r.url()).pathname === '/api/avatar-choices');
