@@ -24,6 +24,7 @@ Entries are written for users to scan: one sentence each, saying where something
 
 ### Fixed / 修复
 
+- **Settings**: Screen readers announce the folder path label once during setup. / **配置**：首次设置时，屏幕阅读器只读一次文件夹路径的字段名称。
 - **Settings**: Long AI prompts get the shared scrollbar as soon as the editor opens on a phone (VictorQi/peach#11). / **配置**：手机上打开 AI 接入时，长提示词输入框会及时显示统一滚动条（VictorQi/peach#11）。
 - **Library**: A scan in progress keeps newer details when you move or remeasure a video. / **馆藏**：扫描期间移动影片或重新探测时，保留最新资料。
 - **Library**: Long lists scroll more smoothly when items lack previews (VictorQi/peach#10). / **馆藏**：长列表中有作品缺少预览图时，滚动更流畅（VictorQi/peach#10）。

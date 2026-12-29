@@ -2,7 +2,7 @@
 (function() {
 	try {
 		var e = typeof globalThis < "u" ? globalThis : typeof window < "u" ? window : typeof global < "u" ? global : typeof self < "u" ? self : {}, t = new e.Error().stack;
-		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "d8db80f9-e346-411c-81e1-59cfe7857dae", e._sentryDebugIdIdentifier = "sentry-dbid-d8db80f9-e346-411c-81e1-59cfe7857dae");
+		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "dddafb17-c502-405d-ade8-eb0dee21cad1", e._sentryDebugIdIdentifier = "sentry-dbid-dddafb17-c502-405d-ade8-eb0dee21cad1");
 	} catch {}
 })();
 var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescriptor, r = Object.getOwnPropertyNames, i = Object.getPrototypeOf, a = Object.prototype.hasOwnProperty, o = (e, t, n) => () => {
@@ -48349,7 +48349,6 @@ function Z8({ setup: e, onDone: t, onAdvanced: n, onRestore: r }) {
 									className: "flex min-w-0 flex-col gap-3",
 									children: [/* @__PURE__ */ (0, W.jsx)(S0, {
 										label: z("shell:setupQuick.folderPath"),
-										"aria-label": z("shell:setupQuick.folderPath"),
 										value: i,
 										onChange: a,
 										placeholder: z("shell:setupQuick.fullPath")
@@ -63670,4 +63669,4 @@ zt(), wR();
 var ER = document.getElementById("peach-page"), DR = ER ? TR[ER.dataset.page ?? ""] : void 0;
 ER && DR && (0, Jt.createRoot)(ER).render(/* @__PURE__ */ (0, W.jsx)(ex, { children: /* @__PURE__ */ (0, W.jsx)(DR, { data: { ...ER.dataset } }) }));
 
-//# debugId=d8db80f9-e346-411c-81e1-59cfe7857dae
+//# debugId=dddafb17-c502-405d-ade8-eb0dee21cad1
