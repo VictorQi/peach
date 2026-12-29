@@ -13,6 +13,7 @@ mod personal;
 mod player;
 mod relations;
 mod release;
+mod releases;
 mod repair;
 mod resource;
 mod resume;
@@ -570,6 +571,24 @@ mod _peach_native {
     use super::release::release_filename;
     #[pymodule_export]
     use super::release::release_product;
+    #[pymodule_export]
+    use super::releases::discovery_active;
+    #[pymodule_export]
+    use super::releases::discovery_codes;
+    #[pymodule_export]
+    use super::releases::discovery_pending;
+    #[pymodule_export]
+    use super::releases::discovery_state;
+    #[pymodule_export]
+    use super::releases::release_compilation;
+    #[pymodule_export]
+    use super::releases::release_matches;
+    #[pymodule_export]
+    use super::releases::release_order;
+    #[pymodule_export]
+    use super::releases::release_unique;
+    #[pymodule_export]
+    use super::releases::release_unread;
     #[pymodule_export]
     use super::repair::repair_acceptable;
     #[pymodule_export]

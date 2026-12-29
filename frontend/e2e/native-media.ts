@@ -16,6 +16,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'share-preview' ? '/performers/73'
   : action === 'resource-clean' ? '/data-cleanup/resource-sync'
+  : action === 'new-releases' ? '/jav?tab=releases'
   : action === 'want-list' ? '/jav?tab=wants'
   : action === 'upgrade-controls' ? '/settings/library?section=' + encodeURIComponent('应用与维护')
   : action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
@@ -23,11 +24,27 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
 const opened = await visit(browser, route, VIEWPORTS[0], async page => {
   const origin = requiredEnv('PEACH_E2E_ORIGIN');
   assert.equal((await page.request.get(origin + '/api/items')).status(), 401);
+  if (action === 'new-releases') {
+    assert.equal((await page.request.get(origin + '/api/jav/releases')).status(), 401);
+    assert.equal((await page.request.get(origin + '/api/jav/discoveries/metadata')).status(), 401);
+    const denied = await page.request.post(origin + '/api/jav/releases/metadata', {
+      headers: { Origin: origin }, data: { action: 'start' },
+    });
+    assert.equal(denied.status(), 401);
+  }
   const response = await page.request.post(origin + '/login', {
     headers: { Origin: origin }, form: { token: requiredEnv('PEACH_E2E_PASSWORD'), days: '0' },
   });
   assert.equal(response.status(), 200);
   assert.equal((await page.request.get(origin + '/api/items')).status(), 200);
+  if (action === 'new-releases') {
+    const rejected = await page.request.post(origin + '/api/jav/releases/metadata', {
+      headers: { Origin: 'https://other.invalid' }, data: { action: 'start' },
+    });
+    assert.equal(rejected.status(), 403);
+    const status = await page.request.get(origin + '/api/jav/discoveries/metadata');
+    assert.equal((await status.json()).metadata_job, null);
+  }
 });
 const { page, problems } = opened;
 try {
@@ -52,6 +69,8 @@ try {
     await sharePreview();
   } else if (action === 'resource-clean') {
     await checkResources();
+  } else if (action === 'new-releases') {
+    await verifyReleases();
   } else if (action === 'want-list') {
     await verifyWants();
   } else if (action === 'upgrade-controls') {
@@ -203,6 +222,37 @@ try {
   secondSegment.resolve();
   await opened.close();
   await browser.close();
+}
+
+async function verifyReleases() {
+  const cards = page.locator('[data-jav-title]');
+  await cards.first().waitFor();
+  const progress = new URL('/api/jav/discoveries/metadata', page.url()).href;
+  const until = Date.now() + 16000;
+  for (;;) {
+    const state = (await (await page.request.get(progress)).json()).metadata_job;
+    if (state?.status === 'complete' && state.completed === 3) break;
+    assert.ok(Date.now() < until, JSON.stringify(state));
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  await page.reload();
+  await cards.first().waitFor();
+  const listing = await (await page.request.get(new URL('/api/jav/releases', page.url()).href)).json();
+  assert.deepEqual(await cards.allTextContents(), ['PCHX-701 远山纪行', '259LUXU-891 湖畔纪行', 'FC2-PPV-3701252 星空纪行']);
+  assert.equal(listing.total, 3);
+  assert.equal(listing.metadata_unread, 0);
+  assert.equal(listing.metadata_job.completed, 3);
+  assert.equal(listing.metadata_job.failed, 0);
+  assert.deepEqual(listing.items.map((x: {source_score:number}) => x.source_score), [3, 4, 5]);
+  assert.deepEqual(listing.items.map((x: {duration:number}) => x.duration), [5880, 5940, 6000]);
+  await page.screenshot({path:join(artifacts,'release-ready.png')});
+  await page.locator('[data-release-tiers]').getByRole('button',{name:'午后 1',exact:true}).click();
+  const filtered = page.locator('[data-catalog-readout]').filter({hasText:/1.*3/});
+  await filtered.first().waitFor();
+  assert.deepEqual(await cards.allTextContents(), ['259LUXU-891 湖畔纪行']);
+  await page.screenshot({path:join(artifacts,'release-filtered.png')});
+  await page.getByRole('button',{name:'清除筛选',exact:true}).first().click();
+  await cards.nth(2).waitFor();
 }
 
 async function verifyWants() {

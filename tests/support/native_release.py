@@ -9,6 +9,27 @@ from urllib.parse import urlsplit
 import urllib.request
 
 
+def install_discovery(port):
+    import json
+    from urllib.parse import urlencode
+    from peach.javdb_public import PUBLIC_API
+    from peach import jav_discovery_metadata as meta
+
+    def read(path, query=None):
+        address = f'http://127.0.0.1:{port}' + path
+        if query:
+            address += '?' + urlencode(query)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(address, timeout=5) as response:
+            return json.loads(response.read(2 * 1024 * 1024))
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError('source evidence missing')
+
+    PUBLIC_API._json = read
+    meta.official_movie = unexpected
+
+
 def install_catalog(port):
     from peach import library_processing
     from peach.http import HttpResponse
@@ -36,7 +57,7 @@ def install_catalog(port):
 
 
 @contextmanager
-def catalog_server(pages):
+def catalog_server(pages, *, installer=install_catalog):
     from tests import test_web_e2e
 
     paths = []
@@ -63,7 +84,7 @@ def catalog_server(pages):
         env['PYTHONPATH'] += os.pathsep + str(Path(__file__).resolve().parents[1])
         site = root / 'offline-site' / 'sitecustomize.py'
         with site.open('a', encoding='utf-8') as script:
-            script.write(f'\nfrom support.native_release import install_catalog\ninstall_catalog({server.server_port})\n')
+            script.write(f'\nfrom support.native_release import {installer.__name__}\n{installer.__name__}({server.server_port})\n')
         return env
 
     with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:

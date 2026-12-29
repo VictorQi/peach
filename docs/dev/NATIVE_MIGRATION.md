@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:7bc8837a9bd7 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:44b2e6fe4b49 -->
 
 # Peach Native migration matrix
 
@@ -38,7 +38,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Original UI verified |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
-| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original want list verified (3/16) |
+| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Want list and new releases verified in the original UI (6/16) |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Pending analysis |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
@@ -219,3 +219,11 @@ Enter `PCHX-701-CD1.mp4` and then `pchx701` in the original list. One entry rema
 `peach-catalog` registers, filters, removes and restores items on the existing ledger connection. It derives phases and search counts from the local calendar. Unreleased and acquired items skip resource lookup. Late results are checked against the original entry. For removal and reset, the page sends the identities of up to 1,000 selected items alongside the IDs. A stale item aborts the batch. Older clients can still submit IDs alone. Undo returns `previous` unchanged, including a list revision on its first row. Only the ten most recent receipts can be used, in reverse order. Altered, expired or replayed receipts fail. Restarting or restoring the ledger invalidates earlier receipts.
 
 `tests/test_native_wants.py` covers 80 consecutive changes, concurrent undo, rollback, reused IDs and late results. The original page reads, writes and checks resources using synthetic metadata and a local cache. Authenticated desktop and mobile contexts cover retries for a single source, filtering and reload. Python retains requests, transactions, receipt history, special file names, covers, source access and scheduling. Restore the previous application and web bundle to roll back without a schema change.
+
+## New releases and metadata retrieval
+
+Open New releases, filter the list by studio and clear the filter. Reading the list or progress does not start work. The page requests metadata for unread titles in the current selection separately, in batches of up to 100 distinct codes. JavDB may receive the regular code, a verified short alias or the numeric FC2 identifier. Details still have to match the original release. DMM and r18.dev share the remaining request, byte and time budgets. Both the publisher code and product identifier are checked.
+
+`peach-catalog` classifies compilations and excerpts, recognizes full-width durations, selects the latest visible record for a ledger key and computes ordering, filters, facets and retrieval state. Tag blocks retain their original scope. Upcoming titles keep the existing official placeholder policy. The list reuses each title's projection. Cancellation stops further requests. In-flight results cannot overwrite newer records and stopping a finished job leaves its final state intact. Cache reads skip conflicting codes. A failed write preserves the last file and in-memory records.
+
+`tests/test_native_releases.py` compares two isolated data sets and covers 2,048 duration and cast cases, shared fallback budgets, cancellation and restart. The authenticated page uses a loopback fixture to check three search terms, three detail responses, reload and studio filtering. Python retains identity rules, range parsing, tag policy, source transport, cache files and job threads. Restore the prior application to roll back. Ledger and cache formats are unchanged.

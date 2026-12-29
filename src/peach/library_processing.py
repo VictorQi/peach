@@ -1073,6 +1073,11 @@ class LibraryMetadataProvider:
         """本趟采集预算（`SourceBudget`）到顶时的说明，没到顶是空串。"""
         return self.transport.exhausted()
 
+    def source_usage(self) -> tuple[int, int]:
+        """累计实际请求数与响应字节，供共用上限的资料任务结算。"""
+        meter = self.transport.inner
+        return meter.requests, meter.bytes
+
     def close(self):
         self.transport.close()
 

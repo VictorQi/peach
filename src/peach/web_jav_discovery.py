@@ -6,11 +6,11 @@ import re
 import time
 import unicodedata
 
-from . import entities, feed_followup, web_catalog, web_feeds, wants
+from . import entities, feed_followup, native_stream, web_catalog, web_feeds, wants
 from .related import rank_related
 from .taste_preferences import preference_profile, preference_score
 from .genre_decisions import load_genre_decisions
-from .jav_discovery_metadata import discovery_metadata, source_number
+from .jav_discovery_metadata import active_job, discovery_metadata, source_number, verified_movie
 from .profiles import read_settings
 from .user_messages import UserValueError, message_fields
 from .table_filters import column_filters, in_range
@@ -30,16 +30,34 @@ def _cached_movie(code, contract, *, remember=True):
         return stored
     with public_cache_scope(contract.cover_root.parent / 'jav-public'):
         source = PUBLIC_API.peek_movie(code)
+        if source and not verified_movie(code, source):
+            return {}
         if source and remember:
             metadata.remember(code, source, checked_at=cache_checked_at('movie:' + code + ':'))
     return source or {}
 
 
-def _external(connection, contract, *, new_releases=False):
+def _latest(rows):
+    """同一个账本番号只读取一份资料。先比较发行日，缺失时以发现时刻排序。"""
+    keys = [(web_catalog.normalise_code_key(row['code']) or '',
+             row['release_date'] or row['discovered_at'] or '', row['id']) for row in rows]
+    if module := native_stream.extension():
+        return [rows[i] for i in module.release_unique(keys)]
+    selected = {}
+    for i, (code, day, identity) in enumerate(keys):
+        key = code or identity
+        if key not in selected or (day, identity) > keys[selected[key]][1:]:
+            selected[key] = i
+    return [rows[i] for i in selected.values()]
+
+
+def _external(connection, contract, *, new_releases=False, taste=True):
     listed = web_feeds.register_listed(contract, connection, filter_tags=new_releases)
     rows = [dict(row) for row in connection.execute(
         "SELECT d.* FROM feed_discovery d WHERE d.ignored_at IS NULL AND "
         + " AND ".join(listed) + " ORDER BY d.id")]
+    if new_releases:
+        rows = _latest(rows)
     identities = {}
     excluded = entities.male_performer_ids(connection)
     decisions = load_genre_decisions(connection)
@@ -61,11 +79,16 @@ def _external(connection, contract, *, new_releases=False):
             row["studio"] = detail["maker_name"]
         source_actors = visible_actors(connection, detail, excluded)
         actors = [actor['name'] for actor in source_actors]
-        row['_source_actors'] = source_actors
+        if 'actors' in detail or not new_releases:
+            row['_source_actors'] = source_actors
         if 'actors' in detail:
             row["performers"] = "、".join(actors)
         minutes = source_number(detail.get("duration"))
         row["duration"] = minutes * 60 if minutes else None
+        row["tags"] = [tag["name"] for tag in projection["tag_refs"]] if original_tags else tags
+        row["asset_id"] = None
+        if not taste:
+            continue
         features = {}
         for kind, values in (("performer", re.split(r"[,，、;/]", row["performers"] or "")),
                              ("studio", [row["studio"] or ""]), ("tag", tags), ("series", [series])):
@@ -81,8 +104,6 @@ def _external(connection, contract, *, new_releases=False):
         row["entities"] = features
         features["creator"] = {_identity(connection, "creator", name) for name in actors
                                if entities.resolve_entity(connection, "creator", name)}
-        row["tags"] = [tag["name"] for tag in projection["tag_refs"]] if original_tags else tags
-        row["asset_id"] = None
     return rows
 
 
@@ -179,7 +200,7 @@ def _job_response(job):
     public_job.update(error=message["message"] if failed else "",
                       error_code=message["message_code"] if failed else "",
                       error_params=message["message_params"] if failed else {})
-    return {"metadata_job": public_job, **({"poll_after_ms": 3000} if job["status"] == "running" else {})}
+    return {"metadata_job": public_job, **({"poll_after_ms": 3000} if active_job(job) else {})}
 
 
 #: 作品资料读取任务的状态说明：先看停止原因，再看状态。
@@ -338,6 +359,15 @@ def _release_order(rows, sort, descending, seed):
 
     `random` 按 `seed` 与番号的摘要排：同一个种子翻页时顺序不变，换种子就是换一批。
     """
+    if module := native_stream.extension():
+        field = 'taste_score' if sort == 'taste' else sort
+        def sort_key(row):
+            text = (row['code'] or None) if sort == 'code' else None
+            if sort == 'random':
+                text = hashlib.sha1(f"{seed}\0{row['code']}".encode("utf-8")).hexdigest()
+            value = row.get(field) if sort in ('taste', 'source_score', 'duration') else None
+            return row['release_date'] or row['discovered_at'] or '', row['id'], text, value
+        return [rows[i] for i in module.release_order([sort_key(r) for r in rows], sort, descending)]
     rows = sorted(rows, key=lambda row: (row["release_date"] or row["discovered_at"] or "", row["id"]), reverse=True)
     if sort == "random":
         return sorted(rows, key=lambda row: hashlib.sha1(f"{seed}\0{row['code']}".encode("utf-8")).hexdigest())
@@ -400,17 +430,19 @@ def _release_listing(contract, connection, args):
     descending = args.get("direction") != "asc"
     filters = column_filters(args.get('column_filters'), {'people', 'studio', 'tags'},
                              {key: kind for key, (kind, _) in RELEASE_RANGE_COLUMNS.items()})
-    matches = _release_matcher({facet: str(args.get(facet) or "").strip() for facet in RELEASE_FACETS},
-                               str(args.get("q") or "").strip().casefold(), filters,
-                               _code_filter_key(str(args.get("code") or "")[:80]))
     rows = _release_rows(contract, connection, taste="taste" in filters or (sort == "taste" and not args.get('column')))
     if not args.get('column'):
         rows = _release_order(rows, sort, descending, str(args.get("seed") or ""))
+    matches = _listing_filter(rows, {facet: str(args.get(facet) or "").strip() for facet in RELEASE_FACETS},
+                              str(args.get("q") or "").strip().casefold(), filters,
+                              _code_filter_key(str(args.get("code") or "")[:80]))
     return rows, [row for row in rows if matches(row)], matches, sort, descending
 
 
 def _release_unread(shown):
     """从没读过来源资料的那几部；读过但没取到的不在此列，不会每次打开都重试。"""
+    if module := native_stream.extension():
+        return module.release_unread([(row['code'], row.get('metadata_state') == 'pending') for row in shown])
     return [row["code"] for row in shown if row.get("metadata_state") == "pending"]
 
 
@@ -441,15 +473,12 @@ def w_jav_release_metadata(contract, body):
 
 def _release_rows(contract, connection, *, taste):
     """新作候选：「发现」那批去重，出演换成解析后的规范名、厂牌换成规范名；按口味筛选或排序时计算口味分。"""
-    unique = {}
-    for row in _external(connection, contract, new_releases=True):
-        unique.setdefault(web_catalog.normalise_code_key(row["code"]) or row["id"], row)
-    rows = list(unique.values())
+    rows = _external(connection, contract, new_releases=True, taste=taste)
     if taste:
         strengths, names, evidence = preference_profile(connection, contract.taste_history_store)
         for row in rows:
             row["taste_score"], row["reasons"] = preference_score(row, strengths, names, evidence)
-    refs = web_feeds._discovery_performers(connection, contract, rows)
+    refs = web_feeds._discovery_performers(connection, contract, rows, projected=True)
     studios = {name: web_feeds._studio_name(connection, name) for name in {row["studio"] for row in rows if row["studio"]}}
     for row in rows:
         row.pop("_source_actors", None)
@@ -462,6 +491,41 @@ def _release_rows(contract, connection, *, taste):
 
 def _code_filter_key(value):
     return re.sub(r"[\s_\-‐‑‒–—―]+", "", unicodedata.normalize("NFKC", value).casefold())
+
+
+def _listing_filter(rows, chosen, query, columns, code):
+    """每部作品算一次，复用全部匹配和忽略当前维度的三份结果。"""
+    if not (query or code or columns or any(chosen.values())):
+        return lambda row, skip=None: True
+    module = native_stream.extension()
+    if module is None:
+        return _release_matcher(chosen, query, columns, code)
+    choices = []
+    for facet, column in zip(RELEASE_FACETS, ('people', 'studio', 'tags')):
+        selected = columns.get(column)
+        limit = None
+        if selected is not None:
+            exclude = isinstance(selected, dict)
+            names = selected['exclude'] if exclude else selected
+            if column == 'people':
+                names = [name.removeprefix('performer:') for name in names]
+            limit = exclude, names
+        choices.append((chosen[facet], limit))
+    ranges = [(kind, key, columns[name]['range']) for name, (kind, key) in RELEASE_RANGE_COLUMNS.items()
+              if name in columns]
+    def project(row):
+        inside = all(in_range(row.get(key), bounds, kind) for kind, key, bounds in ranges)
+        text = ' '.join([row['code'] or '', row['title'] or '', row['performers'],
+                         row['studio'] or '', *row['tags']]).casefold() if query else ''
+        key = _code_filter_key(row['code'] or '') if code else ''
+        return inside, text, key, _release_values(row, 'performer'), row['studio'] or None, row['tags']
+    selected = {}
+    for start in range(0, len(rows), 512):
+        batch = rows[start:start + 512]
+        results = module.release_matches([project(row) for row in batch], query, code, tuple(choices))
+        selected.update((row['id'], result) for row, result in zip(batch, results, strict=True))
+    slots = {None: 0, 'performer': 1, 'studio': 2, 'tag': 3}
+    return lambda row, skip=None: selected[row['id']][slots[skip]]
 
 
 def _release_matcher(chosen, query, columns=None, code=""):
