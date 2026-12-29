@@ -9,6 +9,8 @@ const browser = await launch();
 const artifacts = '../build/agent-verification/native-media';
 await mkdir(artifacts, { recursive: true });
 const action = process.argv[2];
+const hls = action === 'hls' || action === 'hls-buffered';
+const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
   : action === 'editions' ? '/?thumb=0&sort=new&dir=asc' : '/?thumb=0';
@@ -97,14 +99,21 @@ try {
   } else if (action === 'pictures') {
     await pictures();
   } else {
-    assert.ok(action === 'play' || action === 'play-returned' || action === 'index-reopen' || action === 'seek' || action === 'hls' || action === 'captions' || action === 'timeline' || action === 'history');
+    assert.ok(action === 'play' || action === 'play-returned' || action === 'index-reopen' || action === 'seek' || hls || action === 'captions' || action === 'timeline' || action === 'history');
     if (action === 'history') await startLoudness();
     const gain = action === 'history' ? page.waitForResponse(async response => {
       if (new URL(response.url()).pathname !== '/api/playback-loudness' || !response.ok()) return false;
       return (await response.json()).status === 'ready';
     }).then(async response => (await response.json()).gain_db as number) : undefined;
     const slices = new Set<string>();
-    if (action === 'hls') {
+    if (hls) {
+      if (action === 'hls') {
+        // 先核对清单时间轴，再放行第二段。48 kHz 的最后一帧 AAC 会让 MSE 多报 16 毫秒。
+        await page.route(url => /^\/stream\/hls\/\d+\/1\.ts$/.test(url.pathname), async route => {
+          await secondSegment.promise;
+          await route.continue();
+        }, { times: 1 });
+      }
       page.on('response', response => {
         const path = new URL(response.url()).pathname;
         if (/^\/stream\/hls\/\d+\/\d+\.ts$/.test(path) && response.ok()) slices.add(path);
@@ -125,7 +134,8 @@ try {
     await card.waitFor();
     await page.screenshot({ path: join(artifacts, 'search.png') });
     if (action === 'timeline') await hoverMovie(card);
-    const plan = action === 'hls'
+    const manifest = hls ? page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/index.m3u8')) : null;
+    const plan = hls
       ? page.waitForResponse(response => new URL(response.url()).pathname === '/api/stream-plan')
       : undefined;
     await card.locator('[data-media-title]').click();
@@ -144,6 +154,15 @@ try {
       assert.equal(first.protocol, 'hls');
       assert.equal(first.processing, 'transcode');
       assert.equal(first.segments, 2);
+      assert.ok(manifest);
+      const entries = (await (await manifest).text()).match(/^#EXTINF:.*$/gm);
+      assert.deepEqual(entries, ['#EXTINF:6.000,', '#EXTINF:6.000,']);
+      if (action === 'hls-buffered') {
+        await page.waitForFunction(() => {
+          const player = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+          return player && player.buffered.length > 0 && player.buffered.end(player.buffered.length - 1) >= 12;
+        });
+      }
       await seekAndResume(card, video, first.src);
       assert.equal(slices.size, 2);
     } else if (gain) {
@@ -165,6 +184,7 @@ try {
   await page.screenshot({ path: join(artifacts, 'failure.png'), mask: [page.locator('[data-local-playback] input')] });
   throw error;
 } finally {
+  secondSegment.resolve();
   await opened.close();
   await browser.close();
 }
@@ -439,6 +459,7 @@ async function pauseAndSeek(video: Locator, repairedDuration?: number) {
   if (repairedDuration !== undefined) assert.equal(info.duration, repairedDuration);
   else assert.equal(info.duration, 12);
   assert.ok(info.audio > 0, '样片没有解码出音轨');
+  if (action === 'hls') secondSegment.resolve();
   const progress = await page.locator('#stage .vjs-progress-control').boundingBox();
   assert.ok(progress);
   const saved = page.waitForResponse(response => {
@@ -616,8 +637,25 @@ async function continueWatching() {
   await page.locator('[data-notification-categories] button').filter({ hasText: '观看' }).click();
   const card = page.locator('[data-notification-presentation="resume"]').filter({ hasText: /fourthmovie/i });
   const started = page.waitForResponse(r => new URL(r.url()).pathname === '/api/play' && r.ok());
+  // 自动播放不会停在恢复点。先监听 seeked，在第一帧就绪时记录位置，避免轮询错过它。
+  const restored = await page.evaluateHandle(() => {
+    const sample: { time?: number } = {};
+    const observe = (event: Event) => {
+      const video = event.target;
+      if (video instanceof HTMLVideoElement && video.matches('#stage video.vjs-tech')
+          && !video.seeking && video.readyState >= 2) {
+        sample.time = video.currentTime;
+        document.removeEventListener('seeked', observe, true);
+      }
+    };
+    document.addEventListener('seeked', observe, true);
+    return sample;
+  });
   await card.getByRole('button', { name: '继续观看' }).click();
-  await atPosition(seconds);
+  await page.waitForFunction(sample => sample.time !== undefined, restored);
+  const position = await restored.evaluate(sample => sample.time);
+  assert.ok(position !== undefined && Math.abs(position - seconds) < 0.1, String(position));
+  await restored.dispose();
   await started;
   await page.screenshot({ path: join(artifacts, 'continued.png') });
   await closePlayback();

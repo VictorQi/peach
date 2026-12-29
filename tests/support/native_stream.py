@@ -129,7 +129,8 @@ def link_directory(link, target):
                    env=dict(os.environ, TEST_ALIAS=str(link), TEST_TARGET=str(target)))
 
 
-def playback_sample(case, *, transcode=False, filename='fourthmovie.mp4', folder_name='Fourth', subtitles=True):
+def playback_sample(case, *, transcode=False, filename='fourthmovie.mp4', folder_name='Fourth',
+                    subtitles=True, sample_rate=48000):
     from contextlib import closing
     import sqlite3
     import tempfile
@@ -159,7 +160,7 @@ def playback_sample(case, *, transcode=False, filename='fourthmovie.mp4', folder
     codec = ['-c:v', 'mpeg4', '-q:v', '4'] if transcode else ['-c:v', 'libx264', '-preset', 'ultrafast']
     subprocess.run([str(ffmpeg.path), '-v', 'error', '-nostdin', '-f', 'lavfi', '-i',
                     'testsrc2=s=720x576:r=25:d=12', '-f', 'lavfi', '-i',
-                    'sine=frequency=440:sample_rate=48000:duration=12', '-vf', 'setsar=16/15',
+                    f'sine=frequency=440:sample_rate={sample_rate}:duration=12', '-vf', 'setsar=16/15',
                     *codec, '-threads', '2', '-c:a', 'aac', str(movie)],
                    cwd=Server.root, timeout=30, check=True)
     if subtitles:

@@ -599,3 +599,10 @@ class OriginalHlsPlayer(unittest.TestCase):
         server, movie = playback_sample(self, transcode=True)
         server.visit('hls', released=movie)
         self.assertFalse(list(server.data.rglob('*.tmp.ts')))
+
+    @desktop_playback
+    def test_fully_buffered_segments_end_at_twelve_seconds_with_whole_aac_frames(self):
+        # 每段 6 秒。64 kHz 恰好是 375 个 AAC 帧，48 kHz 则有四分之一帧的尾数。
+        server, movie = playback_sample(self, transcode=True, sample_rate=64000)
+        server.visit('hls-buffered', released=movie)
+        self.assertFalse(list(server.data.rglob('*.tmp.ts')))
