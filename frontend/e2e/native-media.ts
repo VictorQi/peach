@@ -49,6 +49,8 @@ try {
     await scanFolder();
   } else if (action === 'personal' || action === 'personal-reopen') {
     await editPersonal(action === 'personal-reopen');
+  } else if (action.startsWith('organize-')) {
+    await organizeMovie();
   } else if (action.startsWith('orphan-')) {
     await recoverActivity();
   } else if (action === 'merge-profiles') {
@@ -1138,4 +1140,61 @@ async function recoverActivity() {
   assert.equal((await (await reload).json()).total, 0);
   await target.waitFor({ state: 'detached' });
   await page.screenshot({ path: join(artifacts, 'cleanup-attached.png') });
+}
+
+async function organizeMovie() {
+  const restore = action === 'organize-rollback';
+  const endpoint = '/api/organize';
+  const initial = page.waitForResponse(r => new URL(r.url()).pathname === endpoint);
+  await page.goto(new URL('/data-cleanup/organize', page.url()).href);
+  const previous = (await (await initial).json()).last_batch;
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  let token = '';
+  if (!restore) {
+    assert.equal(previous, '');
+    await page.locator('input[placeholder="{code}[ {title}]"]').fill('Demo-{definition}');
+    const preview = page.waitForResponse(r => new URL(r.url()).pathname === endpoint + '/preview');
+    await button('预览').click();
+    const reply = await preview;
+    assert.equal(reply.status(), 200, await reply.text());
+    const plan = await reply.json();
+    assert.equal(plan.counts.change, 1);
+    assert.equal(plan.rows[0].asset_id, 1);
+    assert.match(plan.rows[0].target_path, /Demo-480p\.mp4$/);
+    assert.match(plan.token, /^[a-f0-9]{64}$/);
+    token = plan.token;
+    await button('执行整理').waitFor();
+    await page.screenshot({ path: join(artifacts, 'organize-preview.png') });
+  } else {
+    assert.match(previous, /^organize-.+\.json$/);
+  }
+  await button(restore ? '回滚上一批' : '执行整理').click();
+  const path = endpoint + (restore ? '/rollback' : '/apply');
+  const sent = page.waitForResponse(r => new URL(r.url()).pathname === path && r.request().method() === 'POST');
+  const finished = page.waitForResponse(async r => {
+    if (new URL(r.url()).pathname !== endpoint || !r.ok()) return false;
+    const job = await r.json();
+    return job.status === 'failed' || (job.status === 'complete' && (restore ? 'restored' : 'moved') in job);
+  });
+  await page.locator('[data-modal-confirm]').click();
+  const response = await sent;
+  assert.equal(response.status(), 200, await response.text());
+  const request = response.request().postDataJSON();
+  assert.equal(request.confirm, true);
+  if (restore) assert.equal(request.batch, previous);
+  else assert.equal(request.token, token);
+  const result = await (await finished).json();
+  assert.equal(result.status, 'complete', result.error);
+  assert.equal(result.failed, 0);
+  assert.equal(restore ? result.restored : result.moved, 1);
+  await button('回滚上一批').waitFor({ state: restore ? 'detached' : 'visible' });
+  await page.screenshot({ path: join(artifacts, restore ? 'organize-restored.png' : 'organize-applied.png') });
+  if (restore) {
+    await page.goto(new URL('/assets/1', page.url()).href);
+    await page.waitForFunction(() => {
+      const video = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+      return video && video.readyState >= 2 && video.videoWidth > 0;
+    });
+    await closePlayback();
+  }
 }

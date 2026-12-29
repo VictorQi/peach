@@ -30,7 +30,7 @@ from .file_identity import fingerprint
 from .jobs import ACTIVE_ASSET_SQL
 from .task_retry import transient_delay
 from .organize_templates import MAX_PATH, TemplateError, clean_filename, example_path, render, validate_template
-from . import media_io
+from . import media_io, native_stream
 from .platform import (is_windows_path, location_mounts, location_roots, resolve_root,
                        translate_ledger_path, within_root)
 from .review_csv import write_rows
@@ -237,6 +237,76 @@ def scope_path(location: str, path: str = '', roots=None) -> str:
     return canonical
 
 
+def _candidate(row, performers, root, file_template, dir_template):
+    values = placeholder_values(row, performers.get(int(row["id"]), []))
+    path = str(row["path"])
+    current_dir = ntpath.dirname(path)
+    target_dir = current_dir
+    if dir_template:
+        rendered, absent = render(dir_template, values, directory=True)
+        if not rendered or absent:
+            return None
+        target_dir = ntpath.join(root, *rendered.split("/"))
+    name = str(row["name"] or ntpath.basename(path))
+    if file_template:
+        rendered, absent = render(file_template, values)
+        if not rendered or absent:
+            return None
+        target_name = rendered + _extension(name)
+    else:
+        target_name = clean_filename(name)
+    return ntpath.join(target_dir, target_name), current_dir == target_dir
+
+
+def _candidates(rows, location, declared, online, root_states, performers, selected_path, file_template, dir_template):
+    for row in rows:
+        path = str(row["path"])
+        base = int(row["id"]), path, path.casefold()
+        if not online:
+            yield (*base, "offline", "", "", False, False)
+            continue
+        matched, index, _tail = resolve_root(path, declared)
+        if matched != location or index < 0:
+            yield (*base, "outside", "", "", False, False)
+            continue
+        if root_states is not None and not root_states[index]:
+            yield (*base, "offline", "", "", False, False)
+            continue
+        target = _candidate(row, performers, selected_path or declared[location][index], file_template, dir_template)
+        if target is None:
+            yield (*base, "missing", "", "", False, False)
+            continue
+        destination, same_dir = target
+        same_drive = ntpath.splitdrive(path)[0].casefold() == ntpath.splitdrive(destination)[0].casefold()
+        yield (*base, "target", destination, destination.casefold(), same_drive, same_dir)
+
+
+def _decisions(candidates, claimed):
+    module = native_stream.extension()
+    if module is not None:
+        yield from module.organize_plan(list(candidates), claimed, MAX_PATH)
+        return
+    reasons = {"outside": SKIP_OUTSIDE_ROOT, "offline": SKIP_OFFLINE, "missing": SKIP_MISSING_FIELD}
+    for aid, path, source, state, target, key, same_drive, same_dir in candidates:
+        action, reason = "skip", ""
+        if state != "target":
+            reason = reasons[state]
+        elif path == target:
+            action = "unchanged"
+        elif not same_drive:
+            reason = SKIP_CROSS_VOLUME
+        elif len(target) > MAX_PATH:
+            reason = SKIP_TOO_LONG
+        elif claimed.get(key, aid) != aid:
+            reason = SKIP_TARGET_EXISTS
+        else:
+            claimed.pop(source, None)
+            claimed[key] = aid
+            action = "rename" if same_dir else "move"
+        yield aid, path, target, action, reason
+
+
+
 def build_plan(connection: sqlite3.Connection, *, location: str,
                file_template: str = "", dir_template: str = "",
                roots=None, online: bool | None = None,
@@ -263,83 +333,24 @@ def build_plan(connection: sqlite3.Connection, *, location: str,
     reasons: dict[str, int] = {}
     plan: list[dict] = []
 
-    def skip(row, reason: str, target: str = "") -> None:
-        counts["skip"] += 1
-        reasons[reason] = reasons.get(reason, 0) + 1
-        plan.append({"asset_id": row["id"], "location": location,
-                     "current_path": str(row["path"]), "target_path": target,
-                     "action": "skip", "reason": reason})
-
     root_states = None
     if online is None:
         root_states = [root_online(_media_path(root)) for root in declared.get(location, ())]
         online = any(root_states)
-    if not online:
-        for row in rows:
-            skip(row, SKIP_OFFLINE)
-        return _plan(plan, counts, reasons)
-
-    performers = _performers(connection, location)
-    # 目标撞名先按账本已知的路径判一遍：同一批里两行算出同一个名字，或者目标位置上
-    # 已经躺着另一条记录，都在预览里就说清楚，而不是等执行到一半才报一行失败。
+    performers = _performers(connection, location) if online else {}
     claimed = {str(path).casefold(): int(aid) for aid, path in connection.execute(
-        'SELECT id,path FROM asset WHERE location=? AND path IS NOT NULL', (location,))}
-
-    for row in rows:
-        path = str(row["path"])
-        matched, index, _tail = resolve_root(path, declared)
-        if matched != location or index < 0:
-            skip(row, SKIP_OUTSIDE_ROOT)
-            continue
-        root = declared[location][index]
-        if root_states is not None and not root_states[index]:
-            skip(row, SKIP_OFFLINE)
-            continue
-        values = placeholder_values(row, performers.get(int(row["id"]), []))
-        current_dir = ntpath.dirname(path)
-        target_dir = current_dir
-        missing: set[str] = set()
-        if dir_template:
-            rendered, absent = render(dir_template, values, directory=True)
-            missing |= absent
-            if not rendered:
-                skip(row, SKIP_MISSING_FIELD)
-                continue
-            target_dir = ntpath.join(selected_path or root, *rendered.split("/"))
-        name = str(row["name"] or ntpath.basename(path))
-        target_name = clean_filename(name)
-        if file_template:
-            rendered, absent = render(file_template, values)
-            missing |= absent
-            if not rendered:
-                skip(row, SKIP_MISSING_FIELD)
-                continue
-            target_name = rendered + _extension(name)
-        if missing:
-            skip(row, SKIP_MISSING_FIELD)
-            continue
-        target = ntpath.join(target_dir, target_name)
-        if target == path:
+        'SELECT id,path FROM asset WHERE location=? AND path IS NOT NULL', (location,))} if online else {}
+    candidates = _candidates(rows, location, declared, online, root_states, performers, selected_path,
+                             file_template, dir_template)
+    for asset_id, path, target, action, reason in _decisions(candidates, claimed):
+        if action == "unchanged":
             counts["unchanged"] += 1
             continue
-        if ntpath.splitdrive(target)[0].casefold() != ntpath.splitdrive(path)[0].casefold():
-            skip(row, SKIP_CROSS_VOLUME, target)
-            continue
-        if len(target) > MAX_PATH:
-            skip(row, SKIP_TOO_LONG, target)
-            continue
-        occupant = claimed.get(target.casefold())
-        if occupant is not None and occupant != int(row["id"]):
-            skip(row, SKIP_TARGET_EXISTS, target)
-            continue
-        claimed.pop(path.casefold(), None)
-        claimed[target.casefold()] = int(row["id"])
-        counts["change"] += 1
-        plan.append({
-            "asset_id": row["id"], "location": location, "current_path": path,
-            "target_path": target,
-            "action": "rename" if target_dir == current_dir else "move", "reason": "",
-        })
+        if action == "skip":
+            reasons[reason] = reasons.get(reason, 0) + 1
+        counts["skip" if action == "skip" else "change"] += 1
+        plan.append({"asset_id": asset_id, "location": location, "current_path": path,
+                     "target_path": target, "action": action, "reason": reason})
     return _plan(plan, counts, reasons)
 
 
@@ -459,8 +470,11 @@ def _rename(source: str, target: str) -> None:
 
 def _update_row(connection: sqlite3.Connection, asset_id: int,
                 old_path: str, new_path: str) -> int:
+    module = native_stream.extension()
+    if module is not None:
+        return module.organize_update(connection, int(asset_id), old_path, new_path, ntpath.basename(new_path))
     return connection.execute(
-        "UPDATE asset SET path=?,name=? WHERE id=? AND path=?",
+        "UPDATE asset SET path=?,name=? WHERE id=? AND path=? AND disposal IS NULL",
         (new_path, ntpath.basename(new_path), int(asset_id), old_path),
     ).rowcount
 
@@ -500,7 +514,7 @@ def _on_mount(*paths) -> bool:
     return all(isinstance(path, Path) for path in paths)
 
 
-def _relocate(source: str, target: str, worker: media_io.MountWorker) -> str:
+def _relocate(source: str, target: str, worker: media_io.MountWorker, expected=None) -> str:
     """改名并当场判撞名：`ok` 改成了，`missing` 源不在，`taken` 目标被别的文件占着。
 
     本机挂载上的判断与改名在 `worker` 的子进程里一次做完，挂死的挂载只让这一条超时；
@@ -510,13 +524,15 @@ def _relocate(source: str, target: str, worker: media_io.MountWorker) -> str:
     case_only = source.casefold() == target.casefold()
     if _on_mount(local_source, local_target):
         if _location_of(str(source)) not in VERIFIED_RENAME_LOCATIONS:
-            return worker.call('move', str(local_source), str(local_target), case_only)
-        checked = worker.call('move', str(local_source), str(local_target), case_only, False)
+            return worker.call('move', str(local_source), str(local_target), case_only, True, expected)
+        checked = worker.call('move', str(local_source), str(local_target), case_only, False, expected)
         if checked != 'ready':
             return checked
     else:
         if not local_source.exists():
             return 'missing'
+        if expected is not None and _file_identity(source, worker)[1] != expected:
+            return 'changed'
         if local_target.exists() and not case_only:
             return 'taken'
     _rename(source, target)
@@ -544,7 +560,7 @@ def _file_identity(path: str, worker: media_io.MountWorker) -> tuple[bool, list 
 
 
 def _move_one(connection: sqlite3.Connection, asset_id: int,
-              old_path: str, new_path: str, worker: media_io.MountWorker | None = None) -> str:
+              old_path: str, new_path: str, worker: media_io.MountWorker | None = None, *, expected=None) -> str:
     """动一个文件并同步账本；返回 `ok` 或跳过／失败原因。
 
     账本写失败就把文件改回去：反过来留下的是一条指向不存在路径的行，而它看起来
@@ -557,12 +573,14 @@ def _move_one(connection: sqlite3.Connection, asset_id: int,
         return _skipped(SKIP_CROSS_VOLUME)
     if worker is None:
         with media_io.MountWorker() as worker:
-            return _move_one(connection, asset_id, old_path, new_path, worker)
+            return _move_one(connection, asset_id, old_path, new_path, worker, expected=expected)
     try:
-        moved = _relocate(old_path, new_path, worker)
+        moved = _relocate(old_path, new_path, worker, expected)
     except OSError as error:
         return _failure("labels.organize.failure.renameFailed", {"error": str(error.strerror or error)},
                         retry_after=transient_delay(error))
+    if moved == 'changed':
+        return _failure('labels.organize.failure.moveUnverified')
     if moved == 'missing':
         return _failure("labels.organize.failure.sourceMissing")
     if moved == 'taken':
@@ -574,7 +592,7 @@ def _move_one(connection: sqlite3.Connection, asset_id: int,
     except Exception as error:
         connection.rollback()
         try:
-            if _relocate(new_path, old_path, worker) == 'ok':
+            if _relocate(new_path, old_path, worker, expected) == 'ok':
                 return _failure("labels.organize.failure.ledgerRolledBack", {"error": nested_message(error)})
         except OSError:
             pass
@@ -582,40 +600,103 @@ def _move_one(connection: sqlite3.Connection, asset_id: int,
     return "ok"
 
 
+def _evidence(exists, identity, expected):
+    if not exists:
+        return "missing"
+    if expected is None:
+        return "unstamped"
+    return "same" if identity == expected else "other"
+
+
+def _settlement_step(position, pending, source, target):
+    module = native_stream.extension()
+    if module is not None:
+        return module.organize_settle(position, pending, source, target)
+    if position == "target":
+        return {"missing": "changed", "other": "unverified"}.get(target, "complete")
+    if position != "source":
+        return "changed"
+    if source == "other":
+        return "unverified"
+    if source == "missing":
+        if not pending:
+            return "missing"
+        return "commit" if target == "same" else "unverified"
+    return "rename" if pending else "record"
+
+
+def _observe_move(ledger_path, old_path, new_path, worker, intent, expected):
+    if intent is not None:
+        if intent.get("from") != old_path or intent.get("to") != new_path:
+            return "unverified", None
+        if expected is not None and intent.get("identity") != expected:
+            return "unverified", None
+        expected = intent.get("identity")
+    source = target = "missing"
+    identity = None
+    if ledger_path == new_path:
+        position = "target"
+        if _landed(new_path, old_path, worker):
+            identity = _file_identity(new_path, worker)[1] if expected is not None else None
+            target = _evidence(True, identity, expected)
+    elif ledger_path == old_path:
+        position = "source"
+        exists, identity = _file_identity(old_path, worker)
+        source = _evidence(exists, identity, expected)
+        if not exists and intent is not None:
+            target = _evidence(*_file_identity(new_path, worker), expected)
+    else:
+        position = "changed"
+    return _settlement_step(position, intent is not None, source, target), identity
+
+
+def _invalid_move(old_path, new_path):
+    if ntpath.splitdrive(old_path)[0].casefold() != ntpath.splitdrive(new_path)[0].casefold():
+        return _skipped(SKIP_CROSS_VOLUME)
+    for path in (old_path, new_path):
+        if "\x00" in path or ".." in PureWindowsPath(path).parts or not ntpath.isabs(path):
+            return _skipped(SKIP_OUTSIDE_ROOT)
+    roots = location_roots()
+    if resolve_root(old_path, roots)[:2] != resolve_root(new_path, roots)[:2]:
+        return _skipped(SKIP_OUTSIDE_ROOT)
+    return None
+
+
 def _settle(connection: sqlite3.Connection, asset_id: int, ledger_path: str | None,
             old_path: str, new_path: str, worker: media_io.MountWorker, *, pending: dict,
-            save: Callable[[], None], cloud=None) -> str:
-    """一条要从 `old_path` 改到 `new_path` 的结果：账本与文件都已在新位置就算做完
-    （上一轮提交了账本、没来得及记日志），否则动一次。"""
+            save: Callable[[], None], cloud=None, expected=None) -> str:
+    """先核对正在恢复的改名与文件身份，再决定补账、执行或保留待查回执。"""
     if cloud is not None:
         from .organize_cloud_batch import settle
         return settle(cloud, connection, asset_id, ledger_path, old_path, new_path, pending, save)
+    invalid = _invalid_move(old_path, new_path)
+    if invalid:
+        return invalid
     key = str(asset_id)
-    intent = pending.get(key)
     try:
-        if ledger_path == new_path:
-            if _landed(new_path, old_path, worker):
-                return 'ok'
-        if ledger_path != old_path:
-            return _failure("errors.organize.rowChanged")
-        source_exists, identity = _file_identity(old_path, worker)
-        if intent is not None:
-            if intent['from'] != old_path or intent['to'] != new_path:
-                return _failure("labels.organize.failure.moveUnverified")
-            expected = intent['identity']
-            if not source_exists:
-                if expected is None or _file_identity(new_path, worker)[1] != expected:
-                    return _failure("labels.organize.failure.moveUnverified")
+        step, identity = _observe_move(ledger_path, old_path, new_path, worker, pending.get(key), expected)
+        match step:
+            case "complete":
+                return "ok"
+            case "commit":
                 return _settle_moved(connection, asset_id, old_path, new_path)
-            if expected is not None and identity != expected:
+            case "changed":
+                return _failure("errors.organize.rowChanged")
+            case "missing":
+                return _failure("labels.organize.failure.sourceMissing")
+            case "unverified":
                 return _failure("labels.organize.failure.moveUnverified")
-        elif source_exists:
-            pending[key] = {'from': old_path, 'to': new_path, 'identity': identity}
-            save()
+            case "record":
+                pending[key] = {"from": old_path, "to": new_path, "identity": identity}
+                save()
+            case "rename":
+                pass
+            case _:
+                raise RuntimeError("invalid organization step")
     except OSError as error:
         return _failure("labels.organize.failure.renameFailed", {"error": str(error.strerror or error)},
                         retry_after=transient_delay(error))
-    outcome = _move_one(connection, asset_id, old_path, new_path, worker)
+    outcome = _move_one(connection, asset_id, old_path, new_path, worker, expected=identity)
     if isinstance(outcome, MoveFailure) and outcome.code in {
         SKIP_REASON_CODES[SKIP_CROSS_VOLUME], SKIP_REASON_CODES[SKIP_TARGET_EXISTS],
         'labels.organize.failure.ledgerRolledBack',
@@ -650,6 +731,17 @@ def _apply_planned_row(connection, row, worker, pending, save, cloud):
                    pending=pending, save=save, cloud=cloud)
 
 
+def _unique_moves(rows):
+    planned = {}
+    for row in rows:
+        if row.get("action") not in {"rename", "move"}:
+            continue
+        previous = planned.setdefault(int(row["asset_id"]), row)
+        if previous != row:
+            raise OrganizeError("errors.organize.rowChanged")
+    return list(planned.values())
+
+
 def apply_plan(connection: sqlite3.Connection, rows: Sequence[dict], *,
                generated_root: Path | str, progress: Callable[..., None] | None = None,
                stamp: str | None = None, cloud_writers=None) -> dict:
@@ -662,7 +754,7 @@ def apply_plan(connection: sqlite3.Connection, rows: Sequence[dict], *,
     记失败，剩下的换新进程照做。每条做完先记日志再报进度，取消从进度回调抛出，
     在两条之间生效。
     """
-    movable = [row for row in rows if row.get("action") in {"rename", "move"}]
+    movable = _unique_moves(rows)
     writers = cloud_writers or {}
     refuse_unverified(path for row in movable
                       if (row["current_path"], row["target_path"]) not in writers
@@ -690,6 +782,8 @@ def apply_plan(connection: sqlite3.Connection, rows: Sequence[dict], *,
                 if outcome == "ok":
                     intent = pending.pop(str(row["asset_id"]), {})
                     entry = {"asset_id": int(row["asset_id"]), "old_path": old_path, "new_path": new_path}
+                    if intent.get("identity") is not None:
+                        entry["identity"] = intent["identity"]
                     if (old_path, new_path) in writers:
                         entry["location"] = "pikpak"
                         entry["cloud"] = intent["cloud"]
@@ -709,6 +803,46 @@ def apply_plan(connection: sqlite3.Connection, rows: Sequence[dict], *,
             "batch": log_path.name, "log_path": str(log_path)}
 
 
+def _interrupted_moves(entries, pending):
+    recorded = {str(entry["asset_id"]) for entry in entries}
+    for key, intent in pending.items():
+        if key in recorded:
+            continue
+        entry = {"asset_id": int(key), "old_path": intent["from"], "new_path": intent["to"]}
+        if "cloud" in intent:
+            entry.update(location="pikpak", cloud=intent["cloud"])
+        else:
+            entry.update(interrupted=True, identity=intent.get("identity"))
+        yield entry
+
+
+def _rollback_interrupted(connection, entry, ledger_path, worker, pending, save):
+    asset_id = entry["asset_id"]
+    source, target = entry["old_path"], entry["new_path"]
+    identity = entry["identity"]
+    invalid = _invalid_move(source, target)
+    if invalid:
+        return invalid
+    if identity is None:
+        return _failure("labels.organize.failure.moveUnverified")
+    if ledger_path == target:
+        # Commit survived but the receipt did not. The original intent remains
+        # on disk until both the inverse rename and its ledger update succeed.
+        inverse = {str(asset_id): {"from": target, "to": source, "identity": identity}}
+        return _settle(connection, asset_id, ledger_path, target, source, worker,
+                       pending=inverse, save=save, expected=identity)
+    try:
+        step, _ = _observe_move(ledger_path, source, target, worker, pending[str(asset_id)], identity)
+        if step == "rename":
+            return "ok"
+        if step == "commit" and _relocate(target, source, worker, identity) == "ok":
+            return "ok"
+    except OSError as error:
+        return _failure("labels.organize.failure.renameFailed", {"error": str(error.strerror or error)},
+                        retry_after=transient_delay(error))
+    return _failure("labels.organize.failure.moveUnverified")
+
+
 def rollback_batch(connection: sqlite3.Connection, log_path: Path | str, *,
                    progress: Callable[..., None] | None = None, verify_cloud: bool = False) -> dict:
     """把一个批次逆序改回去。已经被人手工改过的行改不回来，单独报出来。"""
@@ -717,11 +851,7 @@ def rollback_batch(connection: sqlite3.Connection, log_path: Path | str, *,
     entries = list(payload.get("entries") or [])
     previous_restored = int(payload.get('restored_count') or 0)
     pending = payload.setdefault('pending', {})
-    reversing = {str(entry['asset_id']) for entry in entries}
-    interrupted = [dict(asset_id=int(key), old_path=intent['from'], new_path=intent['to'],
-                        location='pikpak', cloud=intent['cloud']) for key, intent in pending.items()
-                   if key not in reversing and 'cloud' in intent]
-    to_restore = entries + interrupted
+    to_restore = entries + list(_interrupted_moves(entries, pending))
     moves = [(entry['old_path'], entry['new_path'], entry.get('location')) for entry in to_restore]
     sessions = nullcontext({})
     if verify_cloud:
@@ -736,10 +866,13 @@ def rollback_batch(connection: sqlite3.Connection, log_path: Path | str, *,
         for index, entry in enumerate(reversed(to_restore), 1):
             asset_id = int(entry['asset_id'])
             source, target = entry['old_path'], entry['new_path']
-            current = connection.execute('SELECT path FROM asset WHERE id=?', (asset_id,)).fetchone()
+            current = connection.execute(
+                'SELECT path FROM asset WHERE id=? AND disposal IS NULL', (asset_id,)).fetchone()
             ledger_path = current[0] if current else None
             cloud = writers.get((source, target))
-            if 'cloud' in entry:
+            if entry.get("interrupted"):
+                outcome = _rollback_interrupted(connection, entry, ledger_path, worker, pending, save)
+            elif 'cloud' in entry:
                 from .organize_cloud_batch import settle
                 if cloud is None:
                     raise OrganizeError('errors.organize.unverifiedBatch', {'locations': 'pikpak'})
@@ -748,7 +881,7 @@ def rollback_batch(connection: sqlite3.Connection, log_path: Path | str, *,
                                  restoring=True)
             else:
                 outcome = _settle(connection, asset_id, ledger_path, target, source, worker,
-                                  pending=pending, save=save, cloud=cloud)
+                                  pending=pending, save=save, cloud=cloud, expected=entry.get("identity"))
             if outcome == "ok":
                 pending.pop(str(entry["asset_id"]), None)
                 restored.append(entry)

@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0203-native-writes.md sha256:dd531653941f -->
+<!-- translated-from: docs/zh-CN/adr/0203-native-writes.md sha256:6240b047e7a2 -->
 
 # ADR-0203 Keep configuration publication and job writes with the existing owners
 
@@ -41,3 +41,7 @@ The transitional Python host owns login, command types, local profile selection,
 ## Cleanup, recycle bin and cache retention
 
 `peach-cleanup` performs conditional recycle, missing item and link updates on the existing ledger connection. It compares duplicates, selects candidate matches for orphan records, interprets link checks and orders cache eviction under the retention policy. React confirms the filtered selection. The writer rechecks dismissals, disposal and undo inside its transaction. Old requests retain count validation. Purges verify scanned identity and staged files and attempt each restoration on failure. Python still owns jobs, backups, file and mount operations, upstream probes, record transfers and compatibility fallback. Tests use disposable files and loopback data. Remote deletion was not exercised.
+
+## File organization and rollback
+
+`peach-organize` parses optional template groups, assigns names in ledger order and classifies moves, renames, collisions and skips. It writes through the original connection only while the path and active status match. Execution compares the reviewed plan, and undo names the confirmed journal. Forward and reverse operations save intent and file identity. Recovery commits only on matching evidence and leaves a changed file for inspection. Older requests without a preview token keep the original confirmation flow. Python still binds paths, applies Unicode rules, reads fields, writes CSV and backups, owns jobs and journals and operates mount workers and cloud receipts. Tests use temporary roots and simulated cloud providers.

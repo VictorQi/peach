@@ -22,7 +22,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-from . import interface_text
+from . import interface_text, native_stream
 from .content_words import UNCENSORED_FILENAME_WORD
 from .user_messages import UserFacingError, error_fields
 
@@ -238,6 +238,19 @@ def required_fields(template: str) -> frozenset[str]:
     return frozenset(walk(_parse(template)))
 
 
+def _native_template(module, text, directory, values):
+    fields = {key: sanitise_component(values.get(key, "")) for key in PLACEHOLDER_KEYS}
+    template, output, missing, error, name = module.organize_template(text, directory, fields)
+    if error == "unknownPlaceholder":
+        raise TemplateError("errors.organizeTemplates.unknownPlaceholder", {
+            "placeholder": f"{{{name}}}",
+            "available": "、".join(f"{{{key}}}" for key in PLACEHOLDERS)})
+    if error:
+        raise TemplateError(f"errors.organizeTemplates.{error}")
+    return template, output, frozenset(missing)
+
+
+
 def validate_template(template: str, *, directory: bool = False) -> str:
     """校验并返回规范化的模板；不合法抛 `TemplateError`。
 
@@ -247,6 +260,9 @@ def validate_template(template: str, *, directory: bool = False) -> str:
     text = str(template or "").strip()
     if not text:
         return ""
+    module = native_stream.extension()
+    if module is not None:
+        return _native_template(module, text, directory, {})[0]
     if len(text) > 300:
         raise TemplateError("errors.organizeTemplates.tooLong")
     _parse(text)  # 记号配对与占位符名字先过一遍
@@ -273,12 +289,16 @@ def render(template: str, values: dict[str, str], *,
     缺失的占位符一起返回而不是抛异常：调用方要把「这一行为什么没整理」写进计划 CSV，
     一次说清楚缺哪几个字段，比让用户改一次模板试一次强。
     """
-    normalised = validate_template(template, directory=directory)
-    if not normalised:
-        return "", frozenset()
-    missing = {name for name in required_fields(normalised)
-               if not sanitise_component(values.get(name, ""))}
-    text, _filled = _render_tokens(_parse(normalised), values)
+    module = native_stream.extension()
+    if module is None:
+        normalised = validate_template(template, directory=directory)
+        if not normalised:
+            return "", frozenset()
+        missing = {name for name in required_fields(normalised)
+                   if not sanitise_component(values.get(name, ""))}
+        text, _filled = _render_tokens(_parse(normalised), values)
+    else:
+        _, text, missing = _native_template(module, str(template or "").strip(), directory, values)
     components = [sanitise_component(part) for part in text.split("/")] if directory \
         else [sanitise_component(text)]
     components = [part for part in components if part]

@@ -7,6 +7,7 @@ mod edit;
 mod entity;
 mod jobs;
 mod lists;
+mod organize;
 mod personal;
 mod player;
 mod relations;
@@ -469,6 +470,14 @@ mod _peach_native {
     use super::lists::playlist_faces;
     #[pymodule_export]
     use super::lists::playlist_selection;
+    #[pymodule_export]
+    use super::organize::organize_plan;
+    #[pymodule_export]
+    use super::organize::organize_settle;
+    #[pymodule_export]
+    use super::organize::organize_template;
+    #[pymodule_export]
+    use super::organize::organize_update;
     #[pymodule_export]
     use super::personal::change_shortcuts;
     #[pymodule_export]

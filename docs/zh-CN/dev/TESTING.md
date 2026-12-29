@@ -147,6 +147,7 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 & .\scripts\test.ps1 -Focus test_native_personal,test_native_lists,test_web_library_shortcuts,test_interaction
 & .\scripts\test.ps1 -Focus test_native_edit,test_native_user_cover,test_native_relations,test_native_tags
 & .\scripts\test.ps1 -Focus test_native_cleanup,test_native_maintenance
+& .\scripts\test.ps1 -Focus test_native_organize
 ```
 
 `test_native_stream` 在临时目录构建调试扩展，与原实现逐字节核对普通文件、虚拟 MP4、SMB 区间和 STRM 文本。并发用例占满送流线程，再取消同样数量的排队请求，核验文件打开次数和清理。Windows 原播放器用例加载发布扩展，验证音轨解码、全屏、字幕、拖动、续播、关闭和句柄释放。开发时可在已同步的 Windows 环境执行 `& .\scripts\build_native_media.ps1 -TargetDirectory target` 同时构建两个原生组件。
@@ -186,6 +187,8 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 `test_native_edit`、`test_native_user_cover`、`test_native_relations` 和 `test_native_tags` 对照原库字段保护、过期版本、封面失败恢复、同数量换片、旧 ID、深层厂牌、任务期间标签快照及撤销。临时原页面编辑并恢复封面，重启后仅交回标题，再从档案页确认归并，核对合并备份与外键。
 
 `test_native_cleanup` 和 `test_native_maintenance` 检查同数换片、确认后的人工排除、过期撤销、文件替换、恢复失败、目录离线、链接变化与缓存占用。临时原页面接回评分、喜欢和播放记录，重启再播放，核对外键与转移次数。
+
+`test_native_organize` 对照 1,024 组模板输入与 20 组计划，复核确认后换片、改名竞态、重复行、写入中断与回滚。原页面执行改名，重启后回滚并重新播放，逐字节核对媒体并检查评分、外键、批次和备份。
 
 源码运行前执行 `cargo build --release --locked -p peach-media --target-dir target`，扫描入口会使用 `target/release` 下的程序。Windows 打包入口调用 `scripts/build_native_media.ps1`，核对程序与目标依赖许可后放入 `tools/native`。定向验证不签发交付记录。流程与剩余 Python 依赖见[迁移矩阵](NATIVE_MIGRATION.md)。
 

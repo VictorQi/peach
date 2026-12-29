@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:e084342083cd -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:1ef40c5f81d0 -->
 
 # Peach Native migration matrix
 
@@ -32,7 +32,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 4 | `personal` | Edit playlists, queue and search preferences | 5 / 0 | jobs, lists | Original UI verified |
 | 4 | `edit` | Protect manual edits, tags and cover crops | 18 / 2 | scan | Original UI verified |
 | 4 | `cleanup` | Review duplicates and restore discarded files | 18 / 4 | edit, personal | Original UI verified |
-| 4 | `organize` | Preview, apply and roll back file organization | 5 / 0 | cleanup | Pending analysis |
+| 4 | `organize` | Preview, apply and roll back file organization | 5 / 0 | cleanup | Original UI verified |
 | 4 | `repair` | Repair a damaged media file | 2 / 0 | organize | Pending analysis |
 | 5 | `sidecar` | Read local NFO files and sidecar artwork | — | repair | Pending analysis |
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Pending analysis |
@@ -157,3 +157,7 @@ The transitional Python host owns login, command types, local profile selection,
 ## Cleanup, recycle bin and cache retention
 
 `peach-cleanup` performs conditional recycle, missing item and link updates on the existing ledger connection. It compares duplicates, selects candidate matches for orphan records, interprets link checks and orders cache eviction under the retention policy. React confirms the filtered selection. The writer rechecks dismissals, disposal and undo inside its transaction. Old requests retain count validation. Purges verify scanned identity and staged files and attempt each restoration on failure. Python still owns jobs, backups, file and mount operations, upstream probes, record transfers and compatibility fallback. Tests use disposable files and loopback data. Remote deletion was not exercised.
+
+## File organization and rollback
+
+`peach-organize` parses optional template groups, assigns names in ledger order and classifies moves, renames, collisions and skips. It writes through the original connection only while the path and active status match. Execution compares the reviewed plan, and undo names the confirmed journal. Forward and reverse operations save intent and file identity. Recovery commits only on matching evidence and leaves a changed file for inspection. Older requests without a preview token keep the original confirmation flow. Python still binds paths, applies Unicode rules, reads fields, writes CSV and backups, owns jobs and journals and operates mount workers and cloud receipts. Tests use temporary roots and simulated cloud providers.

@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 import time
 from contextlib import nullcontext
@@ -75,18 +77,29 @@ def q_organize_example(_contract, args=None) -> dict:
     return example_path(str(args.get("file_template") or ""), str(args.get("dir_template") or ""), _language(args))
 
 
+def _plan_token(request, plan):
+    encoded = json.dumps([request, plan["counts"], plan["rows"]], ensure_ascii=False,
+                         sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _reviewed_plan(contract, location, path, file_template, dir_template):
+    with contract.catalog_snapshot(), contract.read_connection() as connection:
+        plan = organize.build_plan(connection, location=location, file_template=file_template,
+                                   dir_template=dir_template, path=path)
+    return plan, _plan_token([location, path, file_template, dir_template], plan)
+
+
+
 def w_organize_preview(contract, body) -> dict:
     """出计划：写一份 CSV，回给界面会变的行（上限 200）与跳过统计。"""
     location, file_template, dir_template = _templates(contract, body)
     path_scope = organize.scope_path(location, body.get('path', ''))
-    with contract.read_connection() as connection:
-        plan = organize.build_plan(connection, location=location,
-                                   file_template=file_template, dir_template=dir_template,
-                                   path=path_scope)
+    plan, token = _reviewed_plan(contract, location, path_scope, file_template, dir_template)
     path = organize.plan_path(contract.candidate_root, location)
     organize.write_plan(path, plan["rows"])
     changes = [row for row in plan["rows"] if row["action"] != "skip"]
-    return {"ok": True, "location": location, "path": path_scope, "counts": plan["counts"],
+    return {"ok": True, "location": location, "path": path_scope, "token": token, "counts": plan["counts"],
             "reasons": plan["reasons"], "reason_codes": plan["reason_codes"], "rows": changes[:200],
             "truncated": len(changes) > 200, "plan_csv": str(path)}
 
@@ -121,6 +134,28 @@ def _run_write(contract, job_id: str, work) -> dict:
     return {**result, "backup": str(backup), 'existing_foreign_keys': len(baseline)}
 
 
+def _exclude_isolated(plan, ids):
+    # Trash isolation may remove a reviewed move. Never promote a previously skipped collision.
+    isolated = set(ids)
+    kept = [row for row in plan["rows"] if row["asset_id"] not in isolated]
+    changes = sum(row["action"] != "skip" for row in kept)
+    return {**plan, "rows": kept, "counts": {**plan["counts"], "change": changes, "skip": len(kept) - changes}}
+
+
+def _confirm_plan(contract, body, request, recovering):
+    if "token" not in body:
+        return None
+    request["token"] = body["token"]
+    if recovering:
+        # A saved job can already have committed part of the approved plan.
+        return None
+    plan, token = _reviewed_plan(contract, request["location"], request["path"],
+                                 request["file_template"], request["dir_template"])
+    if token != request["token"]:
+        raise organize.OrganizeError("errors.organize.rowChanged")
+    return plan
+
+
 def w_organize_apply(contract, body) -> dict:
     """按确认过的范围与可选模板执行整理，计划由服务端核对。"""
     if body.get("confirm") is not True:
@@ -135,6 +170,8 @@ def w_organize_apply(contract, body) -> dict:
     request = {'confirm': True, 'location': location, 'file_template': file_template,
                'dir_template': dir_template, 'path': path_scope, 'action': 'apply'}
 
+    reviewed = _confirm_plan(contract, body, request, current_job_id.get())
+
     def work(job_id: str) -> None:
         snapshot = job.snapshot() or {}
         batch_stamp = snapshot.get('batch_stamp') or f"{time.strftime('%Y%m%d-%H%M%S')}-{job_id}"
@@ -145,7 +182,11 @@ def w_organize_apply(contract, body) -> dict:
             def build():
                 return organize.build_plan(connection, location=location, file_template=file_template,
                                            dir_template=dir_template, path=path_scope)
-            plan = saved_plan
+            plan = saved_plan or reviewed
+            if plan is None and "token" in request:
+                plan = build()
+                if _plan_token([location, path_scope, file_template, dir_template], plan) != request["token"]:
+                    raise organize.OrganizeError("errors.organize.rowChanged")
             sessions = nullcontext({})
             if location == 'pikpak':
                 from .organize_cloud_batch import file_writers
@@ -158,7 +199,9 @@ def w_organize_apply(contract, body) -> dict:
                 if saved_plan is None:
                     checked = junk.isolate(contract.database, roots=roots)
                     job.update(job_id, junk_isolated=checked['isolated'], junk_review=checked['review'])
-                    if plan is None or checked['isolated']:
+                    if checked["isolated"] and "token" in request:
+                        plan = _exclude_isolated(plan, checked["ids"])
+                    elif plan is None or checked["isolated"]:
                         plan = build()
                     if not job.checkpoint(job_id, plan=plan, batch_stamp=batch_stamp):
                         raise UserInterruptedError("errors.webOrganize.stopped")
@@ -187,6 +230,8 @@ def w_organize_rollback(contract, body) -> dict:
               else organize.batch_for_rollback(contract.candidate_root))
     if latest is None:
         raise UserValueError("api.organize.noBatchToRollBack")
+    if "batch" in body and body["batch"] != latest.name:
+        raise organize.OrganizeError("errors.organize.rowChanged")
     job = contract.organize_job
 
     def work(job_id: str) -> None:
@@ -201,7 +246,7 @@ def w_organize_rollback(contract, body) -> dict:
 
     return job.start(work, restart=True,
                      initial={**stage_fields('organize.rollingBack'), "batch": latest.name},
-                     recovery={'confirm': True, 'action': 'rollback'})
+                     recovery={'confirm': True, 'action': 'rollback', 'batch': latest.name})
 
 
 __all__ = ["ORGANIZE_LOCATIONS", "TemplateError", "q_organize", "w_organize_apply",
