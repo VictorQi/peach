@@ -547,6 +547,7 @@ dependencies = [
  "peach-picture",
  "peach-playback",
  "peach-read",
+ "peach-scan",
  "pyo3",
  "pyo3-build-config",
 ]
@@ -558,6 +559,10 @@ dependencies = [
  "cap-std",
  "winapi-util",
 ]
+
+[[package]]
+name = "peach-scan"
+version = "0.1.0"
 
 [[package]]
 name = "pin-project-lite"

@@ -9,7 +9,8 @@ const browser = await launch();
 const artifacts = '../build/agent-verification/native-media';
 await mkdir(artifacts, { recursive: true });
 const action = process.argv[2];
-const route = action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
+const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
+  : action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
   : action === 'editions' ? '/?thumb=0&sort=new&dir=asc' : '/?thumb=0';
 const opened = await visit(browser, route, VIEWPORTS[0]);
 const { page, problems } = opened;
@@ -44,6 +45,8 @@ try {
     assert.equal(response.request().postDataJSON().action, 'resume');
   } else if (action === 'pause-job' || action === 'resume-job') {
     await restartableJob(action === 'pause-job' ? 'pause' : 'resume');
+  } else if (action.startsWith('scan-')) {
+    await scanFolder();
   } else if (action === 'rules') {
     await applyFolderRule();
   } else if (action === 'taste') {
@@ -66,7 +69,7 @@ try {
   } else if (action === 'pictures') {
     await pictures();
   } else {
-    assert.ok(action === 'play' || action === 'seek' || action === 'hls' || action === 'captions' || action === 'timeline' || action === 'history');
+    assert.ok(action === 'play' || action === 'play-returned' || action === 'seek' || action === 'hls' || action === 'captions' || action === 'timeline' || action === 'history');
     if (action === 'history') await startLoudness();
     const gain = action === 'history' ? page.waitForResponse(async response => {
       if (new URL(response.url()).pathname !== '/api/playback-loudness' || !response.ok()) return false;
@@ -86,8 +89,11 @@ try {
       return url.pathname === '/api/items' && url.searchParams.get('q') === 'fourthmovie';
     });
     await query.press('Enter');
-    assert.equal((await (await found).json()).items.length, 1);
-    const card = page.locator('#grid [data-media-card]').filter({ hasText: /fourthmovie/i });
+    const { items } = await (await found).json();
+    assert.equal(items.length, 1);
+    if (action === 'play-returned') assert.equal(items[0].id, 1);
+    const visibleName = action === 'play-returned' ? /renamed\.mp4/ : /fourthmovie/i;
+    const card = page.locator('#grid [data-media-card]').filter({ hasText: visibleName });
     await card.waitFor();
     await page.screenshot({ path: join(artifacts, 'search.png') });
     if (action === 'timeline') await hoverMovie(card);
@@ -104,6 +110,7 @@ try {
       return player && player.videoWidth > 0 && player.currentTime > 0.15;
     });
     await page.screenshot({ path: join(artifacts, 'playing.png') });
+    if (action === 'play-returned') await closePlayback();
     if (plan) {
       const first = await (await plan).json();
       assert.equal(first.protocol, 'hls');
@@ -873,4 +880,37 @@ async function restartableJob(action: 'pause' | 'resume') {
     assert.equal(await row.count(), 1);
   }
   await page.screenshot({ path: join(artifacts, action === 'pause' ? 'job-paused.png' : 'job-done.png') });
+}
+
+async function scanFolder() {
+  const incremental = action !== 'scan-full';
+  const card = page.getByRole('region', { name: '扫描与采集', exact: true });
+  await card.getByRole('button', { name: '更多同步方式', exact: true }).click();
+  const menu = page.getByRole('menu', { name: '更多同步方式', exact: true });
+  const title = incremental ? '仅发现新增文件' : '扫描全部文件';
+  const started = page.waitForResponse(r => new URL(r.url()).pathname === '/api/library-processing'
+    && r.request().method() === 'POST');
+  await menu.getByText(title, { exact: true }).click();
+  if (!incremental) {
+    const dialog = page.getByRole('dialog', { name: title, exact: true });
+    await dialog.getByRole('button', { name: title, exact: true }).click();
+  }
+  const response = await started;
+  assert.equal(response.status(), 200, await response.text());
+  const command = response.request().postDataJSON();
+  assert.equal(command.stage, 'scan');
+  assert.equal(command.incremental ?? false, incremental);
+  const { run_id } = await response.json();
+  assert.ok(Number(run_id) > 0);
+  await page.waitForFunction(async id => {
+    const reply = await fetch('/api/tasks/' + id, { cache: 'no-store' });
+    const { run } = await reply.json();
+    if (run.status === 'failed' || run.status === 'cancelled') throw new Error(run.status);
+    return run.status === 'succeeded';
+  }, run_id, { polling: 250, timeout: 30_000 });
+  await page.goto(new URL('/tasks', page.url()).href);
+  const complete = page.locator('[data-task-key="library-processing"][data-run-id="' + run_id + '"][data-status="succeeded"]');
+  await complete.waitFor();
+  assert.equal(await complete.count(), 1);
+  await page.screenshot({ path: join(artifacts, action + '.png') });
 }

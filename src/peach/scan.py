@@ -47,7 +47,7 @@ from itertools import chain
 from pathlib import Path, PureWindowsPath
 from filelock import FileLock
 
-from . import folder_rules, interface_text, junk, record_rehome, subtitles, wants
+from . import folder_rules, interface_text, junk, native_stream, record_rehome, subtitles, wants
 from .platform import is_windows_path, is_unmapped, resolve_location, resolve_root
 from .processing_control import checkpoint
 from .scan_timings import ScanTimings
@@ -86,10 +86,12 @@ _DERIVED_THUMB = re.compile(
 
 # 同一路径上的文件回来了，标「已消失」的那一行就是它：清掉 `disposal`，不另起一行。
 # 回收站里的行是用户丢的，文件在不在都不改。
-_UPSERT = """INSERT INTO asset(location,path,name,medium,size,mtime,first_seen,last_seen)
-             VALUES(?,?,?,?,?,?,?,?)
+_INSERT = """INSERT INTO asset(location,path,name,medium,size,mtime,first_seen,last_seen)
+             VALUES(?,?,?,?,?,?,?,?)"""
+_UPSERT = _INSERT + """
              ON CONFLICT(location,path) DO UPDATE SET
                medium=excluded.medium, size=excluded.size, mtime=excluded.mtime, last_seen=excluded.last_seen,
+               disposal_reason=CASE WHEN asset.disposal='vanished' THEN NULL ELSE asset.disposal_reason END,
                disposal=CASE WHEN asset.disposal='vanished' THEN NULL ELSE asset.disposal END"""
 
 
@@ -131,16 +133,21 @@ class ScanPathConflict(ScanTargetError):
 def _registered_paths(connection, location, root):
     """既有路径按 Windows 语义分组，歧义记录单列供复核。"""
     declared = PureWindowsPath(root)
-    groups = {}
-    for asset_id, path in connection.execute(
-            "SELECT id,path FROM asset WHERE location=? AND path IS NOT NULL ORDER BY id", (location,)):
+    rows = []
+    for asset_id, path, disposal in connection.execute(
+            "SELECT id,path,disposal FROM asset WHERE location=? AND path IS NOT NULL ORDER BY id", (location,)):
         target = PureWindowsPath(path)
-        if not target.is_relative_to(declared):
-            continue
-        key = str(target).casefold()
+        if target.is_relative_to(declared):
+            rows.append((asset_id, path, str(target).casefold(), disposal == 'vanished'))
+    if module := native_stream.extension():
+        paths, conflicts, missing = module.scan_index(rows)
+        return paths, {key: ScanPathConflict(entries) for key, entries in conflicts}, missing
+    groups = {}
+    for asset_id, path, key, _ in rows:
         groups.setdefault(key, []).append((asset_id, path))
     return ({key: entries[0][1] for key, entries in groups.items() if len(entries) == 1},
-            {key: ScanPathConflict(entries) for key, entries in groups.items() if len(entries) > 1})
+            {key: ScanPathConflict(entries) for key, entries in groups.items() if len(entries) > 1},
+            {key for _, _, key, missing in rows if missing and len(groups[key]) == 1})
 
 
 def _open_ledger(db_path):
@@ -164,8 +171,10 @@ def _cannot_open(error: sqlite3.OperationalError) -> bool:
 
 
 def _upsert_records(connection, batch, registered, conflicts, *, registered_added=None):
-    rows = []
-    inserted = {}
+    if module := native_stream.extension():
+        records = [(str(PureWindowsPath(row[1])).casefold(), *row) for row in batch]
+        return module.scan_batch(connection, records, registered, conflicts, registered_added)
+    ids = []
     for location, path, *values in batch:
         key = str(PureWindowsPath(path)).casefold()
         if key in conflicts:
@@ -174,19 +183,15 @@ def _upsert_records(connection, batch, registered, conflicts, *, registered_adde
                                    [(values[-1], asset_id) for asset_id in conflicts[key].asset_ids])
             continue
         if key not in registered:
-            inserted.setdefault(location, []).append(path)
+            registered[key] = path
             if registered_added is not None:
                 registered_added.append(key)
-        stored = registered.setdefault(key, path)
-        rows.append((location, stored, *values))
-    connection.executemany(_UPSERT, rows)
-    ids = []
-    for location, paths in inserted.items():
-        for offset in range(0, len(paths), 900):
-            portion = paths[offset:offset+900]
-            ids.extend(row[0] for row in connection.execute(
-                'SELECT id FROM asset WHERE location=? AND path IN ('
-                + ','.join('?'*len(portion))+')', (location, *portion)))
+            added = connection.execute(_INSERT + ' ON CONFLICT(location,path) DO NOTHING RETURNING id',
+                                       (location, path, *values)).fetchone()
+            if added is not None:
+                ids.append(added[0])
+                continue
+        connection.execute(_UPSERT, (location, registered[key], *values))
     return ids
 
 
@@ -221,11 +226,14 @@ def is_sidecar(name: str, videos: frozenset[str], *, artwork_dir: bool = False,
     if re.fullmatch(r'peach-purge-[a-f0-9]{32}\.peach-quarantine', name, re.IGNORECASE):
         return True
     stem, suffix = os.path.splitext(name)
-    if suffix.lower() == ".nfo":
+    extra = is_local_extra(name, path, library_roots=library_roots)
+    image = suffix.lower() in IMAGE
+    if module := native_stream.extension():
+        return module.scan_sidecar(stem.casefold(), suffix.lower(), videos, ARTWORK, extra, image,
+                                   artwork_dir or bool(image and _DERIVED_THUMB.search(stem)))
+    if suffix.lower() == ".nfo" or extra:
         return True
-    if is_local_extra(name, path, library_roots=library_roots):
-        return True
-    if medium_of(name) != "image":
+    if not image:
         return False
     if artwork_dir or _DERIVED_THUMB.search(stem):
         return True
@@ -452,7 +460,7 @@ def ingest_path(
         here = _directory_stats(directory)
     connection = _open_ledger(db_path)
     try:
-        registered, conflicts = _registered_paths(connection, location, str(ledger_dir))
+        registered, conflicts, _ = _registered_paths(connection, location, str(ledger_dir))
         if str(ledger_path).casefold() in conflicts:
             raise conflicts[str(ledger_path).casefold()]
         from .file_identity import FileIdentityIndex
@@ -542,6 +550,16 @@ class ScanResult:
             "conflicts": f"{self.path_conflicts:,}"}, interface_text.local_language())
 
 
+def _ordered(files, children, stack):
+    """倒着压栈，弹出顺序与断点记录的文件顺序均为字典序。"""
+    if module := native_stream.extension():
+        indices, queued = module.scan_entries([entry.name for entry in files], children, stack)
+        stack.extend(queued)
+        return [files[index] for index in indices]
+    stack.extend(sorted(set(children).difference(stack), reverse=True))
+    return sorted(files, key=lambda entry: entry.name)
+
+
 def _walk(top: Path, pending: list[str] | None = None, *, onerror=lambda error: None, read_directory=None,
           timings=None):
     """自顶向下遍历，每个目录给出它里面的非目录条目（`os.DirEntry`）。
@@ -591,10 +609,7 @@ def _walk(top: Path, pending: list[str] | None = None, *, onerror=lambda error: 
                     pass
             else:
                 files.append(entry)
-        # 倒着压栈，弹出来就是字典序，进度行读起来和目录里看到的一致。
-        queued = set(stack)
-        stack.extend(path for path in sorted(subdirectories, reverse=True) if path not in queued)
-        yield directory, sorted(files, key=lambda entry: entry.name)
+        yield directory, _ordered(files, subdirectories, stack)
 
 
 def _relative_directory(directory, top):
@@ -645,8 +660,7 @@ def _walk_smb(top, pending, onerror, timings):
                 else:
                     stat = SimpleNamespace(st_size=entry.size, st_mtime=entry.mtime, st_mtime_ns=entry.mtime_ns)
                     files.append(SimpleNamespace(name=entry.name, path=path, stat=lambda value=stat: value))
-            stack.extend(path for path in sorted(children, reverse=True) if path not in stack)
-            yield directory, sorted(files, key=lambda entry: entry.name)
+            yield directory, _ordered(files, children, stack)
     finally:
         transport.close()
 
@@ -694,12 +708,15 @@ def _pending_directories(previous, walk_root):
     pending = list(previous.get('pending', [str(walk_root)]))
     if previous.get('current_directory'):
         pending.append(previous['current_directory'])
-    from .smb_media import SmbResource
-    if isinstance(walk_root, SmbResource):
-        for value in pending:
-            _relative_directory(value, walk_root)
-        return pending
-    if any(not Path(value).is_relative_to(walk_root) for value in pending):
+    try:
+        parts = [_relative_directory(value, walk_root) for value in pending]
+    except (TypeError, ValueError) as error:
+        raise ScanTargetError('errors.scan.checkpointMismatch') from error
+    module = native_stream.extension()
+    valid = module.scan_resume(parts) if module else all(
+        part not in ('', '.', '..') and not any(c in part for c in '/\\:\x00')
+        for relative in parts for part in relative)
+    if not valid:
         raise ScanTargetError('errors.scan.checkpointMismatch')
     return pending
 
@@ -878,7 +895,7 @@ def _scan_location(
     # 写事务只在每批 upsert 到 commit 之间打开，遍历与 stat 都在两次 commit 之间，不持锁。
     connection = _open_ledger(db_path)
     try:
-        registered, conflicts = timings.call('ledger_index', _registered_paths, connection, location, root)
+        registered, conflicts, missing = timings.call('ledger_index', _registered_paths, connection, location, root)
         from .file_identity import FileIdentityIndex
         identities = FileIdentityIndex(db_path) if location == 'local' and not remote else None
         relocator = record_rehome.CodeRelocator(connection, location, root, walk_root,
@@ -910,7 +927,7 @@ def _scan_location(
                               path=ledger_path, library_roots=library_roots):
                     skipped += 1
                     continue
-                if new_only and ledger_path.casefold() in registered:
+                if new_only and (key := ledger_path.casefold()) in registered and key not in missing:
                     here[name] = (None, None)
                     continue
                 _follow_case_rename(connection, registered, conflicts, location, ledger_root, walk_root,

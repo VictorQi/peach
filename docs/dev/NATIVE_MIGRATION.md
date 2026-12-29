@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:efbb6770a26f -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:6ed528c95833 -->
 
 # Peach Native migration matrix
 
@@ -28,7 +28,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 3 | `stats` | Review statistics and taste | 7 / 1 | index, lists | Original UI verified |
 | 4 | `folders` | Save folders, mounts and library identities | 15 / 0 | stats | Original UI verified |
 | 4 | `jobs` | Control and recover background jobs | 10 / 0 | folders | Original UI verified |
-| 4 | `scan` | Scan incrementally and reconnect moved files | 5 / 0 | jobs | Pending analysis |
+| 4 | `scan` | Scan incrementally and reconnect moved files | 5 / 0 | jobs | Original UI verified |
 | 4 | `personal` | Edit playlists, queue and search preferences | 5 / 0 | jobs, lists | Pending analysis |
 | 4 | `edit` | Protect manual edits, tags and cover crops | 18 / 2 | scan | Pending analysis |
 | 4 | `cleanup` | Review duplicates and restore discarded files | 18 / 4 | edit, personal | Pending analysis |
@@ -137,3 +137,9 @@ Directory enumeration stays in the existing interruptible mount worker. Rust han
 The task center and scanner keep their run IDs and ledger. Rust handles control intent, pause acknowledgement, restart decisions, retry delays, idle windows, followup deduplication and limits. It issues guarded inserts, claims, suspends, resumes, progress and settlement through the existing transaction. Only a conflict on the active mutex index counts as duplicate work. Progress requires a running row. Suspension retains committed checkpoints. A failed pending cancellation can settle on a repeated request. Startup walks all batches by ID. The task page and poll each read task state in one snapshot.
 
 Python still owns command files, threads and processes, OS probes, domain callbacks, notifications and database connections. The table and atomic file formats stay compatible. Stop admission and let current transactions finish before rolling back this batch and rebuilding the matching extension and host.
+
+## Scanning and returning movies
+
+The original full and incremental scan commands use one background job. Rust `peach-scan` orders directories and cursors, classifies sidecars, groups ambiguous paths, restores missing rows, relocates unambiguous file identities, pairs durations and transfers personal references. Only confirmed insertions enter pending work. Manual trash stays untouched. Each transfer and undo uses a savepoint on the original connection. Undo restores pending work and failed receipts leave no partial edits.
+
+Python retains the mount subprocess, identity observations, platform path normalization, batch commits, subtitle pairing, code and creator matching, snapshot serialization and progress. Only one implementation runs per transaction. Stop work and revert this batch to roll back. No table changes.

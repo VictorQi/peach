@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/adr/0203-native-writes.md sha256:187481a2da32 -->
+<!-- translated-from: docs/zh-CN/adr/0203-native-writes.md sha256:e3268c012792 -->
 
 # ADR-0203 Keep configuration publication and job writes with the existing owners
 
@@ -21,3 +21,9 @@ Directory enumeration stays in the existing interruptible mount worker. Rust han
 The task center and scanner keep their run IDs and ledger. Rust handles control intent, pause acknowledgement, restart decisions, retry delays, idle windows, followup deduplication and limits. It issues guarded inserts, claims, suspends, resumes, progress and settlement through the existing transaction. Only a conflict on the active mutex index counts as duplicate work. Progress requires a running row. Suspension retains committed checkpoints. A failed pending cancellation can settle on a repeated request. Startup walks all batches by ID. The task page and poll each read task state in one snapshot.
 
 Python still owns command files, threads and processes, OS probes, domain callbacks, notifications and database connections. The table and atomic file formats stay compatible. Stop admission and let current transactions finish before rolling back this batch and rebuilding the matching extension and host.
+
+## Scanning and returning movies
+
+The original full and incremental scan commands use one background job. Rust `peach-scan` orders directories and cursors, classifies sidecars, groups ambiguous paths, restores missing rows, relocates unambiguous file identities, pairs durations and transfers personal references. Only confirmed insertions enter pending work. Manual trash stays untouched. Each transfer and undo uses a savepoint on the original connection. Undo restores pending work and failed receipts leave no partial edits.
+
+Python retains the mount subprocess, identity observations, platform path normalization, batch commits, subtitle pairing, code and creator matching, snapshot serialization and progress. Only one implementation runs per transaction. Stop work and revert this batch to roll back. No table changes.

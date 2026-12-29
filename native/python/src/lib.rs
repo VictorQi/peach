@@ -8,6 +8,7 @@ mod lists;
 mod player;
 mod resume;
 mod roots;
+mod scan;
 mod search;
 mod stats;
 mod taste;
@@ -455,6 +456,28 @@ mod _peach_native {
     use super::roots::root_positions;
     #[pymodule_export]
     use super::roots::root_steps;
+    #[pymodule_export]
+    use super::scan::scan_batch;
+    #[pymodule_export]
+    use super::scan::scan_closest;
+    #[pymodule_export]
+    use super::scan::scan_counts;
+    #[pymodule_export]
+    use super::scan::scan_entries;
+    #[pymodule_export]
+    use super::scan::scan_index;
+    #[pymodule_export]
+    use super::scan::scan_relocate;
+    #[pymodule_export]
+    use super::scan::scan_resume;
+    #[pymodule_export]
+    use super::scan::scan_scope;
+    #[pymodule_export]
+    use super::scan::scan_sidecar;
+    #[pymodule_export]
+    use super::scan::scan_transfer;
+    #[pymodule_export]
+    use super::scan::scan_unique;
     #[pymodule_export]
     use super::search::catalog_tops;
     #[pymodule_export]
