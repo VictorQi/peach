@@ -681,6 +681,10 @@ def get_indexers(request: Request, _args=Depends(require_auth)):
     local_only(request)
     try:
         return Indexers(request.app.state.downloads.credentials).public()
+    except UserValueError as error:
+        if error.status_code == 409:
+            raise HTTPException(409, error_detail(error)) from None
+        raise HTTPException(400, message_fields("api.configuration.indexersUnreadable")) from None
     except (ValueError, OSError):
         raise HTTPException(400, message_fields("api.configuration.indexersUnreadable")) from None
 

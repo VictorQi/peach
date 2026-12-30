@@ -1966,6 +1966,7 @@
       "tooManyIndexers": "最多配置 {{max}} 个索引器",
       "indexerNotObject": "索引器配置必须是对象",
       "invalidIndexerKey": "索引器编号为空或重复",
+      "invalidIndexerOptions": "请检查索引器地址和开关设置。",
       "invalidRetrySource": "此搜索来源已不可用",
       "invalidIndexerName": "索引器名称最多 80 个字符",
       "invalidApiKey": "API key 格式不正确",

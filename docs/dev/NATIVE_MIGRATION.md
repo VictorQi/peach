@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:89ca66f68ab3 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:a496c3100c35 -->
 
 # Peach Native migration matrix
 
@@ -41,7 +41,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Original UI verified |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Original UI verified |
-| 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
+| 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Indexer settings and resource search verified in the original UI (3/21) |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
 | 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Pending analysis |
 | 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Pending analysis |
@@ -351,3 +351,11 @@ Rust looks up performers, aliases and page ownership in batches on the original 
 The original page sends want, read and ignore actions to `POST /api/feeds/discovery`. The service checks each displayed identity and applies the selection in the same SQLite write transaction. A batch adds only newly selected works. Undo applies only to the additions the service confirmed. Rejected writes leave cards usable. Manual data and asset paths are preserved.
 
 `test_native_feed_new` covers single and bulk actions, undo, duplicates and stale selections on the original page. Python retains access control, transactions, preferences and presentation. The existing scheduler manages follow-up collection. Restoring the previous service, UI and extension preserves the saved state. All 11 subscription routes have been exercised in the original UI.
+
+## Configure indexers and look up a release
+
+Settings use `GET` and `POST /api/configuration/indexers` to read and update the local configuration. The form sends the revision it displayed. An old revision cannot replace later changes. Changing the address clears the draft key. A stored API key is reused only for the same address and local identifier. The Rust configuration check receives only identifiers, name lengths and edit flags.
+
+`GET /api/resources/search` sends digits for FC2 while preserving the complete product identifier in the list and results. Queries retain product letters, publisher prefixes, short serials and date separators. Rust combines duplicate sources by resource identity and keeps the first description and highest seeder count. It sorts by preference, resolution, availability and size. An invalid count does not hide other results. Filtering and reordering leave cached results unchanged.
+
+`test_native_indexers` uses synthetic Torznab responses to check saved preferences, restart, search terms and candidates without submitting a download. Python handles access, settings persistence, network requests, XML parsing and remaining identity rules. Restoring the previous UI, service and extension preserves saved settings.

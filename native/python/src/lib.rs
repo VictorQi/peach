@@ -12,6 +12,7 @@ mod entity;
 mod feed_new;
 mod feeds;
 mod follow;
+mod indexers;
 mod intake;
 mod jobs;
 mod lists;
@@ -549,6 +550,12 @@ mod _peach_native {
     use super::follow::follow_status;
     #[pymodule_export]
     use super::follow::follow_suggestions;
+    #[pymodule_export]
+    use super::indexers::indexer_candidates;
+    #[pymodule_export]
+    use super::indexers::indexer_query;
+    #[pymodule_export]
+    use super::indexers::indexer_retain;
     #[pymodule_export]
     use super::intake::follow_candidates;
     #[pymodule_export]

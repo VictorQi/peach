@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'index-search' ? '/settings/subscriptions'
   : action === 'feed-new' ? '/performers/Lake%20Studio'
   : action === 'feed-subscribe' ? '/subscriptions?tab=add'
   : action === 'feed-check' ? '/subscriptions?tab=list'
@@ -111,6 +112,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'index-search') {
+    await verifyIndexSettings();
   } else if (action === 'feed-new') {
     await verifyNewTitles();
   } else if (action === 'feed-subscribe') {
@@ -524,6 +527,65 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifyIndexSettings() {
+  const origin=new URL(page.url()).origin;
+  const section=page.getByRole('form',{name:'资源搜索',exact:true});
+  const endpoint='/api/configuration/indexers';
+  const initial=await page.request.get(origin+endpoint);
+  assert.equal(initial.status(),200);
+  const original=await initial.json();
+  assert.deepEqual(original.indexers,[]);
+  assert.match(original.revision,/^[0-9a-f]{64}$/);
+  await section.getByRole('button',{name:'添加索引器',exact:true}).click();
+  await section.getByRole('textbox',{name:/名称/}).first().fill('Local Fixture');
+  const urlInput=section.getByRole('textbox',{name:/Torznab 地址/}).first();
+  const draft=section.locator('input[type="password"]').first();
+  await urlInput.fill('https://draft.test/api');
+  await draft.fill('offline-form-only');
+  await urlInput.fill('https://fixture.test/api');
+  assert.equal(await draft.inputValue(),'');
+  const written=page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='POST');
+  await section.getByRole('button',{name:'保存配置',exact:true}).click();
+  const response=await written;
+  assert.equal(response.status(),200);
+  const saved=await response.json();
+  assert.equal(response.request().postDataJSON().revision,original.revision);
+  assert.notEqual(saved.revision,original.revision);
+  const stale=await page.request.post(origin+endpoint,{headers:{Origin:origin},data:{indexers:[],revision:original.revision}});
+  assert.equal(stale.status(),409);
+  assert.equal(saved.indexers.length,1);
+  assert.equal(saved.indexers[0].name,'Local Fixture');
+  assert.equal(saved.indexers[0].enabled,true);
+  assert.equal(saved.indexers[0].api_key_set,false);
+  await page.reload();
+  await section.getByText('Local Fixture',{exact:true}).first().waitFor();
+  await page.screenshot({path:join(artifacts,'indexer-saved.png')});
+  await page.goto(origin+'/jav?tab=wants');
+  await page.getByRole('button',{name:'查找资源',exact:true}).first().click();
+  const form=page.getByRole('form',{name:'查找资源',exact:true});
+  const search=async(code:string,name:string)=>{
+    const field=form.locator('input').first();
+    await field.fill(code);
+    const request=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/resources/search');
+    await field.press('Enter');
+    const result=await request;
+    const data=await result.json();
+    assert.equal(data.state,'ready');
+    assert.equal(result.status(),200);
+    assert.equal(data.items.length,1);
+    assert.equal(data.items[0].name,name);
+    assert.deepEqual(data.items[0].origins,['Local Fixture']);
+    await form.getByText(name,{exact:false}).first().waitFor();
+  };
+  await search('SSIS-950C','SSIS-950C Full 1080p');
+  await page.screenshot({path:join(artifacts,'indexer-letter.png')});
+  await search('FC2-PPV-1234567','FC2-PPV-1234567 Full 720p');
+  await page.screenshot({path:join(artifacts,'indexer-digits.png')});
+  assert.equal(await form.locator('img[src*="local+fixture"]').count(),0);
+  await page.keyboard.press('Escape');
+  await form.waitFor({state:'detached'});
 }
 
 async function verifyNewTitles(){

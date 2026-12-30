@@ -15,6 +15,7 @@ import re
 import threading
 import time
 from collections import Counter, OrderedDict
+from copy import deepcopy
 from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -65,6 +66,65 @@ def endpoint(value: object) -> str:
     return text
 
 
+def _index_version(revision):
+    return hashlib.sha256(repr(revision).encode()).hexdigest()
+
+
+def _index_fields(row):
+    if not isinstance(row, dict):
+        raise UserValueError("errors.resourceSearch.indexerNotObject")
+    if not isinstance(row.get('key'), str):
+        raise UserValueError("errors.resourceSearch.invalidIndexerKey")
+    if not isinstance(row.get("name", ""), str):
+        raise UserValueError("errors.resourceSearch.invalidIndexerName")
+    if not isinstance(row.get("api_key", ""), str):
+        raise UserValueError("errors.resourceSearch.invalidApiKey")
+    if not isinstance(row.get('url'), str) or any(
+            type(row.get(key, False)) is not bool for key in ('enabled', 'clear_api_key')):
+        raise UserValueError("errors.resourceSearch.invalidIndexerOptions")
+    value = row.get("api_key", "").strip()
+    if len(value) > 512 or any(char.isspace() for char in value):
+        raise UserValueError("errors.resourceSearch.invalidApiKey")
+    return row['key'], row.get('name', '').strip(), endpoint(row["url"]), value
+
+
+def _retained(fields):
+    if module := native_stream.extension():
+        try:
+            return module.indexer_retain(fields)
+        except ValueError as error:
+            if str(error) == 'name':
+                raise UserValueError("errors.resourceSearch.invalidIndexerName") from error
+            raise UserValueError("errors.resourceSearch.invalidIndexerKey") from error
+    seen, keep = set(), []
+    for key, length, same, clear, filled in fields:
+        if not re.fullmatch(r'[a-zA-Z0-9_-]{1,48}', key) or key in seen:
+            raise UserValueError("errors.resourceSearch.invalidIndexerKey")
+        if length > 80:
+            raise UserValueError("errors.resourceSearch.invalidIndexerName")
+        seen.add(key)
+        keep.append(same and not clear and not filled)
+    return keep
+
+
+def _updated_indexers(rows, previous):
+    if not isinstance(rows, list) or len(rows) > MAX_INDEXERS:
+        raise UserValueError("errors.resourceSearch.tooManyIndexers", {"max": MAX_INDEXERS})
+    parsed = [_index_fields(row) for row in rows]
+    retained = _retained([
+        (key, len(name), previous.get(key, {}).get('url') == url, row.get('clear_api_key', False), bool(value))
+        for row, (key, name, url, value) in zip(rows, parsed, strict=True)])
+    saved = []
+    names = [name for _, name, _, _ in parsed]
+    for row, (key, name, url, value), reuse in zip(rows, parsed, retained, strict=True):
+        if not name:
+            name = endpoint_label(url, [*names, *(item["name"] for item in saved)])
+        if reuse:
+            value = previous[key].get("api_key", "")
+        saved.append(dict(key=key, name=name, url=url, api_key=value, enabled=row.get("enabled", False)))
+    return saved
+
+
 class Indexers:
     def __init__(self, credentials: CredentialStore):
         self.credentials = credentials
@@ -80,54 +140,38 @@ class Indexers:
                     raise ValueError
                 if not isinstance(row.get("name"), str) or type(row.get("enabled")) is not bool:
                     raise ValueError
+                if not isinstance(row.get("api_key", ""), str):
+                    raise ValueError
                 endpoint(row.get("url"))
+            _retained([(row['key'], len(row['name']), False, False, False) for row in rows])
             return rows
         except (CredentialError, ValueError, TypeError):
             raise UserValueError("errors.resourceSearch.unreadableConfig") from None
 
     def public(self) -> dict:
+        revision = self.credentials.revision(CREDENTIAL)
+        rows = self.load()
+        if revision != self.credentials.revision(CREDENTIAL):
+            raise UserValueError("errors.resourceSearch.indexersChanged", status_code=409)
         return {"indexers": [
             {name: row[name] for name in ("key", "name", "url", "enabled")}
             | {"api_key_set": bool(row.get("api_key"))}
-            for row in self.load()], "max_indexers": MAX_INDEXERS}
+            for row in rows], "max_indexers": MAX_INDEXERS, "revision": _index_version(revision)}
 
     def save(self, body: dict) -> dict:
         revision = self.credentials.revision(CREDENTIAL)
-        if isinstance(body, dict) and body.get("action") == "remove_api_key":
-            current = self.load()
+        if not isinstance(body, dict):
+            raise UserValueError('errors.resourceSearch.invalidIndexerOptions')
+        if 'revision' in body and body['revision'] != _index_version(revision):
+            raise UserValueError('errors.resourceSearch.indexersChanged', status_code=409)
+        current = self.load()
+        if body.get("action") == "remove_api_key":
             target = next((item for item in current if item["key"] == body.get("key")), None)
             if target is None:
                 raise UserValueError("errors.resourceSearch.invalidIndexerKey")
             target["api_key"] = ""
             return self._write(current, revision)
-        rows = body.get("indexers") if isinstance(body, dict) else None
-        if not isinstance(rows, list) or len(rows) > MAX_INDEXERS:
-            raise UserValueError("errors.resourceSearch.tooManyIndexers", {"max": MAX_INDEXERS})
-        previous = {row["key"]: row for row in self.load()}
-        saved: list[dict] = []
-        keys: set[str] = set()
-        for row in rows:
-            if not isinstance(row, dict):
-                raise UserValueError("errors.resourceSearch.indexerNotObject")
-            key = str(row.get("key") or "")
-            name = str(row.get("name") or "").strip()
-            if not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", key) or key in keys:
-                raise UserValueError("errors.resourceSearch.invalidIndexerKey")
-            if len(name) > 80:
-                raise UserValueError("errors.resourceSearch.invalidIndexerName")
-            address = endpoint(row.get("url"))
-            if not name:
-                supplied = [item.get("name") for item in rows if isinstance(item, dict)]
-                name = endpoint_label(address, [*supplied, *(item["name"] for item in saved)])
-            old = previous.get(key, {})
-            secret = str(row.get("api_key") or "").strip()
-            if not secret and not row.get("clear_api_key") and old.get("url") == address:
-                secret = old.get("api_key", "")
-            if len(secret) > 512 or any(char.isspace() for char in secret):
-                raise UserValueError("errors.resourceSearch.invalidApiKey")
-            saved.append(dict(key=key, name=name, url=address, api_key=secret,
-                              enabled=row.get("enabled") is True))
-            keys.add(key)
+        saved = _updated_indexers(body.get("indexers"), {row['key']: row for row in current})
         return self._write(saved, revision)
 
     def _write(self, rows, revision):
@@ -287,6 +331,9 @@ def torrent_info_hash(data: bytes) -> str:
     return hashlib.sha1(bencode2.bencode(info)).hexdigest()
 
 
+# 来源报告的数量还要由浏览器精确显示。异常条目不能影响同页其他作品。
+MAX_SAFE_COUNT = 2**53 - 1
+
 #: 条目被筛掉的原因。搜索结果为空时据此分开「索引器里没有」和「有，但都不合格」。
 REJECT_REASONS = {"code": "labels.resourceSearch.reject.code", "size": "labels.resourceSearch.reject.size",
                   "seeders": "labels.resourceSearch.reject.seeders", "hash": "labels.resourceSearch.reject.hash"}
@@ -309,7 +356,7 @@ def candidate(item, indexer: dict, code: str, filters: Filters,
         return reject("code")
     if item.size is None or not filters.min_size <= item.size <= filters.max_size:
         return reject("size")
-    if item.seeders is None or item.seeders <= 0:
+    if type(item.seeders) is not int or not 0 < item.seeders <= MAX_SAFE_COUNT:
         return reject("seeders")
     info_hash = _entry_hash(item, fetch, code, bonus)
     if info_hash is None:
@@ -318,7 +365,8 @@ def candidate(item, indexer: dict, code: str, filters: Filters,
     quality = qualities(title, item.tags, code)
     return {"id": info_hash, "info_hash": info_hash,
             "uri": f"magnet:?xt=urn:btih:{info_hash}", "name": title,
-            "size": item.size, "seeders": item.seeders, "peers": item.peers,
+            "size": item.size, "seeders": item.seeders,
+            "peers": item.peers if type(item.peers) is int and 0 <= item.peers <= MAX_SAFE_COUNT else None,
             "date": str(item.pub_date or "")[:100], "source": indexer["name"],
             "origins": [indexer["name"]], **quality}
 
@@ -390,6 +438,26 @@ def request_failure(error: Exception, *, status: int = 0) -> Said | None:
     return None
 
 
+def _index_candidates(rows, goal):
+    def preferred(row):
+        return bool(row[goal]) if goal in ('chinese', 'uncensored') else False
+    if module := native_stream.extension():
+        scores = [(row['info_hash'], row['source'], row['resolution'], row['seeders'], row['size'], preferred(row))
+                  for row in rows]
+        return [{**rows[index], "origins": origins, "seeders": count}
+                for index, count, origins in module.indexer_candidates(scores)]
+    found = {}
+    for row in rows:
+        prior = found.get(row['info_hash'])
+        if prior is None:
+            found[row['info_hash']] = dict(row)
+            continue
+        prior["origins"] = sorted(set(prior["origins"] + row["origins"]))
+        prior["seeders"] = max(prior["seeders"], row["seeders"])
+    return sorted(found.values(), key=lambda row: (
+        not preferred(row), -row['resolution'], -row['seeders'], row['size'], row['info_hash']))
+
+
 class Search:
     """一轮最多四个来源，每源两次查询、至多六份种子；同一进程串行并缓存一分钟。"""
     def __init__(self, *, transport=None, clock=time.monotonic):
@@ -401,7 +469,7 @@ class Search:
     def run(self, indexers: list[dict], code: str, filters: Filters, blocked=(), *,
             priority: Callable[[dict], int] | None = None, retry: bool = False) -> dict:
         code = query_code(code)
-        active = [row for row in indexers if row.get("enabled")]
+        active = [row for row in indexers if row.get("enabled") is True]
         if len(active) > MAX_INDEXERS:
             raise UserValueError("errors.resourceSearch.indexerLimitExceeded")
         if not active:
@@ -411,7 +479,8 @@ class Search:
             return {"ok": False, "state": "busy", "items": [], "warnings": [],
                     **coded("error", Said("labels.resourceSearch.busy")), "retry_after": 0.0}
         try:
-            key = (json.dumps(active, sort_keys=True), code, filters)
+            settings = hashlib.sha256(json.dumps(active, sort_keys=True).encode()).digest()
+            key = (settings, code, filters)
             cached = self.cache.get(key)
             if not retry and cached and self.clock() - cached[0] < 60:
                 result = cached[1]
@@ -424,13 +493,14 @@ class Search:
             excluded = set(blocked)
             items = [row for row in result["items"] if row["info_hash"] not in excluded]
             if priority is not None:
+                items = [deepcopy(row) for row in items]
                 items.sort(key=priority)
-            return {**result, "items": items[:MAX_RESULTS]}
+            return deepcopy({**result, "items": items[:MAX_RESULTS]})
         finally:
             self.lock.release()
 
     def _search(self, indexers: list[dict], code: str, filters: Filters) -> dict:
-        found: dict[str, dict] = {}
+        found = []
         retry_delays = []
         warnings = []
         failures = []
@@ -438,7 +508,8 @@ class Search:
         rejected: Counter = Counter()
         successful = 0
         deadline = time.monotonic() + 45
-        query = code.split("-")[-1] if code.startswith("FC2-") else code
+        module = native_stream.extension()
+        query = module.indexer_query(code) if module else code.removeprefix('FC2-PPV-')
         with httpx.Client(transport=self.transport, follow_redirects=False, trust_env=False) as client:
             for indexer in indexers:
                 try:
@@ -461,12 +532,7 @@ class Search:
                         row = candidate(item, indexer, code, filters, fetch, rejected)
                         if row is None:
                             continue
-                        prior = found.get(row["info_hash"])
-                        if prior:
-                            prior["origins"] = sorted(set(prior["origins"] + row["origins"]))
-                            prior["seeders"] = max(prior["seeders"], row["seeders"])
-                        else:
-                            found[row["info_hash"]] = row
+                        found.append(row)
                 except (httpx.HTTPError, TimeoutError, UnicodeError, ParseError, TorznabAPIError) as error:
                     reason = request_failure(error) or Said(
                         'labels.resourceSearch.indexerRejected' if isinstance(error, TorznabAPIError)
@@ -483,9 +549,6 @@ class Search:
                     retry_sources.append(f"indexer:{indexer['key']}")
         warnings.extend(failures)
 
-        def rank(row):
-            target = row[filters.goal] if filters.goal in ("chinese", "uncensored") else row["resolution"]
-            return (-int(target), -row["resolution"], -row["seeders"], row["size"], row["info_hash"])
         if not found and rejected:
             # 一条都没留下时说清是哪种「没有」：索引器里有、只是没过筛选，换体积区间或换来源还有救。
             counts = [Said("labels.resourceSearch.rejectedCount", reason=Said(code), count=rejected[key])
@@ -493,7 +556,7 @@ class Search:
             warnings.append(Said("labels.resourceSearch.allRejected", total=sum(rejected.values()), counts=counts))
         return {"ok": successful > 0, "state": "ready" if successful else "error",
                 "retry_after": max(retry_delays) if retry_delays else None,
-                "items": sorted(found.values(), key=rank), "warnings": warnings, **parallel("warning", warnings),
+                "items": _index_candidates(found, filters.goal), "warnings": warnings, **parallel("warning", warnings),
                 "warning_sources": retry_sources + [""] * (len(warnings) - len(retry_sources)),
                 "retry_sources": retry_sources,
                 "rejected": dict(rejected), "failures": failures,

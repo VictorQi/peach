@@ -47,6 +47,37 @@ it('清除单个索引器的密钥时保留未提交的表单内容', async () =
   expect(buttonNamed('清除已保存的 API key', host)).toBeNull();
 });
 
+it('更换索引器地址后清空这一行的临时输入，旧地址的保存标记只在切回时出现', async () => {
+  const row = { key: 'one', name: '测试源', url: 'https://old.example/api', enabled: true, api_key_set: true };
+  const load = vi.fn(async (_url: string, options?: RequestInit) => ({
+    ok: true, status: 200, json: async () => options?.body
+      ? { indexers: [{ ...row, url: 'https://new.example/api', api_key_set: false }], max_indexers: 4, revision: 'next' }
+      : { indexers: [row], max_indexers: 4, revision: 'first' },
+  }));
+  vi.stubGlobal('fetch', load);
+  const host = await mount(<QueryClientProvider client={queryClient}><IndexerSettings receipt={vi.fn()} /></QueryClientProvider>);
+  await settle();
+  await click([...host.querySelectorAll('button[aria-expanded]')].find(button => button.textContent?.includes(row.name)));
+  const key = host.querySelector<HTMLInputElement>('input[type="password"]')!;
+  const url = host.querySelector<HTMLInputElement>('input[type="url"]')!;
+  await type(key, 'offline-draft');
+  await type(url, 'https://new.example/api');
+  expect(key.value).toBe('');
+  expect(buttonNamed('清除已保存的 API key', host)).toBeNull();
+  await type(url, row.url);
+  expect(key.value).toBe('');
+  expect(buttonNamed('清除已保存的 API key', host)).not.toBeNull();
+  await type(url, 'https://new.example/api');
+  await submit(host.querySelector('form'));
+  await settle();
+  const sent = JSON.parse(String(load.mock.calls.at(-1)?.[1]?.body));
+  expect(sent.revision).toBe('first');
+  expect(sent.indexers[0].api_key).toBe('');
+  expect(sent.indexers[0].api_key_set).toBe(false);
+  await type(url, row.url);
+  expect(buttonNamed('清除已保存的 API key', host)).toBeNull();
+});
+
 it('进入资源搜索设置时先读取当前值，再创建表单草稿', async () => {
   const row = { key: 'one', name: '缓存名称', url: 'https://example.com/api', enabled: true, api_key_set: false };
   queryClient.setQueryData(['indexers'], { indexers: [row], max_indexers: 4 });

@@ -1,7 +1,7 @@
 (function() {
 	try {
 		var e = typeof globalThis < "u" ? globalThis : typeof window < "u" ? window : typeof global < "u" ? global : typeof self < "u" ? self : {}, t = new e.Error().stack;
-		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "8b3533be-fcb9-4370-8b3c-d277ca43b49d", e._sentryDebugIdIdentifier = "sentry-dbid-8b3533be-fcb9-4370-8b3c-d277ca43b49d");
+		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "fdcef117-5737-43e2-847c-0bb654ec16e5", e._sentryDebugIdIdentifier = "sentry-dbid-fdcef117-5737-43e2-847c-0bb654ec16e5");
 	} catch {}
 })();
 import { $03e8ab2d84d7657a$export$4338b53315abf666 as e, $0c4a58759813079a$export$4e328f61c538687f as t, $121970af65029459$export$f8aeda7b10753fa1 as n, $12a3c853105e5a70$export$ad991b66133851cf as r, $191c9b6d48a0a4e2$export$294aa081a6c6f55d as i, $1dfb119a85e764e5$export$cc77c4ff7e8673c5 as a, $1f3c3b1a70cec653$export$ff05c3ac10437e03 as o, $23f2114a1b82827e$export$4282f70798064fe0 as s, $23f2114a1b82827e$export$cd4e5573fbe2b576 as c, $23f2114a1b82827e$export$e58f029f0fbfdb29 as l, $2aaf608024c21ca1$export$680ea196effce5f as u, $2aaf608024c21ca1$export$99faa760c7908e4f as d, $2add3ce32c6007eb$export$fedb369cb70207f1 as f, $2c9edc598a03d523$export$420e68273165f4ec as p, $2eb8e6d23f3d0cb0$export$43bb16f9c6d9e3f7 as m, $2ec61d1d4f780267$export$a8a3e93435678ff9 as h, $3274bf1495747a7b$export$5add1d006293d136 as g, $3578607fe3d4b096$export$cfa2225e87938781 as _, $390e54f620492c70$export$f680877a34711e37 as v, $3a442827418ebe87$export$eb2fcfdbd7ba97d4 as y, $3a442827418ebe87$export$f9c6924e160136d1 as b, $3e6197669829fe11$export$40bfa8c7b0832715 as x, $41fb335299a4a39e$export$37fb8590cf2c088c as S, $41fb335299a4a39e$export$f5b8910cec6cf069 as C, $43a3b93638fe5db9$export$75b6ee27786ba447 as w, $51a3e22a5186a962$export$c826860796309d1b as T, $535772f9d2c1f38d$export$2d6ec8fc375ceafa as E, $535772f9d2c1f38d$export$c5251b9e124bf29 as D, $542a13ca2fa5b484$export$5b6b19405a83ff9d as O, $58246871e4652552$export$c9698ec7f05a07e1 as k, $600b3cf69ae46262$export$90fc3a17d93f704c as ee, $60f33508b4cd9d3b$export$85fd5fdf27bacc79 as te, $7230ffa83bc0c2cf$export$2881499e37b75b9a as ne, $7230ffa83bc0c2cf$export$29f1550f4b0d4415 as re, $7230ffa83bc0c2cf$export$4d86445c2cf5e3 as A, $7230ffa83bc0c2cf$export$9d4c57ee4c6ffdd8 as ie, $7230ffa83bc0c2cf$export$df3a06d6289f983e as j, $7230ffa83bc0c2cf$export$ef03459518577ad4 as ae, $7230ffa83bc0c2cf$export$fabf2dc03a41866e as oe, $72abaeab4d80592f$export$78efe591171d7d45 as se, $757ec6630f26125c$export$e908e06f4b8e3402 as ce, $8296dad1a4c5e0dc$export$8f71654801c2f7cd as le, $84102b64e5ca022f$export$dd0bbc9b26defe37 as M, $860f7da480e22816$export$b8473d3665f3a75a as ue, $8e9d2fae0ecb9001$export$457c3d6518dd4c6f as de, $93635573935797de$export$80ee6245ec4f29ec as fe, $a747a10fe70a57da$export$c17fa47878dc55b6 as N, $ad063034c8620db8$export$461939dd4422153 as pe, $ad063034c8620db8$export$aa8b41735afcabd2 as me, $ad063034c8620db8$export$d0bdf45af03a6ea3 as he, $ad063034c8620db8$export$dbc69fd56b53d5e as ge, $b27c684a33948c64$export$2f817fcdc4b89ae0 as _e, $bbaa08b3cd72f041$export$9d1611c77c2fe928 as ve, $c4867b2f328c2698$export$e5c5a5f917a5871c as ye, $cdaed739b1139372$export$c24727297075ec6a as be, $cf2482eff2eeeec2$export$87b761675e8eaa10 as xe, $cf2482eff2eeeec2$export$f12b703ca79dfbb1 as Se, $d07e34cce18680fd$export$84c95a83c799e074 as Ce, $d07e34cce18680fd$export$93522d1a439f3617 as we, $d07e34cce18680fd$export$b21e0b124e224484 as Te, $d07e34cce18680fd$export$b4a036af3fc0b032 as Ee, $d07e34cce18680fd$export$d33f79e3ffc3dc83 as De, $d27d541f9569d26d$export$45712eceda6fad21 as Oe, $e8ac3c3f5d4bae7f$export$d6875122194c7b44 as ke, $e969f22b6713ca4a$export$ae780daf29e6d456 as Ae, $ea3928288112382f$export$439d29a4e110a164 as je, $eb76cf4feb040f77$export$cd11ab140839f11d as Me, $ef182bb9912241d8$export$3274cf84b703fff as Ne, $efe09c6d1c304b50$export$9afb8bc826b033ea as Pe, $f2ff30fde7b014be$export$3ddf2d174ce01153 as Fe, $fd2148440a13ec26$export$fc1a364ae1f3ff10 as Ie, $fe21c36db05242bb$export$a98f0dcb43a68a25 as Le, $fe21c36db05242bb$export$d7b12c4107be0d61 as Re, ACCENTS as ze, AILibrarySettings as Be, ActionSpinner as Ve, ActivityStatus as He, AnimatedItems as Ue, AnimatedNumber as We, ApiError as Ge, Button as P, ButtonLink as Ke, CLOUD_LOCATIONS as qe, CLOUD_PROXY_HELP as Je, CONFIGURATION_KEY as Ye, CONFIGURATION_SECTIONS as Xe, CONFIGURATION_URL as Ze, CREDENTIAL_STATE as Qe, Cell as $e, ChartBackground as et, ChartContainer as tt, ChartLegend as nt, ChartLegendContent as rt, ChartTip as it, ChartTooltip as at, ChartTooltipContent as ot, Checkbox as st, Chip as ct, CodeBlock as lt, CommandBlock as ut, CommandSteps as dt, ConfigurationChoice as ft, ConfigurationInput as pt, ConfigurationNumber as mt, Curve as ht, DATA_ITEM_GRAPHICAL_ITEM_ID_ATTRIBUTE_NAME as gt, DATA_ITEM_INDEX_ATTRIBUTE_NAME as _t, DataLabelColorsContextProvider as vt, DataLabelThemeContextProvider as yt, DefaultZIndexes as bt, DeleteIcon as xt, Disclosure as St, EDITION_TONE as Ct, ENTRY_LINKS_HELP as wt, ENTRY_LINKS_HINT as Tt, EmptyState as Et, ErrorText as F, Eu as Dt, EvilBarChart as Ot, ExternalLink as kt, FOLLOW_CREDENTIALS_KEY as At, FOLLOW_CREDENTIALS_KEY$1 as jt, FOLLOW_INITIAL_RANGE_OPTIONS as Mt, Fact as I, FactList as Nt, FieldErrorText as Pt, FieldLabel as Ft, FillObjectDefinition as It, Footer as L, Help as R, HintText as Lt, Input as z, L1 as Rt, LIBRARY_FOLDER_HELP as zt, LIBRARY_PROCESSING_KEY as Bt, Label as Vt, LabelList as Ht, LabelListFromLabelProp as Ut, Layer as Wt, LinkButton as Gt, LoadingIndicator as Kt, MEDIA_PROCESSING_KEY as qt, MEDIA_PROCESSING_URL as Jt, MEDIA_SOURCE_ICONS as Yt, MENU_POPOVER_SURFACE as Xt, NavigationOrderRows as Zt, Note as B, NumberSetting as Qt, PICK_FOLDER_URL as $t, POLICY_COLUMNS as en, POLICY_COVER_NOTE as tn, POLICY_MATRIX as nn, POLICY_SUMMARY as rn, PathLine as an, PolarLabelContextProvider as on, PolarLabelListContextProvider as sn, ProcessingMode as cn, Progress as ln, QueryErrorNote as un, REPAIR_CENTER_PATH as dn, RegisterGraphicalItemId as fn, Rows as pn, SCHEDULES as mn, SCRAPING_KEY as hn, SCRAPING_SETTINGS_URL as gn, SEGMENT as _n, SEGMENTED_TRACK as vn, SETTINGS_KEY as yn, SETTINGS_URL as bn, Section as V, SectionSkeleton as xn, SectionToc as Sn, Sector as Cn, SegmentedControl as wn, SegmentedControlItem as Tn, SegmentedRadioGroup as En, Select as Dn, Select$1 as On, SelectItem as kn, SelectItem$1 as An, SetPolarGraphicalItem as jn, SetPolarLegendPayload as Mn, SetTooltipEntrySettings as Nn, SettingsCard as Pn, SettingsRow as H, Shape as Fn, SiteLabel as In, SortableBoardTabs as Ln, SourceLabel as Rn, SourceMark as zn, Stack as U, StatusLabel as Bn, Switch as Vn, THUMBNAIL_JOBS_KEY as Hn, TIP_SWATCH as Un, TaskCenterLink as Wn, TaskProgress as Gn, Text as Kn, Textarea as qn, Uz as Jn, ZIndexLayer as Yn, __toESM as Xn, _p as Zn, activityKind as Qn, adaptEventsOfChild as $n, apiGet as er, apiSend as W, appSettingsStore as tr, applyLabelTheme as nr, arrayTooltipSearcher as rr, bodyFieldErrors as ir, busyProps as G, cardClass as ar, checkClientUpdates as or, cloudProxySkeleton as sr, clsx as cr, cn$1 as lr, codedText as ur, configurationDescriptionKey as dr, confirmModal as fr, createSelector as pr, credentialDone as mr, credentialsSkeleton as hr, cx as gr, d6 as _r, devicesSkeleton as vr, editionName as yr, errorMessage as K, fetchConfiguration as br, fetchCredentials as xr, fetchLibraryProcessing as Sr, fetchMediaProcessing as Cr, fetchSettings as wr, fetchSources as Tr, fetchThumbnailJobs as Er, filledShapeLabelColors as Dr, findAllByType as Or, fmtSize as kr, gB as Ar, get as jr, getActiveStyleOverrides as Mr, getClassNameFromUnknown as Nr, getColorGraphicalItems as Pr, getColorsCount as Fr, getEntryFillId as Ir, getFillUrl as Lr, getIndexedEntryFillObject as Rr, getMaxRadius as zr, getOwnStyles as Br, getPercentValue as Vr, getTooltipNameProp as Hr, getValueByDataKey as Ur, h8 as Wr, hasOwnColors as Gr, i2 as Kr, indexersSkeleton as qr, inputFieldClassName as Jr, interfaceLanguage as Yr, interpolate as Xr, isDataAttribute as Zr, isNumber as Qr, isSvgElementPropKey as $r, javBrowserSkeleton as ei, jobText as ti, joinList as ni, l1 as ri, ledgerBackupsSkeleton as ii, localizedFact as ai, matchAppend as oi, mathSign as si, momentText as ci, motion as li, overlayHost as ui, peachHistory$1 as di, pickServerFolder as fi, polarToCartesian as pi, pollUntil as mi, previewLibraryColor as hi, processingActive as gi, providerIcon as _i, queryClient as vi, randomId as yi, readEntryFill as bi, rememberShape as xi, rememberedShape as Si, repositoryDocument as Ci, require_jsx_runtime as wi, require_react as Ti, require_react_dom as Ei, resolveDefaultProps as Di, restartEffectText as Oi, saveCredential as ki, schedulePollInterval as Ai, sectionTitle as ji, selectActiveTooltipDataKey as Mi, selectActiveTooltipGraphicalItemId as Ni, selectActiveTooltipIndex as Pi, selectChartDataAndAlwaysIgnoreIndexes as Fi, selectChartOffsetInternal as Ii, serverLabel as q, serverLabelList as Li, serverText as Ri, settingsPath as zi, shellNavigate as Bi, sourceDefaultCost as Vi, splitFill as Hi, stageText as Ui, svgPropertiesNoEvents as Wi, svgPropertiesNoEventsFromUnknown as Gi, t as J, t3 as Ki, tone as qi, translateWithNodes as Ji, useAction as Y, useAnimationCallbacks as Yi, useAppSelector as Xi, useBackwardsCompatibleTheme as Zi, useClientUpdates as Qi, useDataLabelThemeResolver as $i, useIndexedLabelThemeResolver as ea, useLibraryTints as ta, useMouseClickItemDispatch as na, useMouseEnterItemDispatch as ra, useMouseLeaveItemDispatch as ia, useMutation as aa, useOrderedLibraries as oa, usePolarChartLayout as sa, useQuery as X, useQueryClient as ca, useRunSchedule as la, useSaveSchedule as ua, useSaveSettings as da, useSaveThumbnailMode as fa, useThemeFillObjects as pa, we as ma, withoutColors as ha, writeClipboardText as ga, z3 as _a } from "./peach-app.js";
@@ -10279,8 +10279,8 @@ var Qp = "/api/configuration/indexers", $p = [
 	"name",
 	"url",
 	"api_key"
-], em = (e, t) => `${e.key}-${t}`;
-function tm(e, t) {
+], em = (e, t) => `${e.key}-${t}`, tm = (e) => new Map(e.filter((e) => e.api_key_set).map((e) => [e.key, e.url]));
+function nm(e, t) {
 	let n = t.trim();
 	if (e === "name") return n.length > 80 ? q("errors.resourceSearch.invalidIndexerName", "") : "";
 	if (e === "api_key") return n.length > 512 || /\s/.test(n) ? q("errors.resourceSearch.invalidApiKey", "") : "";
@@ -10290,7 +10290,7 @@ function tm(e, t) {
 	} catch {}
 	return q("errors.resourceSearch.endpointFormat", "");
 }
-function nm({ receipt: e }) {
+function rm({ receipt: e }) {
 	let t = X({
 		queryKey: ["indexers"],
 		queryFn: ({ signal: e }) => er(Qp, e),
@@ -10302,21 +10302,21 @@ function nm({ receipt: e }) {
 	}) : t.isFetching ? /* @__PURE__ */ (0, $.jsx)(xn, {
 		label: J("settings:indexers.loading"),
 		html: qr
-	}) : t.data ? /* @__PURE__ */ (0, $.jsx)(am, {
+	}) : t.data ? /* @__PURE__ */ (0, $.jsx)(om, {
 		initial: t.data,
 		receipt: e
 	}) : null;
 }
-function rm(e) {
+function im(e) {
 	try {
 		return new globalThis.URL(e).host;
 	} catch {
 		return e;
 	}
 }
-function im({ row: e, index: t }) {
+function am({ row: e, index: t }) {
 	let n = [
-		e.url ? rm(e.url) : J("settings:indexers.noUrl"),
+		e.url ? im(e.url) : J("settings:indexers.noUrl"),
 		e.enabled ? J("settings:shared.enabled") : J("settings:shared.disabled"),
 		e.api_key_set ? J("settings:indexers.apiKeySaved") : e.api_key ? J("settings:indexers.apiKeyUnsaved") : J("settings:indexers.noApiKey")
 	];
@@ -10324,34 +10324,38 @@ function im({ row: e, index: t }) {
 		className: "flex min-w-0 items-baseline gap-3",
 		children: [/* @__PURE__ */ (0, $.jsx)("span", {
 			className: "shrink-0 text-text-primary",
-			children: e.name || rm(e.url) || J("settings:indexers.defaultName", { index: t + 1 })
+			children: e.name || im(e.url) || J("settings:indexers.defaultName", { index: t + 1 })
 		}), /* @__PURE__ */ (0, $.jsx)("span", {
 			className: "truncate text-body-2-regular text-text-secondary",
 			children: n.join(" · ")
 		})]
 	});
 }
-function am({ initial: e, receipt: t }) {
-	let [n, r] = (0, Z.useState)(e.indexers), [i, a] = (0, Z.useState)({}), o = gl(), s = Y();
+function om({ initial: e, receipt: t }) {
+	let [n, r] = (0, Z.useState)(e.indexers), [i, a] = (0, Z.useState)(e.revision), [o, s] = (0, Z.useState)(() => tm(e.indexers)), [c, l] = (0, Z.useState)({}), u = gl(), d = Y();
 	(0, Z.useEffect)(() => {
 		xi("indexers", { open: e.indexers.map((e) => !e.url) });
 	}, [e]);
-	let c = (e, t) => r((n) => n.map((n) => n.key === e ? {
+	let f = (e, t) => r((n) => n.map((n) => n.key === e ? {
 		...n,
 		...t
-	} : n)), l = (e, t) => {
+	} : n)), p = (e, t) => {
 		let n = em(e, t), r = e[t] ?? "";
 		return {
 			"data-settings-field": n,
 			value: r,
-			isInvalid: !!o.errors[n],
+			isInvalid: !!u.errors[n],
 			validationBehavior: "aria",
-			hint: o.errors[n],
+			hint: u.errors[n],
 			onChange: (r) => {
-				c(e.key, { [t]: r }), o.update(n);
+				t === "url" && e.url.trim() !== r.trim() ? (f(e.key, {
+					url: r,
+					api_key: "",
+					api_key_set: o.get(e.key) === r.trim()
+				}), u.update(em(e, "api_key"))) : f(e.key, { [t]: r }), u.update(n);
 			},
 			onBlur: () => {
-				r && o.update(n, tm(t, r));
+				r && u.update(n, nm(t, r));
 			}
 		};
 	};
@@ -10360,14 +10364,17 @@ function am({ initial: e, receipt: t }) {
 		title: J("settings:indexers.title"),
 		onSubmit: (e) => {
 			e.preventDefault();
-			let i = {}, c = {};
+			let o = {}, c = {};
 			for (let e of n) for (let t of $p) {
-				let n = tm(t, e[t] ?? "");
-				n && (i[em(e, t)] = n, c[e.key] = !0);
+				let n = nm(t, e[t] ?? "");
+				n && (o[em(e, t)] = n, c[e.key] = !0);
 			}
-			o.check(e.currentTarget, i) ? s.run("save", (e) => W(Qp, { indexers: n }, "POST", e), (e) => {
-				r(e.indexers), t(J("settings:indexers.saved"));
-			}) : a((e) => ({
+			u.check(e.currentTarget, o) ? d.run("save", (e) => W(Qp, {
+				indexers: n,
+				revision: i
+			}, "POST", e), (e) => {
+				a(e.revision), s(tm(e.indexers)), r(e.indexers), t(J("settings:indexers.saved"));
+			}) : l((e) => ({
 				...e,
 				...c
 			}));
@@ -10387,12 +10394,12 @@ function am({ initial: e, receipt: t }) {
 			}), n.map((n, o) => /* @__PURE__ */ (0, $.jsx)("div", {
 				className: "min-w-0 border-t border-separator-border pt-2",
 				children: /* @__PURE__ */ (0, $.jsx)(St, {
-					isOpen: i[n.key] ?? !e.indexers.some((e) => e.key === n.key && e.url),
-					onOpenChange: (e) => a((t) => ({
+					isOpen: c[n.key] ?? !e.indexers.some((e) => e.key === n.key && e.url),
+					onOpenChange: (e) => l((t) => ({
 						...t,
 						[n.key]: e
 					})),
-					summary: /* @__PURE__ */ (0, $.jsx)(im, {
+					summary: /* @__PURE__ */ (0, $.jsx)(am, {
 						row: n,
 						index: o
 					}),
@@ -10403,9 +10410,9 @@ function am({ initial: e, receipt: t }) {
 								label: J("settings:shared.name"),
 								"aria-label": J("settings:indexers.nameLabel", { index: o + 1 }),
 								maxLength: 80,
-								placeholder: n.url ? rm(n.url) : J("settings:shared.endpointNameHint"),
-								isDisabled: !!s.busy,
-								...l(n, "name")
+								placeholder: n.url ? im(n.url) : J("settings:shared.endpointNameHint"),
+								isDisabled: !!d.busy,
+								...p(n, "name")
 							}),
 							/* @__PURE__ */ (0, $.jsx)(z, {
 								label: J("settings:indexers.torznabUrl"),
@@ -10413,8 +10420,8 @@ function am({ initial: e, receipt: t }) {
 								type: "url",
 								autoComplete: "off",
 								placeholder: J("settings:indexers.urlPlaceholder"),
-								isDisabled: !!s.busy,
-								...l(n, "url")
+								isDisabled: !!d.busy,
+								...p(n, "url")
 							}),
 							/* @__PURE__ */ (0, $.jsxs)("div", {
 								className: "flex min-w-0 flex-col gap-2",
@@ -10424,19 +10431,23 @@ function am({ initial: e, receipt: t }) {
 									type: "password",
 									autoComplete: "new-password",
 									placeholder: n.api_key_set ? J("settings:shared.savedLeaveBlank") : void 0,
-									isDisabled: !!s.busy,
-									...l(n, "api_key")
+									isDisabled: !!d.busy,
+									...p(n, "api_key")
 								}), n.api_key_set ? /* @__PURE__ */ (0, $.jsx)(P, {
 									className: "self-start",
 									type: "button",
 									variant: "secondary",
 									size: "small",
-									disabled: !!s.busy,
-									onClick: () => void s.run("removeKey", (e) => W(Qp, {
+									disabled: !!d.busy,
+									onClick: () => void d.run("removeKey", (e) => W(Qp, {
 										action: "remove_api_key",
-										key: n.key
-									}, "POST", e), () => {
-										c(n.key, { api_key_set: !1 }), t(J("settings:indexers.keyRemoved"));
+										key: n.key,
+										revision: i
+									}, "POST", e), (e) => {
+										a(e.revision), s(tm(e.indexers)), f(n.key, {
+											api_key_set: !1,
+											api_key: ""
+										}), t(J("settings:indexers.keyRemoved"));
 									}),
 									children: J("settings:indexers.clearApiKey")
 								}) : null]
@@ -10445,15 +10456,15 @@ function am({ initial: e, receipt: t }) {
 								className: "flex min-h-10 items-center justify-between gap-3",
 								children: [/* @__PURE__ */ (0, $.jsx)(Vn, {
 									isSelected: n.enabled,
-									isDisabled: !!s.busy,
-									onChange: (e) => c(n.key, { enabled: e }),
+									isDisabled: !!d.busy,
+									onChange: (e) => f(n.key, { enabled: e }),
 									children: J("settings:shared.enable")
 								}), /* @__PURE__ */ (0, $.jsx)(P, {
 									variant: "secondary",
 									type: "button",
 									size: "small",
 									leadingIcon: xt,
-									disabled: !!s.busy,
+									disabled: !!d.busy,
 									"aria-label": J("settings:indexers.removeLabel", { index: o + 1 }),
 									onClick: () => r((e) => e.filter((e) => e.key !== n.key)),
 									children: J("settings:shared.remove")
@@ -10463,10 +10474,10 @@ function am({ initial: e, receipt: t }) {
 					})
 				})
 			}, n.key))]
-		}), s.error ? /* @__PURE__ */ (0, $.jsx)(F, { children: s.error }) : null] }), /* @__PURE__ */ (0, $.jsxs)(L, { children: [/* @__PURE__ */ (0, $.jsx)(P, {
+		}), d.error ? /* @__PURE__ */ (0, $.jsx)(F, { children: d.error }) : null] }), /* @__PURE__ */ (0, $.jsxs)(L, { children: [/* @__PURE__ */ (0, $.jsx)(P, {
 			variant: "secondary",
 			type: "button",
-			disabled: !!s.busy || n.length >= e.max_indexers,
+			disabled: !!d.busy || n.length >= e.max_indexers,
 			onClick: () => r([...n, {
 				key: yi(),
 				name: "",
@@ -10477,14 +10488,14 @@ function am({ initial: e, receipt: t }) {
 			children: J("settings:indexers.add")
 		}), /* @__PURE__ */ (0, $.jsx)(P, {
 			type: "submit",
-			...G(s.busy === "save"),
+			...G(d.busy === "save"),
 			children: J("settings:shared.saveSettings")
 		})] })]
 	});
 }
 // src/react/settings/scraping-browser-settings.tsx
-var om = ["window", "headless"], sm = (e) => J(e === "headless" ? "settings:scrapingBrowser.headless" : "settings:scrapingBrowser.window");
-function cm(e) {
+var sm = ["window", "headless"], cm = (e) => J(e === "headless" ? "settings:scrapingBrowser.headless" : "settings:scrapingBrowser.window");
+function lm(e) {
 	let t = X({
 		queryKey: hn,
 		queryFn: ({ signal: e }) => Tr(e),
@@ -10495,7 +10506,7 @@ function cm(e) {
 		n !== void 0 && xi("scrapingBrowser", { available: n });
 	}, [n]), t;
 }
-function lm({ sources: e, receipt: t }) {
+function um({ sources: e, receipt: t }) {
 	let n = aa({
 		mutationFn: (e) => W(gn, { browser_mode: e }),
 		onSuccess: (e) => {
@@ -10520,9 +10531,9 @@ function lm({ sources: e, receipt: t }) {
 					onSelectionChange: (e) => {
 						e !== null && n.mutate(String(e));
 					},
-					children: om.map((e) => /* @__PURE__ */ (0, $.jsx)(An, {
+					children: sm.map((e) => /* @__PURE__ */ (0, $.jsx)(An, {
 						id: e,
-						children: sm(e)
+						children: cm(e)
 					}, e))
 				})
 			})
@@ -10533,20 +10544,20 @@ function lm({ sources: e, receipt: t }) {
 	});
 }
 // src/react/settings/want-search-settings.tsx
-var um = [
+var dm = [
 	1,
 	3,
 	7,
 	14,
 	30
-], dm = [
+], fm = [
 	1,
 	3,
 	5,
 	10,
 	0
-], fm = (e) => e === 1 ? J("settings:wantSearch.daily") : J("settings:wantSearch.everyDays", { count: e }), pm = (e) => e === 0 ? J("settings:wantSearch.never") : J("settings:wantSearch.attempts", { count: e });
-function mm({ receipt: e }) {
+], pm = (e) => e === 1 ? J("settings:wantSearch.daily") : J("settings:wantSearch.everyDays", { count: e }), mm = (e) => e === 0 ? J("settings:wantSearch.never") : J("settings:wantSearch.attempts", { count: e });
+function hm({ receipt: e }) {
 	let t = X({
 		queryKey: yn,
 		queryFn: ({ signal: e }) => wr(e),
@@ -10567,9 +10578,9 @@ function mm({ receipt: e }) {
 					onSelectionChange: (e) => {
 						e !== null && i({ wantStaleSearchDays: Number(e) });
 					},
-					children: um.map((e) => /* @__PURE__ */ (0, $.jsx)(An, {
+					children: dm.map((e) => /* @__PURE__ */ (0, $.jsx)(An, {
 						id: String(e),
-						children: fm(e)
+						children: pm(e)
 					}, e))
 				})
 			})
@@ -10586,9 +10597,9 @@ function mm({ receipt: e }) {
 					onSelectionChange: (e) => {
 						e !== null && i({ wantStaleAttemptLimit: Number(e) });
 					},
-					children: dm.map((e) => /* @__PURE__ */ (0, $.jsx)(An, {
+					children: fm.map((e) => /* @__PURE__ */ (0, $.jsx)(An, {
 						id: String(e),
-						children: pm(e)
+						children: mm(e)
 					}, e))
 				})
 			})
@@ -10599,7 +10610,7 @@ function mm({ receipt: e }) {
 	});
 }
 // src/react/settings/cover-fallback-settings.tsx
-function hm({ receipt: e }) {
+function gm({ receipt: e }) {
 	let t = X({
 		queryKey: yn,
 		queryFn: ({ signal: e }) => wr(e),
@@ -10623,8 +10634,8 @@ function hm({ receipt: e }) {
 	});
 }
 // src/react/settings/source-settings.tsx
-function gm({ data: e, receipt: t, active: n, issues: r }) {
-	let i = cm(n), a = X({
+function _m({ data: e, receipt: t, active: n, issues: r }) {
+	let i = lm(n), a = X({
 		queryKey: jt,
 		queryFn: ({ signal: e }) => xr(e),
 		enabled: n,
@@ -10662,7 +10673,7 @@ function gm({ data: e, receipt: t, active: n, issues: r }) {
 		(i.data?.browser_available || i.isError) && {
 			id: "sources-scraping-browser",
 			label: J("settings:scrapingBrowser.title"),
-			content: /* @__PURE__ */ (0, $.jsx)(lm, {
+			content: /* @__PURE__ */ (0, $.jsx)(um, {
 				sources: i,
 				receipt: t
 			})
@@ -10670,7 +10681,7 @@ function gm({ data: e, receipt: t, active: n, issues: r }) {
 		{
 			id: "sources-covers",
 			label: J("settings:coverFallback.title"),
-			content: /* @__PURE__ */ (0, $.jsx)(hm, { receipt: t })
+			content: /* @__PURE__ */ (0, $.jsx)(gm, { receipt: t })
 		},
 		e.entry_links && {
 			id: "sources-entry-links",
@@ -10683,20 +10694,20 @@ function gm({ data: e, receipt: t, active: n, issues: r }) {
 		{
 			id: "sources-indexers",
 			label: J("settings:indexers.title"),
-			content: /* @__PURE__ */ (0, $.jsx)(nm, { receipt: t })
+			content: /* @__PURE__ */ (0, $.jsx)(rm, { receipt: t })
 		},
 		{
 			id: "sources-want-search",
 			label: J("settings:wantSearch.title"),
-			content: /* @__PURE__ */ (0, $.jsx)(mm, { receipt: t })
+			content: /* @__PURE__ */ (0, $.jsx)(hm, { receipt: t })
 		}
 	] })] });
 }
 // src/react/settings/configuration-panel.ts
-var _m = "flex flex-col gap-6";
-function vm(e) {
+var vm = "flex flex-col gap-6";
+function ym(e) {
 	return {
-		className: e.active ? `${_m} ui-board-group-active` : _m,
+		className: e.active ? `${vm} ui-board-group-active` : vm,
 		"data-board-group": String(e.index),
 		id: e.id,
 		role: "tabpanel",
@@ -10704,7 +10715,7 @@ function vm(e) {
 	};
 }
 // src/react/settings/configuration-shape.ts
-function ym(e) {
+function bm(e) {
 	let t = e.downloads;
 	if (!t) return null;
 	let n = t.media_sources ?? [];
@@ -10719,7 +10730,7 @@ function ym(e) {
 		localFolderPicker: yl(t.qbittorrent?.address ?? "")
 	};
 }
-function bm(e) {
+function xm(e) {
 	let t = e.tunnel;
 	return {
 		port: !!(e.editable && e.port_editable !== !1),
@@ -10734,7 +10745,7 @@ function bm(e) {
 		tunnelNote: !!(t && (!t.available || t.state === "starting" || t.state === "running" && t.url))
 	};
 }
-function xm(e) {
+function Sm(e) {
 	let t = e.updates, n = e.update_job?.state ?? "idle", r = !t || t.state === "unchecked" && !t.checked_at && n === "idle", i = +!!t?.package_kind + (r ? 0 : +!!t?.checked_at + (t?.state === "unchecked" ? 0 : 1) + (n === "idle" ? 0 : 1)), a = e.storage, o = e.automatic_updates;
 	return {
 		automatic: !!o?.available,
@@ -10758,12 +10769,12 @@ function xm(e) {
 	};
 }
 // src/react/settings/configuration-page.tsx
-function Sm({ receipt: e, reopenTutorial: t, section: n = "", diagnostics: r }) {
+function Cm({ receipt: e, reopenTutorial: t, section: n = "", diagnostics: r }) {
 	let i = X({
 		queryKey: Ye,
 		queryFn: ({ signal: e }) => br(e)
 	}), a = i.data;
-	return a ? /* @__PURE__ */ (0, $.jsx)(Em, {
+	return a ? /* @__PURE__ */ (0, $.jsx)(Dm, {
 		data: a,
 		receipt: e,
 		reopenTutorial: t,
@@ -10782,7 +10793,7 @@ function Sm({ receipt: e, reopenTutorial: t, section: n = "", diagnostics: r }) 
 		})
 	});
 }
-function Cm({ data: e, sections: t, reload: n, refreshing: r }) {
+function wm({ data: e, sections: t, reload: n, refreshing: r }) {
 	return /* @__PURE__ */ (0, $.jsx)($.Fragment, { children: t.map((t) => {
 		let i = e.section_errors?.[t];
 		return i ? /* @__PURE__ */ (0, $.jsx)(B, {
@@ -10799,14 +10810,14 @@ function Cm({ data: e, sections: t, reload: n, refreshing: r }) {
 		}, t) : null;
 	}) });
 }
-var wm = "(max-width:1100px)", Tm = 0;
-function Em({ data: e, receipt: t, reopenTutorial: n, section: r, diagnostics: i, reload: a, refreshing: o }) {
-	let [s] = (0, Z.useState)(() => `board-tabs-${++Tm}`), [c, l] = (0, Z.useState)(r), u = (0, Z.useRef)(null), d = (0, Z.useRef)(null), f = (0, Z.useRef)(c);
+var Tm = "(max-width:1100px)", Em = 0;
+function Dm({ data: e, receipt: t, reopenTutorial: n, section: r, diagnostics: i, reload: a, refreshing: o }) {
+	let [s] = (0, Z.useState)(() => `board-tabs-${++Em}`), [c, l] = (0, Z.useState)(r), u = (0, Z.useRef)(null), d = (0, Z.useRef)(null), f = (0, Z.useRef)(c);
 	(0, Z.useEffect)(() => {
 		l(r);
 	}, [r]), (0, Z.useEffect)(() => {
-		let t = ym(e);
-		t && xi("downloads", t), xi("network", bm(e)), xi("maintenance", xm(e));
+		let t = bm(e);
+		t && xi("downloads", t), xi("network", xm(e)), xi("maintenance", Sm(e));
 	}, [e]), (0, Z.useLayoutEffect)(() => {
 		let e = d.current, t = u.current, n = () => t.style.setProperty("--settings-nav-height", `${e.offsetHeight}px`);
 		n();
@@ -10819,7 +10830,7 @@ function Em({ data: e, receipt: t, reopenTutorial: n, section: r, diagnostics: i
 		if (!e || !t) return;
 		let n = parseFloat(getComputedStyle(e).top);
 		if (!Number.isFinite(n) || e.getBoundingClientRect().top > n + 1) return;
-		let r = matchMedia(wm).matches ? e.getBoundingClientRect().bottom + 8 : n;
+		let r = matchMedia(Tm).matches ? e.getBoundingClientRect().bottom + 8 : n;
 		window.scrollTo(0, Math.max(0, window.scrollY + t.getBoundingClientRect().top - r));
 	}, [c]);
 	let p = (e) => {
@@ -10827,15 +10838,15 @@ function Em({ data: e, receipt: t, reopenTutorial: n, section: r, diagnostics: i
 			replace: !0,
 			state: di.navigation.location.state
 		});
-	}, [m, h] = (0, Z.useState)(() => matchMedia(wm).matches);
+	}, [m, h] = (0, Z.useState)(() => matchMedia(Tm).matches);
 	(0, Z.useEffect)(() => {
-		let e = matchMedia(wm), t = () => h(e.matches);
+		let e = matchMedia(Tm), t = () => h(e.matches);
 		return e.addEventListener("change", t), () => e.removeEventListener("change", t);
 	}, []);
 	let g = {
 		data: e,
 		receipt: t
-	}, _ = (t) => /* @__PURE__ */ (0, $.jsx)(Cm, {
+	}, _ = (t) => /* @__PURE__ */ (0, $.jsx)(wm, {
 		data: e,
 		sections: t,
 		reload: a,
@@ -10862,7 +10873,7 @@ function Em({ data: e, receipt: t, reopenTutorial: n, section: r, diagnostics: i
 		{
 			id: "sources",
 			title: Xe.subscriptions,
-			body: (e) => /* @__PURE__ */ (0, $.jsx)(gm, {
+			body: (e) => /* @__PURE__ */ (0, $.jsx)(_m, {
 				...g,
 				active: e,
 				issues: _(["entry_links"])
@@ -10948,7 +10959,7 @@ function Em({ data: e, receipt: t, reopenTutorial: n, section: r, diagnostics: i
 				active: r === S
 			}, a = dr(e);
 			return /* @__PURE__ */ (0, $.jsxs)("div", {
-				...vm(i),
+				...ym(i),
 				children: [/* @__PURE__ */ (0, $.jsxs)("header", {
 					className: "flex min-w-0 flex-col gap-1",
 					children: [/* @__PURE__ */ (0, $.jsx)("h2", {
@@ -10965,6 +10976,6 @@ function Em({ data: e, receipt: t, reopenTutorial: n, section: r, diagnostics: i
 		})]
 	});
 }
-export { Sm as ConfigurationPage };
+export { Cm as ConfigurationPage };
 
-//# debugId=8b3533be-fcb9-4370-8b3c-d277ca43b49d
+//# debugId=fdcef117-5737-43e2-847c-0bb654ec16e5
