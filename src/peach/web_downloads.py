@@ -89,20 +89,34 @@ def _service(contract) -> DownloadService:
 # ---------------------------------------------------------------- 任务列表与提交
 
 
+def _number(value, message):
+    if type(value) not in (int, str):
+        raise UserValueError(message)
+    if isinstance(value, str) and (not value.isascii() or not value.isdigit() or len(value) > 19):
+        raise UserValueError(message)
+    if not 0 < int(value) < 2**63:
+        raise UserValueError(message)
+    return int(value)
+
+
+def _attempt(body):
+    if not isinstance(body, dict):
+        raise UserValueError("api.downloads.bodyNotObject")
+    key = body.get('attempt_key')
+    if 'attempt_key' in body and (not isinstance(key, str) or len(key) != 64):
+        raise UserValueError("errors.downloads.taskChanged", status_code=409)
+    return {'expected': key} if key is not None else {}
+
+
 def q_downloads(contract, args) -> dict:
     try:
         limit = int(args.get("limit") or 100)
     except (TypeError, ValueError):
         limit = 100
     before = args.get("before_id")
-    try:
-        before_id = int(before) if before is not None else None
-    except (TypeError, ValueError):
-        raise UserValueError("api.downloads.invalidCursor") from None
-    if before_id is not None and before_id < 1:
-        raise UserValueError("api.downloads.invalidCursor")
-    page = int(args.get('page') or 1)
-    if page < 1 or (before_id is not None and page != 1):
+    before_id = _number(before, "api.downloads.invalidCursor") if before is not None else None
+    page = _number(args.get('page', 1), "api.downloads.invalidPage")
+    if before_id is not None and page != 1:
         raise UserValueError("api.downloads.invalidPage")
     snapshot = _service(contract).snapshot(limit, before_id=before_id, page=page, q=str(args.get("q") or ""),
                                            reconciliation=args.get("reconciliation") == "1")
@@ -138,20 +152,18 @@ def w_download_submit(contract, body) -> dict:
     return submit_offline_download(
         _service(contract), magnet=str(body.get("magnet") or ""),
         provider=str(body.get("provider") or ""), target=body.get("target") or None,
-        code=body.get("code"), title=body.get("title"), origin=body.get("origin") or "paste")
+        code=body.get("code"), title=body.get("title"), origin=body.get("origin") or "paste", **_attempt(body))
 
 
 def w_download_cancel(contract, body) -> dict:
-    if not isinstance(body, dict) or not str(body.get("id") or "").isdigit():
-        raise UserValueError("api.downloads.missingTaskId")
-    task = _service(contract).cancel(int(body["id"]))
+    options = _attempt(body)
+    task = _service(contract).cancel(_number(body.get("id"), "api.downloads.missingTaskId"), **options)
     return {"ok": True, "task": task.payload()}
 
 
 def w_download_postprocess(contract, body) -> dict:
-    if not isinstance(body, dict) or not str(body.get("id") or "").isdigit():
-        raise UserValueError("api.downloads.missingTaskId")
-    task = _service(contract).retry_postprocess(int(body["id"]))
+    options = _attempt(body)
+    task = _service(contract).retry_postprocess(_number(body.get("id"), "api.downloads.missingTaskId"), **options)
     return {"ok": True, "task": task.payload()}
 
 

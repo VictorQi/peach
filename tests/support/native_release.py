@@ -130,6 +130,31 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def install_download_channel(_port):
+    from peach import api, downloads as dl, web_downloads
+    original=web_downloads.build_download_service
+    class Offline:
+        def submit(self,magnet,target):
+            if target!='/fixture/archive' or magnet.info_hash!='1'*40:
+                raise AssertionError('unexpected simulated request')
+            return dl.RemoteStatus(dl.RUNNING,'demo','SSIS-950C.mp4')
+        def status(self,task):
+            return dl.RemoteStatus(dl.RUNNING,'demo','SSIS-950C.mp4',0.5)
+        def cancel(self,task):
+            if task.info_hash!='1'*40:
+                raise AssertionError('wrong simulated request')
+    def create(**options):
+        service=original(**options)
+        service.clock=lambda:1800000000.0
+        service.providers=lambda _key:Offline()
+        service.channel_catalog=lambda:dict(providers=[dict(key='115',kind='cloud',label='Lake Archive',
+                    target='/fixture/archive',configured=True,can_cancel=True)],problems=[])
+        service.after_ingest=lambda task: service.store.postprocess(
+            task.id,dl.POSTPROCESS_COMPLETE,finished=dl.iso(service.clock()))
+        return service
+    api.build_download_service=web_downloads.build_download_service=create
+
+
 def install_indexer(_port):
     import httpx
     from peach import web_resource_search as resources, resource_search as api

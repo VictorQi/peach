@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'download-tasks' ? '/jav?tab=wants'
   : action === 'index-search' ? '/settings/subscriptions'
   : action === 'feed-new' ? '/performers/Lake%20Studio'
   : action === 'feed-subscribe' ? '/subscriptions?tab=add'
@@ -112,6 +113,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'download-tasks') {
+    await verifyDownloadTasks();
   } else if (action === 'index-search') {
     await verifyIndexSettings();
   } else if (action === 'feed-new') {
@@ -527,6 +530,68 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifyDownloadTasks() {
+  const origin=new URL(page.url()).origin;
+  const endpoint='/api/downloads';
+  const post=(suffix='')=>page.waitForResponse(r=>new URL(r.url()).pathname===endpoint+suffix&&r.request().method()==='POST');
+  await page.getByRole('button',{name:'查找资源',exact:true}).first().click();
+  const form=page.getByRole('form',{name:'提交下载',exact:true});
+  await form.waitFor();
+  await form.locator('input').first().fill('magnet:?xt=urn:btih:'+'1'.repeat(40));
+  await form.locator('input').last().fill('SSIS-950C');
+  const posted=post();
+  await page.getByRole('button',{name:'提交下载',exact:true}).click();
+  const send=await posted;
+  assert.equal(send.status(),200);
+  const data=await send.json();
+  assert.equal(data.task.display_code,'SSIS-950C');
+  const attempt=data.task.attempt_key;
+  assert.match(attempt,/^[0-9a-f]{64}$/);
+  assert.equal(data.outcome,'submitted');
+  await form.waitFor({state:'detached'});
+  await page.goto(origin+'/tasks');
+  const panel=page.locator('#cloudDownloads');
+  const second=panel.locator('[data-download-id="2"]');
+  const stop=second.getByRole('button',{name:'取消',exact:true});
+  await stop.waitFor();
+  await page.screenshot({path:join(artifacts,'download-pending.png')});
+  const cancel=post('/cancel');
+  await stop.click();
+  const reply=await cancel;
+  assert.equal(reply.status(),200);
+  assert.deepEqual(reply.request().postDataJSON(),{id:2,attempt_key:attempt});
+  const stopped=(await reply.json()).task;
+  assert.equal(stopped.state,'cancelled');
+  assert.equal(stopped.attempt_key,attempt);
+  const retry=second.getByRole('button',{name:'重新提交',exact:true});
+  await retry.waitFor();
+  const reload=post();
+  await retry.click();
+  const resumed=await reload;
+  assert.equal(resumed.status(),200);
+  assert.equal(resumed.request().postDataJSON().attempt_key,attempt);
+  const current=(await resumed.json()).task;
+  assert.equal(current.id,2);
+  assert.notEqual(current.attempt_key,attempt);
+  const stale=await page.request.post(origin+'/api/downloads/cancel',{headers:{Origin:origin},data:{id:2,attempt_key:attempt}});
+  assert.equal(stale.status(),409);
+  await stop.waitFor();
+  const first=panel.locator('[data-download-id="1"]');
+  const next=post('/postprocess');
+  await first.getByRole('button',{name:'重试入库后整理',exact:true}).click();
+  const complete=await next;
+  assert.equal(complete.request().postDataJSON().id,1);
+  assert.match(complete.request().postDataJSON().attempt_key,/^[0-9a-f]{64}$/);
+  assert.equal(complete.status(),200);
+  assert.equal((await complete.json()).task.postprocess_state,'complete');
+  await page.reload();
+  await stop.waitFor();
+  const list=await(await page.request.get(origin+endpoint+'?limit=5')).json();
+  assert.deepEqual(list.tasks.map((task:{id:number;state:string;postprocess_state:string})=>[task.id,task.state,task.postprocess_state]),
+    [[2,'submitted','not_requested'],[1,'ingested','complete']]);
+  await page.screenshot({path:join(artifacts,'download-complete.png')});
 }
 
 async function verifyIndexSettings() {

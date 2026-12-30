@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:a496c3100c35 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:0074a1a78bee -->
 
 # Peach Native migration matrix
 
@@ -41,7 +41,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Original UI verified |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Original UI verified |
-| 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Indexer settings and resource search verified in the original UI (3/21) |
+| 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Resource search, submission and task management verified in the original UI (7/21) |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
 | 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Pending analysis |
 | 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Pending analysis |
@@ -359,3 +359,11 @@ Settings use `GET` and `POST /api/configuration/indexers` to read and update the
 `GET /api/resources/search` sends digits for FC2 while preserving the complete product identifier in the list and results. Queries retain product letters, publisher prefixes, short serials and date separators. Rust combines duplicate sources by resource identity and keeps the first description and highest seeder count. It sorts by preference, resolution, availability and size. An invalid count does not hide other results. Filtering and reordering leave cached results unchanged.
 
 `test_native_indexers` uses synthetic Torznab responses to check saved preferences, restart, search terms and candidates without submitting a download. Python handles access, settings persistence, network requests, XML parsing and remaining identity rules. Restoring the previous UI, service and extension preserves saved settings.
+
+## Submit a download and manage it on the tasks page
+
+`GET /api/downloads` counts and reads tasks and their linked titles in one read transaction. Rust handles paging, literal search and reconciliation filters. Explicit product identifiers keep their letters. For filenames, `ADN-516C.mp4` shows `ADN-516`, `IBW-483z.mp4` shows `IBW-483Z` and `259LUXU-1475A.mp4` retains its publisher prefix and final letter. Conflicting codes leave the filename unresolved. Existing library records are unchanged.
+
+`POST /api/downloads`, `/api/downloads/cancel` and `/api/downloads/postprocess` continue to use the same task row. The original task page identifies the submission from its history. The service rejects old actions after a resubmission in the same second or after restoring the ledger during its lifetime. Rust selects how to handle duplicate requests, cancellation and post-processing retries. Read-only instances cannot schedule retries. Local tracking can still stop when remote cancellation is unavailable.
+
+`test_native_downloads` checks concurrency, reloads, stale actions and retries with a simulated channel. Older clients without a submission identifier retain the existing behavior. Python handles permissions, transactions, channel interactions, scheduling and file operations. Reverting the UI, service and extension preserves existing tasks and their history.

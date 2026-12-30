@@ -1749,6 +1749,8 @@
       "targetOutsideLibrary": "The download target directory must be inside the selected library",
       "taskNotFound": "This download task does not exist",
       "taskFinished": "This task has already finished and cannot be canceled",
+      "taskChanged": "The download task has changed. Refresh the list and select it again.",
+      "channelCannotCancel": "Cancel this task in the download client.",
       "cancelFailed": "The remote did not cancel the task: {{detail}}",
       "nothingToRetry": "This task has no failed post-processing to retry",
       "remoteRejectedNoReason": "The remote side rejected this task without giving a reason",

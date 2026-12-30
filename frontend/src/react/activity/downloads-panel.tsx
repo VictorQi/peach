@@ -175,11 +175,11 @@ function TaskCard({ task, writable }: { task: DownloadTask; writable: boolean })
   const refresh = () => { void client.invalidateQueries({ queryKey: DOWNLOADS_KEY }) };
 
   const cancel = () => {
-    void action.run('cancel', (signal) => apiSend(CANCEL_URL, { id: task.id }, 'POST', signal), refresh);
+    void action.run('cancel', (signal) => apiSend(CANCEL_URL, { id: task.id, attempt_key: task.attempt_key }, 'POST', signal), refresh);
   };
   const resubmit = () => {
     const body = { magnet: task.source_uri, provider: task.provider, target: task.target,
-      code: task.code, title: task.title, origin: task.origin };
+      code: task.code, title: task.title, origin: task.origin, attempt_key: task.attempt_key };
     void action.run('resubmit', (signal) => apiSend(DOWNLOADS_URL, body, 'POST', signal), refresh);
   };
   const copy = () => {
@@ -189,7 +189,7 @@ function TaskCard({ task, writable }: { task: DownloadTask; writable: boolean })
   };
   const retryPostprocess = () => {
     void action.run('postprocess', (signal) => apiSend(
-      POSTPROCESS_URL, { id: task.id }, 'POST', signal), refresh);
+      POSTPROCESS_URL, { id: task.id, attempt_key: task.attempt_key }, 'POST', signal), refresh);
   };
 
   return (
