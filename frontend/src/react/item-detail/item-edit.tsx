@@ -302,7 +302,7 @@ function CoverRow({ item, value, onChange }: { item: DetailItem; value: CoverDra
   };
   const sample = async (n: number) => {
     try {
-      const response = await fetch(`/sample-image?code=${encodeURIComponent(item.code || '')}&n=${n}`, { credentials: 'same-origin' });
+      const response = await fetch(`/sample-image?code=${encodeURIComponent(item.code || '')}&asset_id=${item.id}&n=${n}`, { credentials: 'same-origin' });
       if (!response.ok) throw new Error(t('catalog:catalogPicture.previewNotFound'));
       image(await response.blob(), 'sample');
     } catch (error) { setFailure(error instanceof Error ? error.message : String(error)) }
@@ -345,7 +345,7 @@ function CoverRow({ item, value, onChange }: { item: DetailItem; value: CoverDra
           {shownSamples.length ? <div ref={samplesRef} data-cover-samples-grid="">
             {shownSamples.map(entry => <button type="button" key={entry.n} data-cover-sample={entry.n}
               aria-label={t('catalog:detailMedia.sampleNumber', { number: entry.n })} onClick={() => void sample(entry.n)}>
-              <img src={`/sample-thumb?code=${encodeURIComponent(item.code || '')}&n=${entry.n}`} alt="" loading="lazy"
+              <img src={`/sample-thumb?code=${encodeURIComponent(item.code || '')}&asset_id=${item.id}&n=${entry.n}`} alt="" loading="lazy"
                 onError={() => setMissing(now => new Set([...now, entry.n]))} />
             </button>)}
           </div> : <span data-edit-source="">{t('catalog:catalogPicture.previewNotFound')}</span>}

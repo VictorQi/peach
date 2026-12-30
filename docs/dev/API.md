@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/API.md sha256:e01876af5a94 -->
+<!-- translated-from: docs/zh-CN/dev/API.md sha256:a29aea041265 -->
 
 # API reference
 
@@ -148,6 +148,7 @@ The `library` in collection queries is the persistent `library_id`; an unknown I
 
 - `/api/wants/magnets` and `/api/jav/resources` accept `retry_source`: it must be one of the retryable sources returned last time, and the response returns merged resources and failure status. In `/api/jav/detail`, `part=preview` refreshes only the trailer, and `part=metadata&refresh=1` refreshes only the metadata.
 - `/api/jav/detail` returns a confirmed provider work ID in `source_id`, or `null` when unavailable. Clients may include that ID in `/api/jav/reviews`. The server checks it against the work identified by `code`. An ID mismatch or ambiguous identity returns `ok=false`, `identity_changed=true` and an empty list. Discard old reviews in that case. Other transient failures can reuse reviews for the same work.
+- `/api/item` can return `allow_online_samples=false`. Display the locally available `sample_images` without requesting external artwork. The library detail view includes `asset_id` in requests to `/api/jav/detail`, `/jav-image`, `/sample-thumb` and `/sample-image`. Before fetching new artwork, the server verifies the asset, its catalog number and the library’s online cover setting.
 - `POST /api/follow/tag` accepts `id`, `operation` (`add`, `remove`, `restore`), and `tag`, and returns the current entry and its work group. `remove` saves a single-entry hide, and `restore` undoes the hiding of a source tag. Tag names are 1 to 80 characters, without commas or control characters; each item has at most 100 manual tags. Content responses carry `custom_tags` and `blocked_tags`, and source metadata keeps the original terms.
 
 ### Userscript

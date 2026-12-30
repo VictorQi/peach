@@ -830,10 +830,10 @@ def photo_thumb(request: Request, id: int, args: dict[str, str] = Depends(requir
     return _image_response(request, path, media_type="image/jpeg", root=state.photo_service.root, asset_id=id)
 
 
-def _sample_response(request: Request, code: str, n: int, *, thumb: bool):
+def _sample_response(request: Request, code: str, n: int, *, thumb: bool, asset_id=None):
     """番号样张的一张图（ADR-0068）。先问缓存；没有才按账本里那条地址下载一次。
 
-    只接受番号与序号，地址由服务端从账本查：页面递不进上游地址。取不到一律 404，页面
+    地址由服务端从账本查。馆藏详情还带影片编号，缓存未命中时复核该影片的联网权限。取不到一律 404，页面
     显示占位；下载失败在缓存里记一个标记，一天内不再为这一张出网。
     """
     from . import sample_images
@@ -845,6 +845,12 @@ def _sample_response(request: Request, code: str, n: int, *, thumb: bool):
         contract = state.web_contract
         with contract.read_connection() as connection:
             url = sample_images.sample_url(connection, code, n)
+            scope = sample_images.gallery_scope(contract)
+            if url and scope is not None:
+                allowed = (scope.current(connection, asset_id, sample_images.code_key(code))
+                           if asset_id is not None else scope.can_download(connection, code))
+                if not allowed:
+                    url = None
         if url is not None and not cache.failed_recently(code, n):
             path = cache.fetch(code, n, url, sample_images.downloader(contract.follow_secrets_root),
                                thumb=thumb)
@@ -854,17 +860,17 @@ def _sample_response(request: Request, code: str, n: int, *, thumb: bool):
 
 
 @router.api_route("/sample-thumb", methods=["GET", "HEAD"])
-def sample_thumb(request: Request, code: str = "", n: int = 0,
+def sample_thumb(request: Request, code: str = "", n: int = 0, asset_id: int | None = None,
                  args: dict[str, str] = Depends(require_auth)):
     """照片墙上那一档样张缩略图，宽度与 `/photo-thumb` 相同。"""
-    return _sample_response(request, code, n, thumb=True)
+    return _sample_response(request, code, n, thumb=True, asset_id=asset_id)
 
 
 @router.api_route("/sample-image", methods=["GET", "HEAD"])
-def sample_image(request: Request, code: str = "", n: int = 0,
+def sample_image(request: Request, code: str = "", n: int = 0, asset_id: int | None = None,
                  args: dict[str, str] = Depends(require_auth)):
     """灯箱里看的样张原图。"""
-    return _sample_response(request, code, n, thumb=False)
+    return _sample_response(request, code, n, thumb=False, asset_id=asset_id)
 
 
 @router.api_route("/poster", methods=["GET", "HEAD"])
@@ -1495,7 +1501,8 @@ _JAV_IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/gif", "image/web
 
 
 @router.api_route("/jav-image", methods=["GET", "HEAD"])
-def jav_image(request: Request, code: str, image: str = "cover", args: dict[str, str] = Depends(require_auth)):
+def jav_image(request: Request, code: str, image: str = "cover", asset_id: int | None = None,
+              args: dict[str, str] = Depends(require_auth)):
     """库外作品的来源图片（样张、来源封面、来源头像），以图片本身回给 `<img>`。
 
     字节来自远程媒体缓存，过期来源头像先返回已有图并在响应后刷新。
@@ -1507,15 +1514,27 @@ def jav_image(request: Request, code: str, image: str = "cover", args: dict[str,
     background = BackgroundTasks()
     options = {'defer': background.add_task} if image.startswith('actor:') else {}
     try:
-        body, max_age = source_image(request.app.state.web_contract, {"code": code, "image": image}, **options)
+        query = {"code": code, "image": image}
+        if asset_id is not None:
+            query['asset_id'] = asset_id
+        body, max_age = source_image(request.app.state.web_contract, query, **options)
     except (ValueError, OSError):
         return Response(status_code=404, headers={"cache-control": "no-store"})
-    media_type = sniff(body)
-    if media_type not in _JAV_IMAGE_TYPES:
-        return Response(status_code=404, headers={"cache-control": "no-store"})
-    headers = {"etag": f'"{hashlib.sha256(body).hexdigest()[:32]}"',
-               "cache-control": f"private, max-age={max_age}"}
-    if headers["etag"] in request.headers.get("if-none-match", ""):
+    condition = request.headers.get('if-none-match', '')
+    if module := native_stream.extension():
+        info = module.preview_image(body, condition)
+        if info is None:
+            return Response(status_code=404, headers={"cache-control": "no-store"})
+        media_type, tag, matched = info
+    else:
+        media_type = sniff(body)
+        if media_type not in _JAV_IMAGE_TYPES:
+            return Response(status_code=404, headers={"cache-control": "no-store"})
+        tag = f'"{hashlib.sha256(body).hexdigest()[:32]}"'
+        matched = any(part.strip() == '*' or part.strip().removeprefix('W/') == tag
+                      for part in condition.split(','))
+    headers = {"etag": tag, "cache-control": f"private, max-age={max_age}"}
+    if matched:
         return Response(status_code=304, headers=headers, background=background)
     return Response(b"" if request.method == "HEAD" else body, media_type=media_type,
                     headers={**headers, "content-length": str(len(body))}, background=background)
@@ -1529,6 +1548,7 @@ def _jav_preview_target(url: str) -> ResolvedFollowMedia:
 
 @router.api_route("/jav-preview/{code}/{ref}", methods=["GET", "HEAD"])
 def jav_preview(request: Request, code: str, ref: str, args: dict[str, str] = Depends(require_auth)):
+    from .preview_cache import media_key
     from .web_jav_detail import detail_code
     from .preview_transport import open_preview_upstream
     cache = cache_for(request.app.state.web_contract)
@@ -1561,13 +1581,16 @@ def jav_preview(request: Request, code: str, ref: str, args: dict[str, str] = De
         def media():
             response = upstream(request.method, target, request.headers)
             if source.get('media_type') == 'video/mp4':
-                kind = response.headers.get('content-type', '').split(';')[0].lower()
-                if kind not in {'video/mp4', 'application/octet-stream', 'binary/octet-stream'}:
+                value = response.headers.get('content-type', '')
+                module = native_stream.extension()
+                valid = (module.preview_mp4(value) if module is not None else
+                         value.partition(';')[0].strip().lower() in {'video/mp4', 'application/octet-stream', 'binary/octet-stream'})
+                if not valid:
                     response.close()
                     raise FollowProxyError('video preview response is not a video')
                 response.headers['content-type'] = 'video/mp4'
             return response
-        return cache.stream(f"preview:{code}:{ref}", request, media)
+        return cache.stream(media_key(code, ref, url), request, media)
     except (ValueError, OSError, FollowProxyError, httpx.HTTPError):
         return Response(status_code=404, headers={"cache-control": "no-store"})
 

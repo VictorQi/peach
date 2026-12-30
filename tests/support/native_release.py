@@ -85,6 +85,40 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def install_clip(port):
+    import io
+    import httpx
+    from PIL import Image
+    from peach import jav_official_preview as preview, preview_transport
+    from peach.http import HttpResponse
+    from peach.javdb_public import PUBLIC_API
+
+    install_detail(port)
+    video_url = 'https://cdn.example/fixture.mp4'
+    root = Path(os.environ['PEACH_DATA_ROOT']).resolve()
+    clip = root.parent / 'Fourth/fourthmovie.mp4'
+
+    def picture(url, *, limit, image=False, **_kwargs):
+        if not image or url not in ('https://tp.spfcas.com/demo-1.jpg', 'https://tp.spfcas.com/demo-2.jpg'):
+            raise AssertionError('unexpected picture')
+        output = io.BytesIO()
+        art = Image.new('RGB', (640, 360), (62, 110, 137) if url.endswith('1.jpg') else (94, 144, 102))
+        art.save(output, format='JPEG')
+        return HttpResponse(200, {}, output.getvalue(), url)
+
+    def upstream(_client, method, target, *, incoming, secrets_root):
+        if target.url != video_url or method not in {'GET', 'HEAD'}:
+            raise AssertionError('unexpected preview')
+        body = clip.read_bytes()
+        headers = {'content-length': str(len(body)), 'content-type':'video/mp4', 'accept-ranges':'bytes'}
+        return httpx.Response(200, headers=headers, stream=httpx.ByteStream(body if method == 'GET' else b''),
+                              request=httpx.Request(method, video_url))
+
+    PUBLIC_API._get = picture
+    preview.dmm_preview = lambda *_: video_url
+    preview_transport.open_preview_upstream = upstream
+
+
 def install_catalog(port):
     from peach import library_processing
     from peach.http import HttpResponse

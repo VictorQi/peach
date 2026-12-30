@@ -72,6 +72,7 @@ export interface DetailItem extends Omit<CardFields, 'tags'> {
   tags?: DetailTag[];
   entity_refs?: Partial<Record<'performer' | 'studio' | 'creator' | 'series', DetailEntityRef[]>>;
   sample_images?: { n: number }[];
+  allow_online_samples?: boolean;
   /** 现在这张封面是编辑资料里换上的（ADR-0165）。 */
   cover_user?: boolean;
 }

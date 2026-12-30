@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/SCRAPING_INTERNALS.md sha256:f67384b5ecab -->
+<!-- translated-from: docs/zh-CN/dev/SCRAPING_INTERNALS.md sha256:3fc5e5ba9d7e -->
 
 # How the source chain works
 
@@ -180,6 +180,9 @@ Feeds (`peach.feeds`) answer only "which codes came out recently". Their output 
 ## Sample images
 
 Code sample images ([ADR-0068](../adr/0068-code-sample-images-group-the-photo-tab.md)) are read, written, and fetched in `peach.sample_images`, and filled in by `peach.sample_followup` (**Sample image fetch** in **Tasks**).
+
+- Sample images follow each library’s [online cover setting](../adr/0116-library-processing-policy.md). Local-only libraries and libraries that enable only online text metadata can show cached originals. Opening a library item does not request external samples or previews in those modes. The standalone online work page remains available on demand.
+- Automatic collection requires an active video with the same code in a library that allows online covers. Check the item, root and saved policy when queued, on resume, before each provider and before saving. Revoking permission stops further requests and prevents late results from being applied. Existing galleries and cached images remain intact.
 
 - Only publishers are trusted. Censored works ask DMM first, then `gallery[].image_full` on the r18.dev combined page ([ADR-0168](../adr/0168-no-single-source-for-outside-works.md), `FETCHERS`). Amateur works ask `a.sample_image` on the MGS product page. `screenshot_urls` delivered by the amane bridge are read only from snapshots. FC2 and uncensored works have no verified official sample surface and aren't asked.
 - DMM GraphQL supplies small `<cid>-N.jpg` images. The directory, file name and requested product ID must agree before switching to the full `<cid>jp-N.jpg` image. The two r18.dev pages must agree when both report product IDs. For older snapshots without product IDs, the image path still has to match the release code.

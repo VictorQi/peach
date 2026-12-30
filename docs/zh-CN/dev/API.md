@@ -146,6 +146,7 @@
 
 - `/api/wants/magnets` 与 `/api/jav/resources` 接受 `retry_source`：只能是上次返回的可重试来源之一，返回合并后的资源和失败状态。`/api/jav/detail` 的 `part=preview` 只刷新预告，`part=metadata&refresh=1` 只刷新资料。
 - `/api/jav/detail` 的 `source_id` 是确认过的站内作品编号，缺失时为 `null`。读取 `/api/jav/reviews` 时可回传此编号。服务按 `code` 重新核对归属。编号不再一致或身份有歧义时，返回 `ok=false`、`identity_changed=true` 和空列表，此时应停止显示先前的评论。普通请求失败时仍可沿用同一作品的缓存。
+- 馆藏详情 `/api/item` 可返回 `allow_online_samples=false`，此时只展示 `sample_images` 中已有的本地图，不向站点补图。来自馆藏详情的 `/api/jav/detail`、`/jav-image`、`/sample-thumb` 和 `/sample-image` 请求带 `asset_id`。取新资料前，服务端复核影片编号、番号与该库的联网补封面设置。
 - `POST /api/follow/tag` 接受 `id`、`operation`（`add`、`remove`、`restore`）和 `tag`，返回当前条目及其作品组。`remove` 保存单条隐藏，`restore` 撤销来源标签的隐藏。标签名 1 至 80 个字符，不含逗号或控制字符；每条内容最多 100 个手动标签。内容响应带 `custom_tags` 和 `blocked_tags`，来源资料保留原词。
 
 ### 用户脚本

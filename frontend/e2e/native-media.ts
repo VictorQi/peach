@@ -16,7 +16,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'share-preview' ? '/performers/73'
   : action === 'resource-clean' ? '/data-cleanup/resource-sync'
-  : action === 'jav-work' ? '/works/259LUXU-891'
+  : (action === 'jav-work' || action === 'work-clip') ? '/works/259LUXU-891'
   : action === 'dmm-catalog' ? '/jav?tab=online'
   : action === 'discoveries' ? '/jav?tab=discover'
   : action === 'new-releases' ? '/jav?tab=releases'
@@ -72,6 +72,8 @@ try {
     await sharePreview();
   } else if (action === 'resource-clean') {
     await checkResources();
+  } else if (action === 'work-clip') {
+    await verifyClip();
   } else if (action === 'jav-work') {
     await verifyDetail();
   } else if (action === 'dmm-catalog') {
@@ -231,6 +233,64 @@ try {
   secondSegment.resolve();
   await opened.close();
   await browser.close();
+}
+
+async function verifyClip() {
+  const title = page.locator('[data-jav-info] h1');
+  await title.waitFor();
+  const origin = new URL(page.url()).origin;
+  const detail=await (await page.request.get(origin+'/api/jav/detail?code=259LUXU-891')).json();
+  assert.equal(detail.preview_count,2);
+  assert.equal(detail.preview_state,'ready');
+  const url=origin+detail.preview_video_url;
+  const imageUrl=origin+'/jav-image?code=259LUXU-891&image=1';
+  await page.getByRole('button',{name:'预览 2',exact:true}).click();
+  const picture=page.getByRole('img',{name:'259LUXU-891 预览 2',exact:true});
+  await picture.waitFor();
+  await picture.evaluate(node=>(node as HTMLImageElement).decode());
+  assert.equal(await picture.evaluate(node=>(node as HTMLImageElement).naturalWidth),640);
+  await page.screenshot({path:join(artifacts,'source-still.png')});
+  const image=await page.request.get(imageUrl);
+  const head=await page.request.head(imageUrl);
+  assert.equal(image.status(),200);
+  assert.equal(head.status(),200);
+  assert.equal(head.headers()['etag'],image.headers()['etag']);
+  assert.equal(Number(head.headers()['content-length']),(await image.body()).length);
+  assert.equal((await page.request.get(imageUrl,{headers:{'If-None-Match':image.headers()['etag']}})).status(),304);
+  const movie=await page.request.get(url);
+  assert.equal(movie.status(),200);
+  const bytes=await movie.body();
+  assert.ok(bytes.length>1024);
+  const information=await page.request.head(url);
+  assert.equal(information.status(),200);
+  assert.equal(Number(information.headers()['content-length']),bytes.length);
+  const seek=await page.request.get(url,{headers:{Range:'bytes=9-37'}});
+  assert.equal(seek.status(),206);
+  assert.deepEqual(await seek.body(),bytes.subarray(9,38));
+  await page.locator('[data-jav-preview-toggle]').click();
+  await page.waitForFunction(()=>{const v=document.querySelector<HTMLVideoElement>('[data-jav-video] video');return v && v.readyState>=1 && v.duration > 11;});
+  const player=page.locator('[data-jav-video]');
+  const el=player.locator('video.vjs-tech');
+  assert.ok(await el.evaluate(node=>(node as HTMLVideoElement).paused));
+  await el.evaluate(node=>{(node as HTMLVideoElement).muted=true});
+  await player.getByRole('button',{name:'播放',exact:true}).click();
+  await page.waitForFunction(()=>(document.querySelector<HTMLVideoElement>('[data-jav-video] video')?.currentTime || 0)>0.1);
+  await player.hover();
+  await player.getByRole('button',{name:'暂停',exact:true}).click();
+  const slider = player.locator('.vjs-progress-control');
+  const rect = await slider.boundingBox();
+  assert.ok(rect && rect.width > 40);
+  await page.mouse.move(rect.x + rect.width*0.15,rect.y+3);
+  await page.mouse.down();
+  await page.mouse.move(rect.x + rect.width*0.6,rect.y+3,{steps:6});
+  await page.mouse.up();
+  await page.waitForFunction(()=>{
+    const v = document.querySelector<HTMLVideoElement>('[data-jav-video] video');
+    return v && v.paused && !v.seeking && v.currentTime > 6 && v.currentTime < 8;
+  });
+  await page.screenshot({path:join(artifacts,'source-clip.png')});
+  await page.locator('[data-jav-preview-toggle]').click();
+  await el.waitFor({state:'detached'});
 }
 
 async function verifyDetail() {
@@ -1378,6 +1438,26 @@ async function applyFolderRule() {
   await page.screenshot({ path: join(artifacts, 'folder-saved.png') });
 }
 
+async function waitForTaskState(id: string, target: 'paused' | 'succeeded', timeout: number) {
+  const observed = await page.evaluate(async ({ id, target, timeout }) => {
+    const deadline = performance.now() + timeout;
+    const signal = AbortSignal.timeout(timeout);
+    for (;;) {
+      const reply = await fetch('/api/tasks/' + id, { cache: 'no-store', signal });
+      if (!reply.ok) throw new Error('读取原任务失败 ' + reply.status);
+      const { run } = await reply.json();
+      if (String(run?.id) !== id) throw new Error('返回的任务编号不一致');
+      if (['failed', 'cancelled', 'interrupted'].includes(run.status)) throw new Error(run.status);
+      const state = target === 'paused' ? run.control?.state : run.status;
+      if (state === target) return state;
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw new Error('原任务未达到目标状态 ' + target);
+      await new Promise(resolve => window.setTimeout(resolve, Math.min(remaining, 250)));
+    }
+  }, { id, target, timeout });
+  assert.equal(observed, target);
+}
+
 async function restartableJob(action: 'pause' | 'resume') {
   const id = requiredEnv('PEACH_E2E_SCAN_ID');
   const row = page.locator('[data-task-key="feed-check"][data-run-id="' + id + '"]');
@@ -1391,12 +1471,7 @@ async function restartableJob(action: 'pause' | 'resume') {
   assert.equal(response.status(), 200, await response.text());
   assert.equal(response.request().postDataJSON().action, action);
   assert.equal(String((await response.json()).run.id), id);
-  await page.waitForFunction(async ({ url, action }) => {
-    const response = await fetch(url, { cache: 'no-store' });
-    if (!response.ok) throw new Error('读取原任务失败');
-    const { run } = await response.json();
-    return action === 'pause' ? run.control?.state === 'paused' : run.status === 'succeeded';
-  }, { url, action }, { polling: 250, timeout: 25_000 });
+  await waitForTaskState(id, action === 'pause' ? 'paused' : 'succeeded', 25_000);
   if (action === 'pause') await row.locator('[data-copy-key="tasks.control.action.resume"]').waitFor();
   else {
     const done = page.locator('[data-task-key="feed-check"][data-run-id="' + id + '"][data-status="succeeded"]');
@@ -1556,12 +1631,7 @@ async function scanFolder() {
   assert.equal(command.incremental ?? false, incremental);
   const { run_id } = await response.json();
   assert.ok(Number(run_id) > 0);
-  await page.waitForFunction(async id => {
-    const reply = await fetch('/api/tasks/' + id, { cache: 'no-store' });
-    const { run } = await reply.json();
-    if (run.status === 'failed' || run.status === 'cancelled') throw new Error(run.status);
-    return run.status === 'succeeded';
-  }, run_id, { polling: 250, timeout: 30_000 });
+  await waitForTaskState(String(run_id), 'succeeded', 30_000);
   await page.goto(new URL('/tasks', page.url()).href);
   const complete = page.locator('[data-task-key="library-processing"][data-run-id="' + run_id + '"][data-status="succeeded"]');
   await complete.waitFor();

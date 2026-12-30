@@ -49,10 +49,10 @@ const NATIVE_SIZE_BELOW = 400;
 const markNativeSize = (node: HTMLImageElement) => node.toggleAttribute('data-native-size', node.naturalWidth < NATIVE_SIZE_BELOW);
 
 /** 来源图片：本地有封面用本地那张，否则经 `/jav-image` 取。 */
-export function SourcePicture({ item, image, thumbnail = false, cardCover }: {
+export function SourcePicture({ item, image, thumbnail = false, cardCover, assetId }: {
   item: Pick<JavDetail, 'code' | 'has_cover' | 'source_image' | 'cover_url' | 'cover_version'>
     & Partial<Pick<JavDetail, 'cover_message' | 'cover_message_code' | 'cover_message_params'>>;
-  image: string; thumbnail?: boolean; cardCover?: string;
+  image: string; thumbnail?: boolean; cardCover?: string; assetId?: number;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{ src: string; alt: string } | null>(null);
@@ -62,6 +62,7 @@ export function SourcePicture({ item, image, thumbnail = false, cardCover }: {
   const remote = !local && (image !== 'cover' || item.source_image);
   const alt = thumbnail ? '' : image === 'cover' ? t('shell:sourcePicture.coverAlt', { code: item.code }) : t('shell:sourcePicture.previewAlt', { code: item.code, index: Number(image) + 1 });
   let src = remote ? javImageUrl(item.code, image, attempt) : local ? coverUrl(item, true) : item.cover_url || '';
+  if (remote && assetId !== undefined) src += '&asset_id=' + assetId;
   if (cardCover && !remote && src && attempt) {
     const retryUrl = new URL(src, document.baseURI);
     retryUrl.searchParams.set('attempt', String(attempt));

@@ -1500,7 +1500,7 @@ def _item_detail(contract, aid):
         if not r:
             return {"error": "not found"}
         d = dict(r)
-        d["sample_images"] = sample_images.detail_refs(c, d.get("code"))
+        d.update(sample_images.detail_gallery(contract, c, d))
         # 真相字段的字段级归属随详情一起下发：页面要显示某个值是谁写的、还能不能
         # 被自动写入者改，`mutation_revision` 则是编辑时回传的乐观并发凭据。
         from .item_edit import field_sources

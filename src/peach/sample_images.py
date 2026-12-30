@@ -22,6 +22,7 @@ import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
+from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Callable, Iterable
@@ -460,8 +461,113 @@ def misses_path(generated_root: Path) -> Path:
     return Path(generated_root) / "provider-cache" / "sample-images" / "misses.json"
 
 
+class GalleryScope:
+    """只使用当前库的联网封面权限，不根据已有封面或旧任务推断授权。"""
+
+    def __init__(self, config):
+        from . import media_identity
+        self.locations = getattr(config, 'locations', {})
+        self.allowed = set()
+        if not self.locations:
+            return
+        libraries, roots = media_identity.catalog(config)
+        for row in roots.values():
+            library = libraries.get(row['library_id'])
+            if library is not None and 'cover' in media_identity.library_stages(library):
+                self.allowed.add((row['location'], media_identity.path_key(row['root'])))
+
+    def allows(self, location, path):
+        from .media_identity import path_key
+        from .platform import resolve_root
+        if not self.allowed or not path:
+            return False
+        actual, index, tail = resolve_root(path, self.locations)
+        return (actual is not None and actual == location and '..' not in tail
+                and (actual, path_key(self.locations[actual][index])) in self.allowed)
+
+    def owners(self, connection):
+        """按最近登记的顺序查找允许联网的影片，调用方取够即可停止。"""
+        if not self.allowed:
+            return
+        seen = set()
+        for asset_id, raw, location, path in connection.execute(
+                "SELECT id,code,location,path FROM asset WHERE code IS NOT NULL AND code<>''"
+                " AND disposal IS NULL AND medium='video' ORDER BY id DESC"):
+            key = code_key(raw)
+            if key and key not in seen and self.allows(location, path):
+                seen.add(key)
+                yield key, asset_id
+
+    def current(self, connection, asset_id, code):
+        if not code or type(asset_id) is not int or not 0 < asset_id < 2**63:
+            return False
+        row = connection.execute(
+            "SELECT location,path,code FROM asset WHERE id=? AND disposal IS NULL AND medium='video'",
+            (asset_id,)).fetchone()
+        return bool(row and code_key(row[2]) == code and self.allows(row[0], row[1]))
+
+    def can_download(self, connection, code):
+        """同号作品可以共享已缓存的图。缺图时至少要有一条允许下载的作品。"""
+        key = code_key(code)
+        if not key or not self.allowed:
+            return False
+        for condition in ('code=?', 'normalise_code_key(code)=?'):
+            if any(self.allows(location, path) for location, path in connection.execute(
+                    "SELECT location,path FROM asset WHERE disposal IS NULL AND medium='video' AND " + condition, (key,))):
+                return True
+        return False
+
+
+@lru_cache(maxsize=8)
+def _saved_scope(root, version):
+    from . import settings_file
+    config = settings_file.load_config(environ={settings_file.DATA_ROOT_ENV: str(root)})
+    return GalleryScope(config if config.present else None)
+
+
+def gallery_scope(contract):
+    """以当前实例的数据目录为准，设置写入后无需等服务重启才收回权限。"""
+    from .settings_file import SettingsFileError
+    config = getattr(contract, 'upgrade_config', None)
+    if config is None or not config.present:
+        return None
+    try:
+        return _saved_scope(config.data_root, native_stream.file_identity(config.path.stat()))
+    except (OSError, SettingsFileError, ValueError):
+        return GalleryScope(None)
+
+
+def check_item_request(contract, asset_id, code):
+    """只有从馆藏进入的自动查询带资产编号，独立在线作品继续用其原有入口。"""
+    from .user_messages import UserValueError
+    if asset_id is None:
+        return
+    value = str(asset_id)
+    if value.isdecimal() and len(value) <= 19 and 0 < int(value) < 2**63:
+        scope = gallery_scope(contract)
+        if scope is not None:
+            with contract.read_connection() as connection:
+                if scope.current(connection, int(value), code):
+                    return
+    raise UserValueError('api.media.imageSourceUnavailable', status_code=404)
+
+
+def detail_gallery(contract, connection, item):
+    code = item.get('code')
+    if not code:
+        return {'sample_images': []}
+    positions = detail_refs(connection, code)
+    scope = gallery_scope(contract)
+    if scope is None or scope.allows(item.get('location'), item.get('path')):
+        return {'sample_images': positions}
+    if positions:
+        local = SampleCache(cache_root(contract.photo_root))
+        positions = [row for row in positions if local.cached(code, row['n'], thumb=False)]
+    return {'sample_images': positions, 'allow_online_samples': False}
+
+
 def pending(connection: sqlite3.Connection, has_cover: Callable[[str], bool], misses: Misses,
-            snapshots: dict[str, list[Path]], *, limit: int) -> list[str]:
+            snapshots: dict[str, list[Path]], *, limit: int, owners=None, selected=None) -> list[str]:
     """还没有样张、已有封面、这一趟问得着的番号，新入库的在前，最多 `limit` 个。
 
     「问得着」是快照里有，或者按番号分档有一站可问、那一站最近没说过没有。封面在不在是
@@ -471,16 +577,19 @@ def pending(connection: sqlite3.Connection, has_cover: Callable[[str], bool], mi
         return []
     done = sampled_codes(connection)
     found: list[str] = []
-    for row in connection.execute(
+    if owners is None:
+        owners = ((code_key(row[0]), row[1]) for row in connection.execute(
             "SELECT code,max(id) AS newest FROM asset WHERE code IS NOT NULL AND code<>''"
-            " AND disposal IS NULL GROUP BY code ORDER BY newest DESC"):
-        key = code_key(row[0])
-        if not key or key in done or key in found or not has_cover(key):
+            " AND disposal IS NULL GROUP BY code ORDER BY newest DESC"))
+    for key, asset_id in owners:
+        if not key or key in done or not has_cover(key):
             continue
-        if key in snapshots and not misses.fresh("snapshot", key):
+        done.add(key)
+        if ((key in snapshots and not misses.fresh("snapshot", key))
+                or any(not misses.fresh(site, key) for site in sites_for(key))):
             found.append(key)
-        elif any(not misses.fresh(site, key) for site in sites_for(key)):
-            found.append(key)
+            if selected is not None:
+                selected[key] = asset_id
         if len(found) >= limit:
             break
     return found
