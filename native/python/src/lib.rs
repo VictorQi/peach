@@ -9,6 +9,7 @@ mod dmm;
 mod edit;
 mod entity;
 mod follow;
+mod intake;
 mod jobs;
 mod lists;
 mod organize;
@@ -520,6 +521,16 @@ mod _peach_native {
     use super::follow::follow_status;
     #[pymodule_export]
     use super::follow::follow_suggestions;
+    #[pymodule_export]
+    use super::intake::follow_candidates;
+    #[pymodule_export]
+    use super::intake::follow_change_source;
+    #[pymodule_export]
+    use super::intake::follow_location;
+    #[pymodule_export]
+    use super::intake::follow_register;
+    #[pymodule_export]
+    use super::intake::follow_source_keys;
     #[pymodule_export]
     use super::jobs::task_claim;
     #[pymodule_export]

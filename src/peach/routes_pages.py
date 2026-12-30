@@ -39,7 +39,7 @@ from fastapi.responses import (
     Response,
 )
 
-from . import ai_openai_oauth, distribution, interface_text, listening, onboarding, settings_file
+from . import ai_openai_oauth, distribution, interface_text, listening, native_stream, onboarding, settings_file
 from .config import PROJECT_ROOT
 from .diagnostic_browser import BUNDLE_CHUNK_NAME
 from .entities import resolve_entity, resolve_entity_id
@@ -982,7 +982,13 @@ def _page_redirect(request: Request, path: str, *, context: tuple[str, int] | No
         pairs = [(key_, value_) for key_, value_ in request.query_params.multi_items() if key_ != key]
         pairs.append((key, str(value)))
         query = urlencode(pairs)
-    response = RedirectResponse(path + (f"?{query}" if query else ""), status_code=307)
+    if path == '/subscriptions' and request.url.path == '/follow-manage' and (module := native_stream.extension()):
+        location = module.follow_location(request.method, request.url.path, query)
+        if location is None:
+            raise HTTPException(status_code=404)
+    else:
+        location = path + (f"?{query}" if query else "")
+    response = RedirectResponse(location, status_code=307)
     response.headers["Cache-Control"] = "no-store"
     set_auth_cookie(response, request)
     return response

@@ -49,7 +49,7 @@ from .follow_sources import (
     is_history_end_error, media_content_hash, parse_source_url, resource_links,
 )
 from .follow_store import (
-    FollowStore, ReleaseGroup, author_display_text, media_revision, normalized_author_name,
+    FollowStore, ReleaseGroup, author_display_text, entry_key as _entry_key, media_revision, normalized_author_name,
 )
 from .source_browser_login import FOLLOW_BROWSER_LOGIN_SOURCES, cancel_source_browser_login
 from .entities import canonicalize_entity_name, normalize_entity_name, prefer_entity_name
@@ -1305,6 +1305,7 @@ def _source_payload(row, aliases: dict[str, str] | None = None) -> dict:
     return {
         "id": row["id"],
         "provider": row["provider"],
+        "source_key": _entry_key(row['provider'], row['ref'], row['created_at']),
         "provider_label": PROVIDER_LABELS.get(row["provider"], row["provider"]),
         "ref": row["ref"],
         "label": row["label"],
@@ -2274,18 +2275,6 @@ def w_follow_tag(contract, body) -> dict:
     raise UserValueError('api.follow.itemUnavailable')
 
 
-def _entry_key(provider, ref, external):
-    """关联站点、来源和站内编号，防止数字行号复用后把旧回执应用到新动态。"""
-    if module := native_stream.extension():
-        return module.follow_entry_key(provider, ref, external)
-    digest = hashlib.sha256()
-    for field in (provider, ref, external):
-        data = field.encode()
-        digest.update(len(data).to_bytes(8, 'big'))
-        digest.update(data)
-    return digest.hexdigest()
-
-
 def _entry_keys(value, ids):
     if value is None:
         return None
@@ -2890,36 +2879,33 @@ def w_follow_source(contract, body) -> dict:
     必需凭据尚不完整的来源只登记，等用户配置后再检查。
     """
     action = str(body.get("action") or "add")
-    if action == "remove":
-        source_id = body.get("id")
-        if not isinstance(source_id, int):
-            raise ValueError("id must be an integer follow source id")
-        with contract.database.write_transaction() as connection:
-            _store(contract, connection).remove_source(source_id)
-        return {"ok": True, "removed": source_id}
-    if action == "enabled":
-        source_id = body.get("id")
-        enabled = body.get("enabled")
-        if not isinstance(source_id, int) or not isinstance(enabled, bool):
-            raise ValueError("id must be an integer and enabled must be a boolean")
+    if action in ('remove', 'enabled'):
+        source_id = body.get('id')
+        guard = None
+        if 'source_key' in body or 'expected' in body:
+            key, expected = body.get('source_key'), body.get('expected')
+            if not isinstance(key, str) or len(key) != 64 or not isinstance(expected, bool):
+                raise UserValueError('api.follow.sourceChanged', status_code=409)
+            guard = (key, expected)
         with contract.database.write_transaction() as connection:
             store = _store(contract, connection)
-            exists = any(row["id"] == source_id for row in store.sources())
-            if not exists:
-                raise UserValueError("api.follow.sourceMissing")
-            store.set_enabled(source_id, enabled)
+            if action == 'remove':
+                store.remove_source(source_id, guard=guard)
+                return {"ok": True, "removed": source_id}
+            enabled = body.get('enabled')
+            store.set_enabled(source_id, enabled, guard=guard)
         return {"ok": True, "source": source_id, "enabled": enabled}
     if action != "add":
         raise ValueError(f"unknown follow source action: {action}")
 
     parsed = parse_source_url(str(body.get("url") or ""))
+    aliases = _discovery_aliases(body)
     credentials = _credential_store(contract)
     credential = credentials.load(parsed.provider)
     label = str(body.get("label") or "").strip() or _resolve_label(
         contract, parsed, credential)
     author_name = str(body.get("author") or "").strip()
     author_hint = normalized_author_name(author_name) if author_name else ""
-    aliases = _discovery_aliases(body)
     metadata = {"author_key": author_hint} if author_hint else {}
     links = _profile_links(parsed.provider, parsed.ref, credential)
     if links is not None:
@@ -3080,111 +3066,148 @@ def _external_search_payload(search) -> dict:
             "url": search.url, **_phrase_fields("evidence", search.evidence, search.reason)}
 
 
-def _resolve_follow_line(contract, line, known, on_progress):
-    """解析一行链接或检索词，并标记已登记来源。"""
-    try:
-        parsed = parse_source_url(line)
-    except FollowSourceError as url_error:
-        if '://' in line or '/' in line:
-            return {'line': line, 'kind': 'error', **failure_fields(url_error)}
-        try:
-            found = discover(line, secrets_root=contract.follow_secrets_root,
-                             shared_root=contract.follow_shared_root,
-                             state_root=contract.follow_state_root, on_progress=on_progress)
-        except (FollowSourceError, CredentialError) as term_error:
-            return {'line': line, 'kind': 'error', **failure_fields(term_error)}
-        return {'line': line, 'kind': 'term',
-                'candidates': [{**_candidate_payload(c, author=line),
-                                'known': (c.provider, canonical_source_ref(c.provider, c.ref)) in known}
-                               for c in found.candidates],
-                'failures': found.failures, 'failure_codes': found.failure_phrases,
-                'external_searches': [_external_search_payload(search) for search in found.external_searches]}
-    return {'line': line, 'kind': 'url',
-            'candidates': [{**_candidate_payload(parsed),
-                            'known': (parsed.provider, canonical_source_ref(parsed.provider, parsed.ref)) in known}]}
-
-
-def w_follow_resolve(contract, body, *, progress=None, checkpoint=None, resume_state=None) -> dict:
-    """把粘进来的每一行解析成「可以添加什么」，但**不添加**。
-
-    一行是链接就直接认；不是链接就当成名字或 id 拿去各来源查一遍。两种都只返回结果，
-    由人勾选之后再调 `/api/follow/source` 落地——发现要联网，结果也可能不止一个，
-    自动登记等于替用户做决定。
-    """
-    if body.get("background"):
-        job = contract.follow_resolve_job
-        def work(job_id):
-            result = w_follow_resolve(contract, {**body, "background": False},
-                progress=lambda **fields: job.update(job_id, **fields),
-                checkpoint=lambda **fields: job.checkpoint(job_id, **fields), resume_state=job.snapshot())
-            job.update(job_id, **result, status="complete", completed_at=time.time())
-        return job.start(work, restart=True, initial=message_fields("jobMessage.webFollow.resolvePreparing"),
-                         recovery={'lines': body.get('lines'), 'background': True})
-    raw = body.get("lines")
+def _resolve_inputs(raw):
     if isinstance(raw, str):
         raw = raw.splitlines()
-    if not isinstance(raw, list):
+    if not isinstance(raw, list) or not all(isinstance(line, str) for line in raw):
         raise ValueError("lines must be a list of strings")
-    lines = [str(line).strip() for line in raw if str(line).strip()]
+    lines = [line.strip() for line in raw if line.strip()]
     if not lines:
         raise UserValueError("api.follow.nothingToResolve")
     if len(lines) > MAX_RESOLVE_LINES:
         raise UserValueError("api.follow.resolveLineLimit", {"limit": MAX_RESOLVE_LINES, "count": len(lines)})
+    return list(dict.fromkeys(lines))
 
-    known = {(row["provider"], canonical_source_ref(row["provider"], row["ref"])) for row in
-             (_source_payload(r) for r in _existing_sources(contract))}
 
-    # 进度按来源计，不按行计：一行检索词背后是十几个来源各查各的，
-    # 行数当分母只会整轮卡在 0% 然后跳满。计划先算一遍（不联网），
-    # 每行链接算 1 个单位，检索词行按 discovery_plan 的来源数算。
-    def plan_units(line: str) -> int:
+def _resolve_steps(lines):
+    """相同链接只显示一次。检索词、无效链接与站点编号各有自己的身份。"""
+    tasks, keys = [], []
+    for line in lines:
         try:
-            parse_source_url(line)
-            return 1
-        except FollowSourceError:
-            if "://" in line or "/" in line:
-                return 0
-            return len(discovery_plan(line))
+            parsed = parse_source_url(line)
+            key = (parsed.provider, canonical_source_ref(parsed.provider, parsed.ref), 1)
+        except FollowSourceError as exc:
+            if '://' in line or '/' in line:
+                parsed, key = exc, ('/url', line, 0)
+            else:
+                parsed, key = None, ('/name', line, len(discovery_plan(line)))
+        tasks.append((line, parsed))
+        keys.append(key)
+    if module := native_stream.extension():
+        positions = module.follow_candidates(keys)
+    else:
+        seen, positions, count = set(), [], 0
+        for index, (provider, ref, cost) in enumerate(keys):
+            if (provider, ref) in seen:
+                continue
+            seen.add((provider, ref))
+            count += cost
+            positions.append((index, count))
+    return [(*tasks[index], completed) for index, completed in positions]
 
-    total_units = sum(plan_units(line) for line in lines)
-    done_units = 0
+
+def _known_sources(contract):
+    with contract.database.read_connection() as connection:
+        if module := native_stream.extension():
+            rows = module.follow_source_keys(connection)
+        else:
+            rows = connection.execute("SELECT provider,ref FROM follow_source")
+        return {(provider, canonical_source_ref(provider, ref)) for provider, ref in rows}
+
+
+def _known_candidates(result, known):
+    """恢复任务也使用现在的登记状态。只在当前一行里折叠相同站点的相同来源。"""
+    if not result.get('candidates'):
+        return result
+    seen, rows = set(), []
+    for candidate in result['candidates']:
+        provider = candidate['provider']
+        key = (provider, canonical_source_ref(provider, candidate['ref']))
+        if key not in seen:
+            seen.add(key)
+            rows.append({**candidate, 'known': key in known})
+    return {**result, 'candidates': rows}
+
+
+def _resolve_follow_line(contract, line, parsed, on_progress):
+    if isinstance(parsed, FollowSourceError):
+        return {'line': line, 'kind': 'error', **failure_fields(parsed)}
+    if parsed is not None:
+        return {'line': line, 'kind': 'url', 'candidates': [_candidate_payload(parsed)]}
+    try:
+        found = discover(line, secrets_root=contract.follow_secrets_root,
+                         shared_root=contract.follow_shared_root,
+                         state_root=contract.follow_state_root, on_progress=on_progress)
+    except (FollowSourceError, CredentialError) as exc:
+        return {'line': line, 'kind': 'error', **failure_fields(exc)}
+    return {'line': line, 'kind': 'term',
+            'candidates': [_candidate_payload(c, author=line) for c in found.candidates],
+            'failures': found.failures, 'failure_codes': found.failure_phrases,
+            'external_searches': [_external_search_payload(search) for search in found.external_searches]}
+
+
+def w_follow_resolve(contract, body, *, progress=None, checkpoint=None, resume_state=None) -> dict:
+    """解析候选供用户选择。用户确认之前不登记来源。"""
+    lines = _resolve_inputs(body.get('lines'))
+    if body.get("background"):
+        job = contract.follow_resolve_job
+
+        def work(job_id):
+            result = w_follow_resolve(contract, {"lines": lines},
+                progress=lambda **fields: job.update(job_id, **fields),
+                checkpoint=lambda **fields: job.checkpoint(job_id, **fields), resume_state=job.snapshot())
+            job.update(job_id, **result, status="complete", completed_at=time.time())
+
+        return job.start(work, restart=True, initial=message_fields("jobMessage.webFollow.resolvePreparing"),
+                         recovery={'lines': lines, 'background': True})
+
+    tasks = _resolve_steps(lines)
+    total_units, done_units = tasks[-1][2], 0
+    known = _known_sources(contract)
 
     def source_progress(line_index: int):
         def note(provider: str, position: int, plan_total: int) -> None:
             if progress is not None:
                 params = {"current": done_units + position + 1, "total": total_units,
                           "provider": PROVIDER_LABELS.get(provider, provider)}
-                if len(lines) > 1:
+                if len(tasks) > 1:
                     message = message_fields("jobMessage.webFollow.resolveProgressLines",
-                                             {**params, "line": line_index + 1, "lines": len(lines)})
+                                             {**params, "line": line_index + 1, "lines": len(tasks)})
                 else:
                     message = message_fields("jobMessage.webFollow.resolveProgress", params)
-                progress(checked=done_units + position, total=total_units, **message)
+                if progress(checked=done_units + position, total=total_units, **message) is False:
+                    raise UserInterruptedError("errors.webFollow.resolveStopped")
 
         return note
 
-    results = list((resume_state or {}).get('results') or [])
-    completed = {row['line'] for row in results if row.get('kind') != 'error' and not row.get('failures')}
-    for index, line in enumerate(lines):
-        # 分母是 plan_units 算出来的，分子就照同一把尺子加：一行查失败也占掉了它那
-        # 几个来源，不加进去的话后面每一行都低这么多，环最后停在半路。
-        if line not in completed:
-            result = _resolve_follow_line(contract, line, known, source_progress(index))
-            results = [row for row in results if row['line'] != line]
-            results.append(result)
-            if checkpoint and not checkpoint(results=results.copy(), checked=done_units + plan_units(line), total=total_units):
-                raise UserInterruptedError("errors.webFollow.resolveStopped")
-        done_units += plan_units(line)
+    current_terms = {line for line, parsed, _ in tasks if parsed is None}
+    results = {row['line']: _known_candidates(row, known) for row in (resume_state or {}).get('results') or []
+               if row.get('line') in current_terms and row.get('kind') == 'term' and not row.get('failures')}
+
+    def ordered():
+        return [results[key] for key, _, _ in tasks if key in results]
+
+    for index, (line, parsed, completed) in enumerate(tasks):
+        if line not in results:
+            result = _resolve_follow_line(contract, line, parsed, source_progress(index))
+            results[line] = _known_candidates(result, known)
+        done_units = completed
+        if checkpoint and not checkpoint(results=ordered(), checked=completed, total=total_units):
+            raise UserInterruptedError("errors.webFollow.resolveStopped")
     if progress is not None and total_units:
-        # 每个来源是开查前报一次自己的序号，最后一个报的是 total-1；收尾这一下才走满。
-        progress(checked=total_units, total=total_units,
-                 **message_fields("jobMessage.webFollow.resolveDone", {"total": total_units}))
-    return {"ok": True, "results": results}
+        done = message_fields("jobMessage.webFollow.resolveDone", {"total": total_units})
+        if progress(checked=total_units, total=total_units, **done) is False:
+            raise UserInterruptedError("errors.webFollow.resolveStopped")
+    return {"ok": True, "results": ordered()}
 
 
-def _existing_sources(contract):
-    with contract.database.read_connection() as connection:
-        return _store(contract, connection).sources()
+def q_follow_resolve(contract, args):
+    """已完成的搜索结果保留原顺序，登记状态按当前账本刷新。"""
+    snapshot = contract.follow_resolve_job.snapshot() or {"status": "idle"}
+    if snapshot.get('status') == 'complete' and snapshot.get('results'):
+        known = _known_sources(contract)
+        snapshot['results'] = [_known_candidates(row, known) for row in snapshot['results']]
+    return snapshot
 
 
 def w_follow_credential(contract, body) -> dict:

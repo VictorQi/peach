@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:0c8deba7f751 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:c4ada990355e -->
 
 # Peach Native migration matrix
 
@@ -39,7 +39,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
-| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Followed media, author index, labels and creator confirmation verified in the original UI (21/34) |
+| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Followed posts, authors and source registration verified in the original UI (26/34) |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
@@ -299,3 +299,9 @@ The `/follow-avatar` GET and HEAD routes retain the existing cache keys. Ambiguo
 The original subscriptions page uses `POST /api/follow/author-alias`. Adding an alias through another alias preserves the group's chosen name. Rust looks up all owners of names and aliases in one query and leaves multiple matches unresolved. The creator page sends the displayed group revision with `POST /api/follow/creator`. Changes to membership or source identities invalidate old confirmations with 409. Automatic creation rechecks the group in the write transaction before binding any source.
 
 `test_native_follow_bindings` compares ambiguous ownership, repeated submissions, source replacement and batch creation. The original UI confirms two sources together. Python retains name normalization, evidence gathering, entity and channel link writes, transactions and compatibility. Roll back the service, extension and UI together. Manual confirmations persist. Automatic writes retain the existing batch rollback.
+
+## Finding and managing followed sources
+
+GET and HEAD requests to `/follow-manage` preserve the original query on the redirect to subscriptions. The UI posts to `/api/follow/resolve` and reads progress and current registration state with GET. Rust keeps the first occurrence of each provider and its canonical source identifier. Identifiers from different sites remain distinct. Only a user selection calls `POST /api/follow/source`. Repeated registration preserves existing metadata and disabled state.
+
+Enable, pause and remove actions on the original page carry the source identity and prior state. Stale actions return 409. Removing a source first detaches each wanted snapshot while retaining its title and link. Reused row IDs cannot claim old snapshots. `test_native_follow_source` covers recovery, cancellation, cross-site identity, repeated submissions, both foreign key settings, rollback and hold-to-confirm. Python retains provider parsing, remote access, tasks, transactions and access checks. Roll back the service, extension and UI together. Restore confirmed removals from backup.

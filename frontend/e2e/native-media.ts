@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'follow-register' ? '/follow-manage?tab=add'
   : action === 'follow-binding' ? '/subscriptions?tab=add'
   : action === 'follow-author' ? '/performers?scope=online'
   : action === 'follow-history' ? '/follow'
@@ -97,6 +98,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'follow-register') {
+    await verifyIntake();
   } else if (action === 'follow-binding') {
     await verifyBind();
   } else if (action === 'follow-author') {
@@ -494,6 +497,97 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifyIntake() {
+  const origin = new URL(page.url()).origin;
+  const endpoint=origin+'/follow-manage?tab=add&source=a&source=b';
+  for (const method of ['GET','HEAD']) {
+    const response=await page.request.fetch(endpoint,{method,maxRedirects:0});
+    assert.equal(response.status(),307);
+    assert.equal(response.headers().location,'/subscriptions?tab=add&source=a&source=b');
+    assert.match(response.headers()['cache-control']||'',/no-store/);
+  }
+  const input=page.getByRole('combobox',{name:'来源链接、名字或 id'});
+  const url='https://simpcity.cr/threads/moonlight-art.4242/';
+  await input.fill(url);
+  const send=(path:string) => page.waitForResponse(r=>new URL(r.url()).pathname===path && r.request().method()==='POST');
+  const pending=send('/api/follow/resolve');
+  await input.press('Enter');
+  assert.deepEqual((await pending).request().postDataJSON(),{lines:[url],background:true});
+  const action=page.getByRole('button',{name:'添加选中（1）',exact:true});
+  await action.waitFor();
+  const read=async (path:string) => {
+    const reply=await page.request.get(origin+path);
+    assert.equal(reply.status(),200);
+    return reply.json();
+  };
+  const job=await read('/api/follow/resolve');
+  assert.equal(job.status,'complete');
+  assert.equal(job.results[0].candidates[0].ref,'4242');
+  assert.equal(job.results[0].candidates[0].known,false);
+  assert.deepEqual((await read('/api/follow?summary=1')).sources,[]);
+  await page.screenshot({path:join(artifacts,'follow-choice.png')});
+  const added=send('/api/follow/source');
+  const check=send('/api/follow/check');
+  await action.click();
+  const decision=await(await added).json();
+  assert.equal(decision.provider,'simpcity');
+  assert.equal(decision.checked.deferred,true);
+  assert.deepEqual((await check).request().postDataJSON(),{sources:[decision.source],background:true});
+  await action.waitFor({state:'hidden'});
+  await page.goto(origin+'/subscriptions?tab=list');
+  const toggle=page.locator('#follow-source-list').getByRole('switch',{name:/启用/}).first();
+  await toggle.waitFor();
+  const current = (await read('/api/follow?summary=1')).sources[0];
+  assert.match(current.source_key, /^[0-9a-f]{64}$/);
+  assert.equal(current.enabled, true);
+  assert.equal((await read('/api/follow/resolve')).results[0].candidates[0].known,true);
+  const disabled=send('/api/follow/source');
+  await toggle.press('Space');
+  const response=await disabled;
+  assert.deepEqual(response.request().postDataJSON(),{action:'enabled',id:decision.source,enabled:false,
+    source_key:current.source_key,expected:true});
+  const result=await response.json();
+  const late = await page.request.post(origin+'/api/follow/source',{headers:{Origin:origin},
+    data:{action:'remove',id:decision.source,source_key:current.source_key,expected:true}});
+  assert.equal(late.status(),409);
+  assert.deepEqual(result,{ok:true,source:decision.source,enabled:false});
+  await page.reload();
+  await toggle.waitFor();
+  assert.equal(await toggle.isChecked(),false);
+  const state=(await read('/api/follow?summary=1')).sources;
+  assert.equal(state.length,1);
+  assert.equal(state[0].enabled,false);
+  assert.equal(state[0].ref,'4242');
+  assert.equal(state[0].last_checked_at,null);
+  await page.screenshot({path:join(artifacts,'follow-disabled.png')});
+  const created=await page.request.post(origin+'/api/follow/source',{headers:{Origin:origin},
+    data:{action:'add',url:'https://simpcity.cr/threads/temporary-art.8181/',label:'Temporary Studio',defer_check:true}});
+  assert.equal(created.status(),200);
+  const extraId=(await created.json()).source;
+  await page.reload();
+  const remove=page.locator('#follow-source-list').getByRole('button',{name:'移除 Temporary Studio',exact:true}).first();
+  await remove.click();
+  const modal=page.locator('[data-confirm-modal]');
+  await modal.locator('[data-modal-cancel]').click();
+  await modal.waitFor({state:'detached'});
+  const before=(await read('/api/follow?summary=1')).sources;
+  assert.equal(before.length,2);
+  const receipt=before.find((entry:{id:number})=>entry.id===extraId);
+  await remove.click();
+  const confirm=modal.locator('[data-hold-confirm]');
+  await confirm.waitFor();
+  const removing=send('/api/follow/source');
+  await confirm.press('Enter',{delay:2100});
+  const removed=await removing;
+  assert.equal(removed.status(),200);
+  assert.deepEqual(removed.request().postDataJSON(),{action:'remove',id:extraId,
+    source_key:receipt.source_key,expected:true});
+  await remove.waitFor({state:'detached'});
+  const retained=(await read('/api/follow?summary=1')).sources;
+  assert.deepEqual(retained.map((row:{id:number})=>row.id),[decision.source]);
+  assert.equal(retained[0].enabled,false);
 }
 
 async function verifyBind() {

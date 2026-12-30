@@ -58,6 +58,7 @@ export const FEEDS_KEY = ['follow-manage', 'feeds'] as const;
 /** 一条关注来源。字段以 `_source_payload`（`src/peach/web_follow.py`）为准。 */
 export interface FollowSource extends AuthorSource {
   id: number;
+  source_key?: string;
   provider: string;
   provider_label: string;
   ref: string;
@@ -495,11 +496,17 @@ export const startCheck = (sources?: number[]) =>
 export const startResolve = (lines: string[]) =>
   apiSend<ResolveJob>(FOLLOW_RESOLVE_URL, { lines, background: true });
 
-export const setSourceEnabled = (id: number, enabled: boolean) =>
-  apiSend<{ source: number; enabled: boolean }>(FOLLOW_SOURCE_URL, { action: 'enabled', id, enabled });
+export const setSourceEnabled = (source: FollowSource, enabled: boolean, expected = source.enabled) =>
+  apiSend<{ source: number; enabled: boolean }>(FOLLOW_SOURCE_URL, {
+    action: 'enabled', id: source.id, enabled, source_key: source.source_key,
+    expected: source.source_key ? expected : undefined,
+  });
 
-export const removeSource = (id: number) =>
-  apiSend<{ ok: boolean }>(FOLLOW_SOURCE_URL, { action: 'remove', id });
+export const removeSource = (source: FollowSource) =>
+  apiSend<{ ok: boolean }>(FOLLOW_SOURCE_URL, {
+    action: 'remove', id: source.id, source_key: source.source_key,
+    expected: source.source_key ? source.enabled : undefined,
+  });
 
 export const addSource = (candidate: ResolveCandidate) =>
   apiSend<{ source: number }>(FOLLOW_SOURCE_URL, {

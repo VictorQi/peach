@@ -42,6 +42,7 @@ const source = (over: Partial<FollowSource> & { id: number }): FollowSource => (
   provider: 'kemono',
   provider_label: 'Kemono',
   ref: `fanbox/${over.id}`,
+  source_key: 'fixture-' + over.id,
   label: `来源 ${over.id}`,
   url: `https://example.com/${over.id}`,
   enabled: true,
@@ -367,6 +368,7 @@ it('勾选跨页也跨视图，批量发出去的是整个 ID 集合', async () 
   expect(writes.map((body) => body.id).sort((a, b) => a - b))
     .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   expect(writes.every((body) => body.action === 'enabled' && body.enabled === false)).toBe(true);
+  expect(writes.every((body) => body.expected && body.source_key === 'fixture-' + body.id)).toBe(true);
 });
 
 it('换成表格视图时勾选还是那一批', async () => {
@@ -398,7 +400,7 @@ it('表格视图把每条来源摊成一行，勾的还是来源 ID', async () =
 
   await click([...host.querySelectorAll('button')].find((b) => b.textContent === '暂停'));
   await settle();
-  expect(sentBody(fetcher, FOLLOW_SOURCE_URL)).toEqual([{ action: 'enabled', id: 2, enabled: false }]);
+  expect(sentBody(fetcher, FOLLOW_SOURCE_URL)).toEqual([{ action: 'enabled', id: 2, enabled: false, source_key: 'fixture-2', expected: true }]);
 });
 
 it('关注表格分页和排序保留来源选择，批量操作覆盖跨页集合', FULL_PAGE, async () => {
@@ -442,7 +444,7 @@ it('表格视图的行尾有启用开关，拨一下只写这一条，勾选和 
   expect(toggle()?.checked).toBe(true);
   await click(toggle());
   await settle();
-  expect(sentBody(fetcher, FOLLOW_SOURCE_URL)).toEqual([{ action: 'enabled', id: 2, enabled: false }]);
+  expect(sentBody(fetcher, FOLLOW_SOURCE_URL)).toEqual([{ action: 'enabled', id: 2, enabled: false, source_key: 'fixture-2', expected: true }]);
   expect(toggle()?.checked).toBe(false);
   expect(host.textContent).toContain('已选 1 个来源');
   expect(host.textContent).not.toContain('已暂停 1 个关注来源');
@@ -454,7 +456,7 @@ it('卡片视图的行尾有启用开关，拨一下只写这一条', async () =
   expect(toggle()?.checked).toBe(true);
   await click(toggle());
   await settle();
-  expect(sentBody(fetcher, FOLLOW_SOURCE_URL)).toEqual([{ action: 'enabled', id: 2, enabled: false }]);
+  expect(sentBody(fetcher, FOLLOW_SOURCE_URL)).toEqual([{ action: 'enabled', id: 2, enabled: false, source_key: 'fixture-2', expected: true }]);
   expect(toggle()?.checked).toBe(false);
 });
 
