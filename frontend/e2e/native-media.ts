@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'follow-binding' ? '/subscriptions?tab=add'
   : action === 'follow-author' ? '/performers?scope=online'
   : action === 'follow-history' ? '/follow'
   : action === 'review-later' ? '/review?category=creator_tags'
@@ -96,6 +97,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'follow-binding') {
+    await verifyBind();
   } else if (action === 'follow-author') {
     await verifyAuthor();
   } else if (action === 'follow-history') {
@@ -491,6 +494,40 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifyBind() {
+  const check = page.getByRole('grid',{name:'已保存创作者别名',exact:true});
+  await check.waitFor();
+  assert.match(await check.innerText(),/Lunar Studio/);
+  await page.getByRole('textbox',{name:'统一名称',exact:true}).fill('BlueLake');
+  await page.getByRole('textbox',{name:'平台别名',exact:true}).fill('NorthLake');
+  const added=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/author-alias'&&r.request().method()==='POST');
+  await page.getByRole('button',{name:'保存别名',exact:true}).click();
+  const result=await(await added).json();
+  await check.getByText('NorthLake',{exact:true}).waitFor();
+  assert.equal(result.author_aliases[0].canonical_name,'Lunar Studio');
+  assert.deepEqual(result.author_aliases[0].aliases.map((row:{name:string})=>row.name),['BlueLake','NorthLake']);
+  await page.screenshot({path:join(artifacts,'creator-alias.png')});
+  const origin = new URL(page.url()).origin;
+  await page.goto(origin+'/creators/Lunar%20Studio');
+  const button=page.locator('[data-entity-held]').getByRole('button',{name:'是同一个人',exact:true});
+  await button.waitFor();
+  const registered=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/creator'&&r.request().method()==='POST');
+  await button.click();
+  const response=await registered;
+  assert.match(response.request().postDataJSON().revision,/^[0-9a-f]{64}$/);
+  const record=await response.json();
+  assert.equal(record.bound,2);
+  const repeated=await page.request.post(origin+'/api/follow/creator',{
+    headers:{Origin:origin},data:response.request().postDataJSON(),
+  });
+  assert.equal(repeated.status(),409);
+  await button.waitFor({state:'detached'});
+  await page.reload();
+  await page.getByText('Lunar Studio',{exact:true}).first().waitFor();
+  assert.equal(await button.count(),0);
+  await page.screenshot({path:join(artifacts,'creator-confirmed.png')});
 }
 
 async function verifyAuthor() {

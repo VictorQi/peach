@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod avatarpick;
+mod bindings;
 mod catalog;
 mod cleanup;
 mod detail;
@@ -357,6 +358,14 @@ mod _peach_native {
     use super::avatarpick::avatar_replace;
     #[pymodule_export]
     use super::avatarpick::avatar_square;
+    #[pymodule_export]
+    use super::bindings::creator_alias;
+    #[pymodule_export]
+    use super::bindings::creator_bind;
+    #[pymodule_export]
+    use super::bindings::creator_decision;
+    #[pymodule_export]
+    use super::bindings::creator_owners;
     #[pymodule_export]
     use super::catalog::CatalogPage;
     #[pymodule_export]

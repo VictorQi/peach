@@ -1045,28 +1045,29 @@ class FollowStore:
 
         connection = self._connect()
         stamp = _now_text(moment)
+        if module := native_stream.extension():
+            action, display = module.creator_alias(
+                connection, (canonical_key, canonical_name), (alias_key, alias_name), source, stamp)
+            if action == 'same':
+                raise UserValueError('errors.followStore.aliasSameAsName')
+            if action == 'kept':
+                return None
+            return {'canonical': display, 'alias': alias_name, 'source': source}
         mapping, _ = self.author_aliases()
         canonical_root = mapping.get(canonical_key, canonical_key)
         alias_root = mapping.get(alias_key, alias_key)
-        if source != "manual":
-            existing = connection.execute(
-                "SELECT 1 FROM follow_author_alias WHERE alias_key=?", (alias_key,)
-            ).fetchone()
-            if existing is not None or alias_root != alias_key:
-                return None
-            canonical_row = connection.execute(
-                "SELECT canonical_name FROM follow_author_alias WHERE canonical_key=? "
-                "ORDER BY CASE WHEN alias_key=canonical_key THEN 0 ELSE 1 END LIMIT 1",
-                (canonical_root,),
-            ).fetchone()
-            if canonical_row is not None:
-                canonical_name = str(canonical_row["canonical_name"])
-        elif canonical_root != alias_root:
+        if source != 'manual' and alias_key in mapping:
+            return None
+        if alias_key == canonical_root:
+            raise UserValueError('errors.followStore.aliasSameAsName')
+        current = connection.execute(
+            "SELECT canonical_name FROM follow_author_alias WHERE alias_key=?", (canonical_root,)).fetchone()
+        if current:
+            canonical_name = str(current[0])
+        if source == 'manual' and canonical_root != alias_root:
             connection.execute(
                 "UPDATE follow_author_alias SET canonical_key=?,canonical_name=?,"
-                "updated_at=? WHERE canonical_key=?",
-                (canonical_root, canonical_name, stamp, alias_root),
-            )
+                "updated_at=? WHERE canonical_key=?", (canonical_root, canonical_name, stamp, alias_root))
 
         conflict = (
             "DO UPDATE SET canonical_key=excluded.canonical_key,"
