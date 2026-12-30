@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:69af9a90a6ca -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:68f68772e070 -->
 
 # Peach Native migration matrix
 
@@ -38,7 +38,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `scrape` | Fetch metadata and official artwork in source order | 24 / 0 | sidecar | Original UI verified |
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
-| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Details, images, previews and earlier paths verified in the original UI (15/16) |
+| 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Pending analysis |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
@@ -265,3 +265,9 @@ In the original detail page, select a still, open a synthetic 12-second trailer,
 In a local-only library the original collection page reads NFO files and local artwork. Two runs preserve a manual title and each produces one matching completed task card. These items do not schedule remote sample collection. Local detail and edit views can still use cached images.
 
 `test_native_sample_scope` covers mixed libraries, duplicate codes, saved checkpoints, revocation, late responses and cached originals. `test_native_sidecar` checks task IDs, source traffic and the ledger through the original UI. Rust handles library steps and sample writes. Python retains root selection and transactions. See [sample images](SCRAPING_INTERNALS.md). Rolling back needs no migration. Keep earlier builds offline until their access policy has been checked.
+
+## Work resources and editions
+
+Open the original resource list to review provider, indexer and comment results. Reject titles that identify different releases together and links whose display name contradicts the title. Subtitle and resolution markers do not change release identity. The explicit choice of bonus edition remains effective. Browser reloads only reuse entries checked under the current rules.
+
+`peach-catalog` extracts product tokens and ranks candidates by the existing preferences and quality rules. Python retains the catalog equivalence checks, provider requests, result merging, hash format validation, cooldowns and caches. The original page showed two verified candidates from four loopback providers. Details and the want list share these checks and create no downloads during search. See `test_native_resources`. Restore the previous UI, service and extension to roll back without changing the schema.

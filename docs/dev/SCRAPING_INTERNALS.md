@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/SCRAPING_INTERNALS.md sha256:3fc5e5ba9d7e -->
+<!-- translated-from: docs/zh-CN/dev/SCRAPING_INTERNALS.md sha256:33e8bf29aaca -->
 
 # How the source chain works
 
@@ -47,6 +47,10 @@ The AVBase work ID `TEST-032-01` can locate a volume, but it needs product `865T
 Task caches, persisted evidence and misses distinguish the full product ID for the source. Batch collection shares the site parser’s query limit. See `tests/test_native_release_codes.py` for the original page and loopback checks.
 
 The DMM catalog and subscription reader deduplicate product IDs and query up to 100 per batch. GraphQL aliases such as `a0` and `a1` identify request slots. A detail response applies only when its `id` equals the requested product ID and any supplied `makerContentId` matches it. A missing publisher code stays empty. In `tests/test_native_catalog_page.py`, `h_068mxdlp00343` matches `MXDLP-0343`, while `1dandy00851c` is rejected for `DANDY-851`.
+
+Resource searches pass only a canonical release code to an enabled provider. Torznab uses numeric FC2 article IDs. Every explicit product number in the title and link display name must agree. Preserve the letter in `DANDY-851C`. The titles `ABC-123-CH`, `ABC-123-UC` and `ABC-123-CD1.mp4` identify `ABC-123`. Date separators distinguish releases. AVBase’s short product forms apply only to its own verification.
+
+A verified JavBus work page can explain forum markers. Conflicting product numbers still disqualify a result. An explicit edition choice admits the corresponding `V` suffix. Recheck comment links, single-source retries and stored entries after restart. Reject conflicting identifiers and require exactly one BTIH in a magnet. Merge origins without changing the source records. See `tests/test_native_resources.py`.
 
 ## Records that never enter scraping
 

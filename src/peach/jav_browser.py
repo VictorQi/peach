@@ -31,9 +31,9 @@ from .downloads import (
 from .task_retry import RETRY_DELAYS, RetryableTaskError, retry_delay
 from .follow_secrets import CredentialError
 from .fsutil import atomic_write_text
-from .resource_search import matches_resource_code
+from .resource_search import resource_compatible
 from .sources.dmm import code_from_cid, guessed_cid
-from .jav_editions import bonus_cid
+from .jav_editions import bonus_cid, bonus_pattern
 from .user_messages import UserFacingError, UserValueError
 
 LOGGER = logging.getLogger(__name__)
@@ -251,13 +251,6 @@ def whole_release(code: str, page: object, probe) -> str:
 _BONUS_MARK = re.compile(BONUS_EDITION, re.IGNORECASE)
 
 
-def _bonus_code(code: str):
-    """`SDJS-304` 的特典版写法：`SDJS-304V`、`sdjs-304-v`；番号不是「字母-数字」时为 None。"""
-    parts = re.fullmatch(r"([A-Z]+)-(\d+)", code)
-    return re.compile(rf"(?<![A-Z0-9]){parts[1]}[-_ ]?0*{int(parts[2])}[-_ ]?V(?![A-Z0-9])",
-                      re.IGNORECASE) if parts else None
-
-
 def _magnet_text(item) -> str:
     """一条候选能看到的全部名字：种子名、磁力显示名与文件名。"""
     uri = str(item.get("uri") or "")
@@ -272,23 +265,17 @@ def _download_candidate(items, code, skip=frozenset(), edition=""):
     `edition` 是用户在特典版与通常版之间选的那一版：特典版写法（`SDJS-304V`）的种子也收进候选，
     选中版本的种子排前面；没有对应版本时退回第一个相符的（特典版含通常版全部正片）。
     """
-    bonus = _bonus_code(code) if edition else None
+    bonus = bonus_pattern(code) if edition else None
     eligible = []
     for item in items:
         name = str(item.get("name") or "")
-        origin = urlsplit(str(item.get("source_url") or ""))
-        # JavBus 已在取页时核对作品身份，论坛前缀和 J 尾标不影响该页下的磁链归属。
-        source_matches = (item.get("source") == "JavBus" and origin.scheme == "https"
-                          and origin.hostname in {"javbus.com", "www.javbus.com"}
-                          and same_release_code(origin.path.strip('/'), code))
-        matches = matches_resource_code(name, code) or bool(bonus and bonus.search(name)) or source_matches
-        if not matches or re.search(TRAILER_NAME, name):
+        if re.search(TRAILER_NAME, name):
             continue
         try:
             magnet = parse_magnet(str(item.get("uri") or ""))
         except ValueError:
             continue
-        if magnet.info_hash in skip:
+        if magnet.info_hash in skip or not resource_compatible(item, code, automatic=True, bonus=bonus, parsed=magnet):
             continue
         if not edition:
             return item
@@ -1036,7 +1023,8 @@ class JavBrowser:
         self.downloads.note_channel(provider, None, self.downloads.clock(), probe=True)
         try:
             skip = list(row.get("skip", ()))
-            result = self.search(self.contract, {"code": code, "goal": "quality", **({"skip": skip} if skip else {})})
+            options = {"edition": row["edition"]} if row.get("edition") in ("bonus", "regular") else {}
+            result = self.search(self.contract, {"code": code, "goal": "quality", **({"skip": skip} if skip else {}), **options})
             candidate = _download_candidate(result.get("items", ()), code, frozenset(row.get("skip", ())),
                                             row.get("edition", ""))
             if not (result.get('state') in {'error', 'unavailable'} or result.get('error')):

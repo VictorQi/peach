@@ -198,7 +198,7 @@ it('资源缓存只接受可展示的字段和完整查询结果', () => {
   const saved = Date.now();
   const result = { state: 'ready', items: [candidate], error: '', checked_at: null };
   const { protocol: _protocol, attributes: _attributes, ...incomplete } = candidate;
-  localStorage.setItem('peach.want-resources.v3', JSON.stringify([
+  localStorage.setItem('peach.want-resources.v4', JSON.stringify([
     { code: 'DEMO-001', saved, result: { ...result, items: [{ ...incomplete, size: 1024 }] } },
     { code: 'DEMO-002', saved, result: { ...result, items: [], warnings: ['来源未取得'] } },
     { code: 'DEMO-003', saved, result },
@@ -211,6 +211,8 @@ it('资源缓存只接受可展示的字段和完整查询结果', () => {
 it('资源查询不复用其他规则版本的持久缓存', () => {
   const result = { state: 'ready' as const, items: [candidate], error: '', checked_at: null };
   localStorage.setItem('peach.want-resources.v2', JSON.stringify([{ code: 'DEMO-001', saved: Date.now(), result }]));
+  expect(cachedResources('DEMO-001', null)).toBeUndefined();
+  localStorage.setItem('peach.want-resources.v3', JSON.stringify([{ code: 'DEMO-001', saved: Date.now(), result }]));
   expect(cachedResources('DEMO-001', null)).toBeUndefined();
   rememberResources('DEMO-001', result);
   expect(cachedResources('DEMO-001', null)?.result.items).toEqual([candidate]);

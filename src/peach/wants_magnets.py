@@ -18,6 +18,7 @@ from .catalog_vocabulary import resource_item
 from .fsutil import atomic_write_text
 from .user_messages import UserValueError
 from .jav_cache import cache_fresh, cache_lifetime as cache_lifetime
+from .resource_search import resource_compatible
 
 MAX_CACHE_BYTES = 16 * 1024 * 1024
 CACHE_VERSION = 2
@@ -41,7 +42,7 @@ def fetch(root: Path, code: str, *, quick: bool = False, edition_preferences: tu
                     edition_preferences=edition_preferences, retry_source=retry_source)
     linked = result.pop('linked_resources', [])
     ranked = [{**row, 'id': 'magnet:' + row['info_hash'], 'size': row['size_text']} for row in result['items']]
-    items = merge_resources([*ranked, *linked])
+    items = merge_resources([*ranked, *(row for row in linked if resource_compatible(row, code))])
     if edition_preferences:
         items.sort(key=lambda item: edition_rank(item, code, edition_preferences)
                    if item['protocol'] == 'magnet' else len(edition_preferences))
@@ -119,12 +120,15 @@ class MagnetSearch:
                         or saved > self.wallclock() or not reusable_result(row.get('result'))):
                     continue
                 # 旧版写进缓存的中文来源与属性（「JavDB 评论」「中字」「高清」）读入时换成 id。
-                result = {**row['result'], 'items': [resource_item(item) for item in row['result']['items']]}
+                code = normalise_code_key(row['code'])
+                result = {**row['result'], 'items': [resource_item(item) for item in row['result']['items']
+                                                     if resource_compatible(item, code)]}
+                if row['result']['items'] and not result['items']:
+                    continue
                 if payload.get('version') == 1 and result.get('warnings'):
                     result['cache_stale'] = True
-                self.cache[normalise_code_key(row['code'])] = (
-                    self.clock() - (self.wallclock() - saved), result)
-                self.saved_wall[normalise_code_key(row['code'])] = saved
+                self.cache[code] = (self.clock() - (self.wallclock() - saved), result)
+                self.saved_wall[code] = saved
         except (OSError, ValueError, TypeError, AttributeError):
             return
 
@@ -232,6 +236,7 @@ class MagnetSearch:
                     options["edition_preferences"] = edition_preferences
                     result["edition_preferences"] = list(edition_preferences)
                 result.update(self.fetcher(self.root, code, **options))
+                result['items'] = [item for item in result['items'] if resource_compatible(item, code)]
                 if result['state'] == 'ready' and not reusable_result(result):
                     result.update(state='error', **coded('error', Said('labels.wantsMagnets.linksUnfetched')))
             except SourceFailure as error:
