@@ -1001,7 +1001,7 @@ def create_app(
             await asyncio.to_thread(seed_sharing.stop)
             push_discovery.stop()
             await asyncio.to_thread(jav_browser.stop)
-            downloads.stop()
+            await asyncio.to_thread(downloads.stop)
             mount_reachability.stop()
             await asyncio.to_thread(network_reachability.stop)
             await _stop_warmup(aggregate_warmup)

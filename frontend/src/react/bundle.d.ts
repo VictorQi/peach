@@ -193,7 +193,7 @@ export interface DownloadSettingsState {
   /** `method`：`browser` 是浏览器登录取来的网页端会话，`password` 是账号密码换的令牌。 */
   pikpak: { logged_in: boolean; username: string; remember: boolean; method: 'browser' | 'password' };
   /** 浏览器登录（ADR-0093）：这台电脑有没有 Chrome 或 Edge，登录窗口此刻在哪一步。 */
-  pikpak_browser: { available: boolean; state: PikPakBrowserState; message: string;
+  pikpak_browser: { available: boolean; state: PikPakBrowserState; message: string; request_id?: string;
                     message_code?: string; message_params?: Record<string, unknown> };
   pikpak_roots: string[];
   /** 可作为本地下载目标的媒体根；`root` 是账本路径，`label` 是媒体库名。 */

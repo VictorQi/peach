@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Task state changes for the original task_run ledger and control receipts.
 
+pub mod account;
 pub mod downloads;
 pub mod landing;
 pub mod schedule;

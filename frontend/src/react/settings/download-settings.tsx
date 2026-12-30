@@ -494,6 +494,14 @@ function PikPakAccount({ state, settle, receipt, username, setUsername }: CardPr
   const account = state.pikpak;
   const browser = state.pikpak_browser;
   const waiting = browser.state === 'waiting';
+  const clearForm = () => {
+    setUsername('');
+    setPassword('');
+    setRemember(false);
+    setCaptcha('');
+    setFailure('');
+    setOutcome('');
+  };
 
   /* 等浏览器里那次登录：两秒读一次，读失败退避，页面不可见时暂停，等满上限就停。 */
   useEffect(() => {
@@ -504,14 +512,17 @@ function PikPakAccount({ state, settle, receipt, username, setUsername }: CardPr
       read: (signal) => apiGet<DownloadSettingsState>(BROWSER_URL, signal),
       apply: (next) => {
         settle(next);
-        if (next.pikpak_browser.state === 'done') receipt(t('settings:pikpakAccount.signedInReceipt'));
+        if (next.pikpak_browser.state === 'done') {
+          clearForm();
+          receipt(t('settings:pikpakAccount.signedInReceipt'));
+        }
         else if (next.pikpak_browser.state !== 'waiting') setOutcome(jobText(next.pikpak_browser));
       },
       done: (next) => next.pikpak_browser.state !== 'waiting',
       failed: (cause) => setFailure(errorMessage(cause)),
     });
     return () => controller.abort();
-  }, [waiting]);
+  }, [waiting, browser.request_id]);
 
   const openBrowser = () => {
     setOutcome('');
@@ -520,14 +531,15 @@ function PikPakAccount({ state, settle, receipt, username, setUsername }: CardPr
   };
 
   const cancelBrowser = () => {
-    void action.run('cancel', (signal) => apiSend<DownloadSettingsState>(`${BROWSER_URL}/cancel`, {}, 'POST', signal),
+    void action.run('cancel', (signal) => apiSend<DownloadSettingsState>(`${BROWSER_URL}/cancel`,
+      { request_id: browser.request_id }, 'POST', signal),
       (next) => { settle(next); setFailure(''); setOutcome(jobText(next.pikpak_browser)); },
       (cause) => setFailure(errorMessage(cause)));
   };
 
   const login = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (account.logged_in) return;
+    if (account.logged_in || waiting || action.busy || !state.available) return;
     setFailure('');
     if (!validation.check(event.currentTarget, {
       username: username.trim() ? '' : t('settings:pikpakAccount.accountRequired'),
@@ -542,15 +554,14 @@ function PikPakAccount({ state, settle, receipt, username, setUsername }: CardPr
           setCaptcha(result.captcha_url ?? '');
           return;
         }
-        setCaptcha('');
-        setPassword('');
+        clearForm();
         receipt(t('settings:pikpakAccount.signedInReceipt'));
       }, (cause) => setFailure(errorMessage(cause)));
   };
 
   const logout = () => {
     void action.run('logout', (signal) => apiSend<DownloadSettingsState>(LOGOUT_URL, {}, 'POST', signal),
-      (next) => { settle(next); setFailure(''); receipt(t('settings:pikpakAccount.signedOutReceipt')); },
+      (next) => { clearForm(); settle(next); receipt(t('settings:pikpakAccount.signedOutReceipt')); },
       (cause) => setFailure(errorMessage(cause)));
   };
 
@@ -574,7 +585,7 @@ function PikPakAccount({ state, settle, receipt, username, setUsername }: CardPr
     </>
   );
   const passwordLogin = (
-    <Button type="submit" variant="primary" disabled={!state.available || waiting} {...busyProps(action.busy === 'login')}>{t('settings:shared.signIn')}</Button>
+    <Button type="submit" variant="primary" disabled={!state.available || waiting || Boolean(action.busy)} {...busyProps(action.busy === 'login')}>{t('settings:shared.signIn')}</Button>
   );
   const outcomeFailed = browser.state === 'timeout' || browser.state === 'failed';
 
@@ -603,9 +614,9 @@ function PikPakAccount({ state, settle, receipt, username, setUsername }: CardPr
         {account.logged_in ? (
           <Button variant="secondary" onClick={logout} disabled={!state.available} {...busyProps(action.busy === 'logout')}>{t('settings:shared.signOut')}</Button>
         ) : <>{!browser.available ? null : waiting ? (
-          <Button variant="secondary" type="button" onClick={cancelBrowser} {...busyProps(action.busy === 'cancel')}>{t('settings:shared.cancel')}</Button>
+          <Button variant="secondary" type="button" onClick={cancelBrowser} disabled={!state.available || Boolean(action.busy)} {...busyProps(action.busy === 'cancel')}>{t('settings:shared.cancel')}</Button>
         ) : (
-          <Button variant="secondary" type="button" onClick={openBrowser} disabled={!state.available}
+          <Button variant="secondary" type="button" onClick={openBrowser} disabled={!state.available || Boolean(action.busy)}
             {...busyProps(action.busy === 'browser')}>{t('settings:pikpakAccount.browserSignIn')}</Button>
         )}{passwordLogin}</>}
       </Footer>

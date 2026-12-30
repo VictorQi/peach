@@ -130,6 +130,78 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def install_account_controls(_port):
+    from peach import api, web_downloads, downloads_pikpak as pik, downloads_clouddrive as cloud
+    from peach import downloads_local_detection as detection
+
+    build = web_downloads.build_download_service
+
+    class Confirmation:
+        state = "idle"
+
+        def available(self):
+            return True
+
+        def status(self):
+            return {"state": self.state, "message": ""}
+
+        def start(self):
+            self.state = "waiting"
+            return self.status()
+
+        def cancel(self):
+            self.state = "cancelled"
+            return self.status()
+
+        def close(self):
+            self.cancel()
+
+    class Memory:
+        current = False
+
+        def revision(self, _name):
+            return None
+
+        def save(self, name, values):
+            if values != {"example": True}:
+                raise AssertionError("unexpected value")
+            self.current = True
+
+        def clear(self, name):
+            self.current = False
+
+        def describe(self, name):
+            return {"fields": []}
+
+        def load(self, name):
+            return None
+
+    memory = Memory()
+
+    def create(**options):
+        options["push_discovery"].declared_roots["pikpak"] = ["P:/Example"]
+        service = build(**options)
+        service.credentials = memory
+        service.pikpak_browser = Confirmation()
+        service.channel_catalog = lambda: {"providers": [], "problems": []}
+        return service
+
+    def confirm(_load, user, _value, *, remember, persist, **_kwargs):
+        if user != "Lake Example" or remember:
+            raise AssertionError("unexpected form")
+        persist({"example": True})
+
+    def summary(_values):
+        return {"logged_in": memory.current, "username": "Lake Example" if memory.current else "",
+                "remember": False, "method": "password"}
+
+    api.build_download_service = web_downloads.build_download_service = create
+    detection.detect = lambda _client: {"found": False, "address": "", "save_path": "", "username": ""}
+    cloud.local_address = lambda **_options: ""
+    pik.login = confirm
+    pik.account = summary
+
+
 def install_landing(_port):
     from contextlib import nullcontext
     from peach import api, web_downloads, downloads as dl, downloads_qbittorrent as qb, download_postprocess as post

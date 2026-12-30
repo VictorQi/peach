@@ -822,7 +822,7 @@ def login_pikpak(request: Request, body: dict = Body(...), _args=Depends(require
     try:
         return web_downloads.pikpak_login(service, body, roots)
     except (ValueError, OSError) as exc:
-        raise HTTPException(400, error_detail(exc)) from exc
+        raise HTTPException(response_status(exc) if isinstance(exc, UserFacingError) else 400, error_detail(exc)) from exc
 
 
 @router.post("/api/configuration/downloads/pikpak/browser-login")
@@ -834,22 +834,25 @@ def start_pikpak_browser_login(request: Request, _args=Depends(require_auth)):
     try:
         return web_downloads.pikpak_browser_start(service, roots)
     except (ValueError, OSError) as exc:
-        raise HTTPException(400, error_detail(exc)) from exc
+        raise HTTPException(response_status(exc) if isinstance(exc, UserFacingError) else 400, error_detail(exc)) from exc
 
 
 @router.get("/api/configuration/downloads/pikpak/browser-login")
 def pikpak_browser_login_status(request: Request, _args=Depends(require_auth)):
     local_only(request)
     service, roots = _downloads(request)
-    return web_downloads.settings_payload(service, roots)
+    return web_downloads.settings_payload(service, roots, local_only=True)
 
 
 @router.post("/api/configuration/downloads/pikpak/browser-login/cancel")
-def cancel_pikpak_browser_login(request: Request, _args=Depends(require_auth)):
+def cancel_pikpak_browser_login(request: Request, body: dict = Body(default={}), _args=Depends(require_auth)):
     local_only(request)
     same_origin(request)
     service, roots = _downloads(request)
-    return web_downloads.pikpak_browser_cancel(service, roots)
+    try:
+        return web_downloads.pikpak_browser_cancel(service, roots, body)
+    except UserValueError as exc:
+        raise HTTPException(response_status(exc), error_detail(exc)) from exc
 
 
 @router.post("/api/configuration/downloads/pikpak/logout")
@@ -857,7 +860,10 @@ def logout_pikpak(request: Request, _args=Depends(require_auth)):
     local_only(request)
     same_origin(request)
     service, roots = _downloads(request)
-    return web_downloads.pikpak_logout(service, roots)
+    try:
+        return web_downloads.pikpak_logout(service, roots)
+    except UserValueError as exc:
+        raise HTTPException(response_status(exc), error_detail(exc)) from exc
 
 
 def _javdb_browser_login(request: Request):

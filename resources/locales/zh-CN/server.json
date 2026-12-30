@@ -1388,6 +1388,9 @@
       "settingsNotObject": "设置必须是一个对象",
       "writableDeviceOnly": "云下载只在允许修改数据库的设备上可用",
       "settingsChanged": "下载设置已经更改，请刷新页面后再保存。",
+      "accountFields": "请填写账号和密码，并确认是否记住密码。",
+      "accountChanged": "登录请求已经变化，请刷新页面查看当前状态。",
+      "accountBusy": "已有登录操作进行中，请完成或取消后再试。",
       "browserLoginDisabled": "浏览器登录没有启用"
     },
     "javDiscovery": {

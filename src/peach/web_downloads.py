@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
 
-from . import download_profiles
+from . import download_profiles, native_stream
 from .downloads import (
     CLOUDDRIVE_CREDENTIAL, MAX_WAIT_HOURS, PIKPAK_CREDENTIAL, QBITTORRENT_CREDENTIAL,
     DownloadError, DownloadService, Landing, OfflineProvider, Problem, clean_address,
@@ -217,7 +218,6 @@ def _settings_snapshot(service, declared_roots, channels):
             local_clients[key] = public_client(read_client(credentials, key))
         except DownloadError as error:
             problems.append(Problem.of(error))
-    login = _browser_login(service)
     config = service.config
     problems = list(dict.fromkeys((*problems, *channels.get("problems", ()))))
     return {
@@ -226,8 +226,7 @@ def _settings_snapshot(service, declared_roots, channels):
         "config": config.payload(),
         "token_set": token_set,
         "pikpak": pikpak,
-        "pikpak_browser": {"available": login is not None and login.available(),
-                           **(login.status() if login is not None else {"state": "idle", "message": ""})},
+        "pikpak_browser": _browser_snapshot(service),
         "pikpak_roots": list(declared_roots.get("pikpak", ())),
         "local_roots": _local_roots(declared_roots),
         "local_clients": local_clients,
@@ -559,47 +558,133 @@ def create_clouddrive_folder(service: DownloadService, body: dict) -> dict:
         raise UserValueError(error.code, error.params) from None
 
 
-def pikpak_login(service: DownloadService, body: dict, declared_roots, *, transport=None) -> dict:
-    """登录成功回设置块；要人机验证时回验证页地址，`ok` 为假。"""
-    from .downloads_pikpak import CaptchaRequired, login
-    body = body if isinstance(body, dict) else {}
-    credentials = service.credentials
-    try:
-        login(lambda: _values(credentials, PIKPAK_CREDENTIAL), str(body.get("username") or ""),
-              str(body.get("password") or ""), remember=bool(body.get("remember")),
-              persist=lambda values: credentials.save(PIKPAK_CREDENTIAL, values),
-              transport=transport)
-    except CaptchaRequired as error:
-        return {"ok": False, "captcha_url": error.url, **message_fields(error.code, error.params),
-                "settings": settings_payload(service, declared_roots)}
-    except DownloadError as error:
-        raise UserValueError(error.code, error.params) from None
-    service.wake()
-    return {"ok": True, "settings": settings_payload(service, declared_roots)}
+def _account_step(service, command, *, current=True):
+    """只有用户明确点击才启动交互。原生边界只收操作和运行状态。"""
+    if service._stop.is_set():
+        raise UserValueError("api.downloads.accountChanged", status_code=409)
+    worker = _browser_login(service)
+    waiting = worker is not None and worker.status()["state"] == "waiting"
+    active = service._account_request is not None
+    if module := native_stream.extension():
+        choice = module.account_action(command, service.available, waiting, active, current)
+    else:
+        choice = _account_action(command, service.available, waiting, active, current)
+    if choice == "readonly":
+        raise UserValueError("api.downloads.writableDeviceOnly")
+    if choice == "busy":
+        raise UserValueError("api.downloads.accountBusy", status_code=409)
+    if choice == "changed":
+        raise UserValueError("api.downloads.accountChanged", status_code=409)
+    if choice == "invalid":
+        raise UserValueError("api.downloads.accountFields")
+    return choice
 
 
-def pikpak_logout(service: DownloadService, declared_roots) -> dict:
-    service.credentials.clear(PIKPAK_CREDENTIAL)
-    return settings_payload(service, declared_roots)
+def _account_action(command, writable, waiting, pending, current):
+    if not writable:
+        return "readonly"
+    if (command in ("cancel", "finish") and not current) or (command == "finish" and not pending):
+        return "changed"
+    if command == "window" and waiting:
+        return "keep"
+    if (command == "login" and waiting) or (command in ("login", "window") and pending):
+        return "busy"
+    if command == "logout" and waiting:
+        return "cancel"
+    return "apply" if command in ("cancel", "finish", "window", "login", "logout") else "invalid"
 
 
 def _browser_login(service: DownloadService):
     return getattr(service, "pikpak_browser", None)
 
 
+def _browser_snapshot(service):
+    with service._settings_lock:
+        login = _browser_login(service)
+        if login is None:
+            return {"available": False, "state": "idle", "message": ""}
+        snapshot = login.status()
+        if service._account_window and snapshot["state"] == "waiting":
+            snapshot = {**snapshot, "request_id": service._account_window}
+    return {"available": login.available(), **snapshot}
+
+
+def _account_form(body):
+    if (not isinstance(body, dict) or type(body.get("remember", False)) is not bool
+            or any(not isinstance(body.get(field), str) or not body[field] for field in ("username", "password"))
+            or not body["username"].strip()):
+        raise UserValueError("api.downloads.accountFields")
+    return body["username"], body["password"], body.get("remember", False)
+
+
+def pikpak_login(service: DownloadService, body: dict, declared_roots, *, transport=None) -> dict:
+    """登录请求在锁外执行。退出和关闭服务使迟到的结果失效。"""
+    from .downloads_pikpak import CaptchaRequired, login
+    username, password, remember = _account_form(body)
+    credentials = service.credentials
+    request = object()
+    with service._settings_lock:
+        _account_step(service, "login")
+        service._account_request = request
+
+    def check():
+        _account_step(service, "finish", current=service._account_request is request)
+
+    def commit(values):
+        with service._settings_lock:
+            check()
+            credentials.save(PIKPAK_CREDENTIAL, values)
+
+    try:
+        login(lambda: _values(credentials, PIKPAK_CREDENTIAL), username, password,
+              remember=remember, persist=commit, transport=transport)
+        with service._settings_lock:
+            check()
+            service.wake()
+        result = {"ok": True}
+    except CaptchaRequired as error:
+        with service._settings_lock:
+            check()
+        result = {"ok": False, "captcha_url": error.url, **message_fields(error.code, error.params)}
+    except DownloadError as error:
+        raise UserValueError(error.code, error.params) from None
+    finally:
+        with service._settings_lock:
+            if service._account_request is request:
+                service._account_request = None
+    return {**result, "settings": settings_payload(service, declared_roots, local_only=True)}
+
+
+def pikpak_logout(service: DownloadService, declared_roots) -> dict:
+    with service._settings_lock:
+        if _account_step(service, "logout") == "cancel":
+            _browser_login(service).cancel()
+        service._account_window = None
+        service._account_request = None
+        service.credentials.clear(PIKPAK_CREDENTIAL)
+    return settings_payload(service, declared_roots, local_only=True)
+
+
 def pikpak_browser_start(service: DownloadService, declared_roots) -> dict:
-    """拉起登录窗口，立刻回设置块；页面看 `pikpak_browser.state` 轮询，不在这里等。"""
-    if not service.available:
-        raise UserValueError("api.downloads.writableDeviceOnly")
-    login = _browser_login(service)
-    if login is None:
-        raise UserValueError("api.downloads.browserLoginDisabled")
-    login.start()
-    return settings_payload(service, declared_roots)
+    """仅在明确提交时打开窗口。一轮操作只返回同一个请求编号。"""
+    with service._settings_lock:
+        decision = _account_step(service, "window")
+        login = _browser_login(service)
+        if login is None:
+            raise UserValueError("api.downloads.browserLoginDisabled")
+        if decision != "keep":
+            status = login.start()
+            if status["state"] == "waiting":
+                service._account_window = uuid.uuid4().hex
+    return settings_payload(service, declared_roots, local_only=True)
 
 
-def pikpak_browser_cancel(service: DownloadService, declared_roots) -> dict:
-    login = _browser_login(service)
-    if login is not None:
-        login.cancel()
-    return settings_payload(service, declared_roots)
+def pikpak_browser_cancel(service: DownloadService, declared_roots, body=None) -> dict:
+    with service._settings_lock:
+        scoped = body is not None and "request_id" in body
+        current = not scoped or bool(service._account_window and service._account_window == body["request_id"])
+        _account_step(service, "cancel", current=current)
+        login = _browser_login(service)
+        if login is not None and login.status()["state"] != "cancelled":
+            login.cancel()
+    return settings_payload(service, declared_roots, local_only=True)
