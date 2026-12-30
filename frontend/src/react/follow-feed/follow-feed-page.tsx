@@ -680,17 +680,19 @@ export function useFollowWrite(props: Pick<FollowFeedProps, 'view' | 'revision' 
     onSettled: (_result, _error, { id }) => { finishFollowItemWrite(id); mark(id, '', setBusy) },
   });
   const saveMutation = useMutation({
-    mutationFn: (id: number) => apiSend('/api/follow/save', { item: id }),
-    onSuccess: (_result, id) => {
+    mutationFn: ({ id, entries }: { id: number; entries: Record<number, string> | undefined }) =>
+      apiSend('/api/follow/save', { item: id, entries }),
+    onSuccess: (_result, { id }) => {
       apply(id, 'saved');
       refresh();
       actions.toast(t('follow:followDetail.savedToDatabase'));
     },
-    onError: (error, id) => {
+    onError: (error, { id }) => {
+      refresh();
       mark(id, requestErrorMessage(error), setFailures);
       actions.failure(t('follow:followDetail.saveToDatabase'), error);
     },
-    onSettled: (_result, _error, id) => { finishFollowItemWrite(id); mark(id, '', setBusy) },
+    onSettled: (_result, _error, { id }) => { finishFollowItemWrite(id); mark(id, '', setBusy) },
   });
   const latest = useRef({ statusMutation, saveMutation, before });
   latest.current = { statusMutation, saveMutation, before };
@@ -705,7 +707,7 @@ export function useFollowWrite(props: Pick<FollowFeedProps, 'view' | 'revision' 
     if (!beginFollowItemWrite(id)) return;
     mark(id, 'save', setBusy);
     mark(id, '', setFailures);
-    latest.current.saveMutation.mutate(id);
+    latest.current.saveMutation.mutate({ id, entries: latest.current.before(id).entries });
   }, []);
   return { busy, failures, status, save };
 }

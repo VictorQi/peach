@@ -476,6 +476,22 @@ describe('页面', () => {
     await settle();
   });
 
+  it('保存列表卡片时提交当前动态标识，收到过期提示后重新核对列表', async () => {
+    const key = 'a'.repeat(64);
+    const fetcher = serve(feed([group(item(1, { entry_key: key }))]), { status: 409, body: { error: '这条动态已变化' } });
+    const given = props();
+    const host = await open(given);
+    const reads = () => fetcher.mock.calls.filter(([url]) => url.startsWith('/api/follow?')).length;
+    const initial = reads();
+    await click(host.querySelector('[data-follow-save="1"]'));
+    await settle();
+    const saves = fetcher.mock.calls.filter(([url]) => url === '/api/follow/save');
+    expect(saves.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ item: 1, entries: { 1: key } }]);
+    expect(reads()).toBeGreaterThan(initial);
+    expect(given.actions.toast).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-follow-item="1"] [data-follow-state]')?.textContent).toBe('这条动态已变化');
+  });
+
   it('保存到数据库不给撤销；只读端写入回 409 时原因留在卡上', async () => {
     serve(feed([group(item(1))]), { status: 409, body: { error: '只读副本不能写入' } });
     const given = props();

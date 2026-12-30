@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:1395e083724f -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:3889d3cf00e5 -->
 
 # Peach Native migration matrix
 
@@ -39,7 +39,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
-| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Followed posts, source management and scheduled checks verified in the original UI (33/34) |
+| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Original UI verified |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
@@ -323,3 +323,9 @@ Closing an item or leaving an immersive player cell aborts pending plan requests
 `GET` and `POST /api/follow/check` show progress and check selected or due sources. `GET` and `POST /api/follow/schedule` read and update the switch and interval. `POST /api/follow/schedule/run` starts a check. Rust compares sources against the same instant, validates the interval and computes retry delays. Changing the interval preserves the switch. A failed save leaves the old settings in effect.
 
 An explicit selection must be valid. The database returns only the selected sources. Replacing the interval or toggling the scheduler invalidates callbacks queued by the previous timer. Recovery intersects the original plan with the current request. Each write checks the source and its state again, so late results cannot reach a disabled, removed or replaced source. `test_native_follow_cycle` covers manual checks in the original UI, due times, cancellation, restart and failed writes. Python retains task control, site requests, transactions, timers and file writes. Restore the previous service, extension and page together to roll back. Existing task records and saved switches remain in place.
+
+## Save a work from a followed post
+
+The original feed and detail view send the displayed post identity to `POST /api/follow/save`. Rust checks the selected posts, source switches and existing assets in one query before attaching the selected assets. Saving again reuses the asset and preserves its path and manual edits. A stale selection rejects the batch. Saving, post status and want list changes share one transaction. A linked post without hidden attachments requires only an identity and link lookup. Older requests without post identity still check the source and asset, but cannot detect row number reuse by themselves.
+
+`test_native_follow_save` checks repeated requests, row reuse, rollback and restart using a temporary ledger. On macOS, the original page uses prebuilt fixtures with writes to the asset table blocked. New online asset paths still require Windows validation. Python handles permissions, new registrations, transactions and caches. Restoring the previous service, extension and UI keeps confirmed saves.

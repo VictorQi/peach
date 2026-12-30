@@ -304,6 +304,16 @@ describe('侧栏', () => {
 });
 
 describe('写操作', () => {
+  it('保存详情时只确认当前动态标识', async () => {
+    const key = 'b'.repeat(64);
+    const fetcher = serve();
+    const { host } = await show(data(item(4, { entry_key: key })));
+    await click(host.querySelector('[data-follow-detail-save]'));
+    await settle();
+    expect(posts(fetcher)).toEqual([['/api/follow/save', { item: 4, entries: { 4: key } }]]);
+    expect(host.querySelector('[data-follow-detail-save]')?.getAttribute('aria-label')).toBe('已保存');
+  });
+
   it('保存：键还在、改说「已保存」；回执不带撤销', async () => {
     const fetcher = serve();
     const { host, actions: given } = await show(data(item(4)));

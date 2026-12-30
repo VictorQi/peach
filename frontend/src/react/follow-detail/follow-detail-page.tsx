@@ -554,9 +554,11 @@ function useDetailWrite(item: FollowDetailItem, actions: FollowDetailActions, on
     onSettled: (_result, _error, { to }) => settleItemWrite(to),
   });
   const saveMutation = useMutation({
-    mutationFn: () => apiSend(FOLLOW_SAVE_URL, { item: id }),
+    mutationFn: () => apiSend(FOLLOW_SAVE_URL, {
+      item: id, entries: item.entry_key ? { [id]: item.entry_key } : undefined,
+    }),
     onSuccess: () => { apply('saved'); setFailure(''); actions.toast(t('follow:followDetail.savedToDatabase')) },
-    onError: failed,
+    onError: error => { void queryClient.invalidateQueries({ queryKey: key, exact: true }); failed(error) },
     onSettled: () => settleItemWrite('save'),
   });
   const mediaMutation = useMutation({

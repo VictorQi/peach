@@ -27,6 +27,7 @@ mod resources;
 mod resume;
 mod review;
 mod roots;
+mod saves;
 mod scan;
 mod schedule;
 mod scrape;
@@ -767,6 +768,12 @@ mod _peach_native {
     use super::roots::root_positions;
     #[pymodule_export]
     use super::roots::root_steps;
+    #[pymodule_export]
+    use super::saves::follow_save_links;
+    #[pymodule_export]
+    use super::saves::follow_save_plan;
+    #[pymodule_export]
+    use super::saves::want_acquire;
     #[pymodule_export]
     use super::scan::scan_batch;
     #[pymodule_export]
