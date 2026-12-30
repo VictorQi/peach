@@ -1,7 +1,7 @@
 (function() {
 	try {
 		var e = typeof globalThis < "u" ? globalThis : typeof window < "u" ? window : typeof global < "u" ? global : typeof self < "u" ? self : {}, t = new e.Error().stack;
-		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "527ceb77-397f-44fe-90c3-b5634d3a59d9", e._sentryDebugIdIdentifier = "sentry-dbid-527ceb77-397f-44fe-90c3-b5634d3a59d9");
+		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "8b3533be-fcb9-4370-8b3c-d277ca43b49d", e._sentryDebugIdIdentifier = "sentry-dbid-8b3533be-fcb9-4370-8b3c-d277ca43b49d");
 	} catch {}
 })();
 import { $03e8ab2d84d7657a$export$4338b53315abf666 as e, $0c4a58759813079a$export$4e328f61c538687f as t, $121970af65029459$export$f8aeda7b10753fa1 as n, $12a3c853105e5a70$export$ad991b66133851cf as r, $191c9b6d48a0a4e2$export$294aa081a6c6f55d as i, $1dfb119a85e764e5$export$cc77c4ff7e8673c5 as a, $1f3c3b1a70cec653$export$ff05c3ac10437e03 as o, $23f2114a1b82827e$export$4282f70798064fe0 as s, $23f2114a1b82827e$export$cd4e5573fbe2b576 as c, $23f2114a1b82827e$export$e58f029f0fbfdb29 as l, $2aaf608024c21ca1$export$680ea196effce5f as u, $2aaf608024c21ca1$export$99faa760c7908e4f as d, $2add3ce32c6007eb$export$fedb369cb70207f1 as f, $2c9edc598a03d523$export$420e68273165f4ec as p, $2eb8e6d23f3d0cb0$export$43bb16f9c6d9e3f7 as m, $2ec61d1d4f780267$export$a8a3e93435678ff9 as h, $3274bf1495747a7b$export$5add1d006293d136 as g, $3578607fe3d4b096$export$cfa2225e87938781 as _, $390e54f620492c70$export$f680877a34711e37 as v, $3a442827418ebe87$export$eb2fcfdbd7ba97d4 as y, $3a442827418ebe87$export$f9c6924e160136d1 as b, $3e6197669829fe11$export$40bfa8c7b0832715 as x, $41fb335299a4a39e$export$37fb8590cf2c088c as S, $41fb335299a4a39e$export$f5b8910cec6cf069 as C, $43a3b93638fe5db9$export$75b6ee27786ba447 as w, $51a3e22a5186a962$export$c826860796309d1b as T, $535772f9d2c1f38d$export$2d6ec8fc375ceafa as E, $535772f9d2c1f38d$export$c5251b9e124bf29 as D, $542a13ca2fa5b484$export$5b6b19405a83ff9d as O, $58246871e4652552$export$c9698ec7f05a07e1 as k, $600b3cf69ae46262$export$90fc3a17d93f704c as ee, $60f33508b4cd9d3b$export$85fd5fdf27bacc79 as te, $7230ffa83bc0c2cf$export$2881499e37b75b9a as ne, $7230ffa83bc0c2cf$export$29f1550f4b0d4415 as re, $7230ffa83bc0c2cf$export$4d86445c2cf5e3 as A, $7230ffa83bc0c2cf$export$9d4c57ee4c6ffdd8 as ie, $7230ffa83bc0c2cf$export$df3a06d6289f983e as j, $7230ffa83bc0c2cf$export$ef03459518577ad4 as ae, $7230ffa83bc0c2cf$export$fabf2dc03a41866e as oe, $72abaeab4d80592f$export$78efe591171d7d45 as se, $757ec6630f26125c$export$e908e06f4b8e3402 as ce, $8296dad1a4c5e0dc$export$8f71654801c2f7cd as le, $84102b64e5ca022f$export$dd0bbc9b26defe37 as M, $860f7da480e22816$export$b8473d3665f3a75a as ue, $8e9d2fae0ecb9001$export$457c3d6518dd4c6f as de, $93635573935797de$export$80ee6245ec4f29ec as fe, $a747a10fe70a57da$export$c17fa47878dc55b6 as N, $ad063034c8620db8$export$461939dd4422153 as pe, $ad063034c8620db8$export$aa8b41735afcabd2 as me, $ad063034c8620db8$export$d0bdf45af03a6ea3 as he, $ad063034c8620db8$export$dbc69fd56b53d5e as ge, $b27c684a33948c64$export$2f817fcdc4b89ae0 as _e, $bbaa08b3cd72f041$export$9d1611c77c2fe928 as ve, $c4867b2f328c2698$export$e5c5a5f917a5871c as ye, $cdaed739b1139372$export$c24727297075ec6a as be, $cf2482eff2eeeec2$export$87b761675e8eaa10 as xe, $cf2482eff2eeeec2$export$f12b703ca79dfbb1 as Se, $d07e34cce18680fd$export$84c95a83c799e074 as Ce, $d07e34cce18680fd$export$93522d1a439f3617 as we, $d07e34cce18680fd$export$b21e0b124e224484 as Te, $d07e34cce18680fd$export$b4a036af3fc0b032 as Ee, $d07e34cce18680fd$export$d33f79e3ffc3dc83 as De, $d27d541f9569d26d$export$45712eceda6fad21 as Oe, $e8ac3c3f5d4bae7f$export$d6875122194c7b44 as ke, $e969f22b6713ca4a$export$ae780daf29e6d456 as Ae, $ea3928288112382f$export$439d29a4e110a164 as je, $eb76cf4feb040f77$export$cd11ab140839f11d as Me, $ef182bb9912241d8$export$3274cf84b703fff as Ne, $efe09c6d1c304b50$export$9afb8bc826b033ea as Pe, $f2ff30fde7b014be$export$3ddf2d174ce01153 as Fe, $fd2148440a13ec26$export$fc1a364ae1f3ff10 as Ie, $fe21c36db05242bb$export$a98f0dcb43a68a25 as Le, $fe21c36db05242bb$export$d7b12c4107be0d61 as Re, ACCENTS as ze, AILibrarySettings as Be, ActionSpinner as Ve, ActivityStatus as He, AnimatedItems as Ue, AnimatedNumber as We, ApiError as Ge, Button as P, ButtonLink as Ke, CLOUD_LOCATIONS as qe, CLOUD_PROXY_HELP as Je, CONFIGURATION_KEY as Ye, CONFIGURATION_SECTIONS as Xe, CONFIGURATION_URL as Ze, CREDENTIAL_STATE as Qe, Cell as $e, ChartBackground as et, ChartContainer as tt, ChartLegend as nt, ChartLegendContent as rt, ChartTip as it, ChartTooltip as at, ChartTooltipContent as ot, Checkbox as st, Chip as ct, CodeBlock as lt, CommandBlock as ut, CommandSteps as dt, ConfigurationChoice as ft, ConfigurationInput as pt, ConfigurationNumber as mt, Curve as ht, DATA_ITEM_GRAPHICAL_ITEM_ID_ATTRIBUTE_NAME as gt, DATA_ITEM_INDEX_ATTRIBUTE_NAME as _t, DataLabelColorsContextProvider as vt, DataLabelThemeContextProvider as yt, DefaultZIndexes as bt, DeleteIcon as xt, Disclosure as St, EDITION_TONE as Ct, ENTRY_LINKS_HELP as wt, ENTRY_LINKS_HINT as Tt, EmptyState as Et, ErrorText as F, Eu as Dt, EvilBarChart as Ot, ExternalLink as kt, FOLLOW_CREDENTIALS_KEY as At, FOLLOW_CREDENTIALS_KEY$1 as jt, FOLLOW_INITIAL_RANGE_OPTIONS as Mt, Fact as I, FactList as Nt, FieldErrorText as Pt, FieldLabel as Ft, FillObjectDefinition as It, Footer as L, Help as R, HintText as Lt, Input as z, L1 as Rt, LIBRARY_FOLDER_HELP as zt, LIBRARY_PROCESSING_KEY as Bt, Label as Vt, LabelList as Ht, LabelListFromLabelProp as Ut, Layer as Wt, LinkButton as Gt, LoadingIndicator as Kt, MEDIA_PROCESSING_KEY as qt, MEDIA_PROCESSING_URL as Jt, MEDIA_SOURCE_ICONS as Yt, MENU_POPOVER_SURFACE as Xt, NavigationOrderRows as Zt, Note as B, NumberSetting as Qt, PICK_FOLDER_URL as $t, POLICY_COLUMNS as en, POLICY_COVER_NOTE as tn, POLICY_MATRIX as nn, POLICY_SUMMARY as rn, PathLine as an, PolarLabelContextProvider as on, PolarLabelListContextProvider as sn, ProcessingMode as cn, Progress as ln, QueryErrorNote as un, REPAIR_CENTER_PATH as dn, RegisterGraphicalItemId as fn, Rows as pn, SCHEDULES as mn, SCRAPING_KEY as hn, SCRAPING_SETTINGS_URL as gn, SEGMENT as _n, SEGMENTED_TRACK as vn, SETTINGS_KEY as yn, SETTINGS_URL as bn, Section as V, SectionSkeleton as xn, SectionToc as Sn, Sector as Cn, SegmentedControl as wn, SegmentedControlItem as Tn, SegmentedRadioGroup as En, Select as Dn, Select$1 as On, SelectItem as kn, SelectItem$1 as An, SetPolarGraphicalItem as jn, SetPolarLegendPayload as Mn, SetTooltipEntrySettings as Nn, SettingsCard as Pn, SettingsRow as H, Shape as Fn, SiteLabel as In, SortableBoardTabs as Ln, SourceLabel as Rn, SourceMark as zn, Stack as U, StatusLabel as Bn, Switch as Vn, THUMBNAIL_JOBS_KEY as Hn, TIP_SWATCH as Un, TaskCenterLink as Wn, TaskProgress as Gn, Text as Kn, Textarea as qn, Uz as Jn, ZIndexLayer as Yn, __toESM as Xn, _p as Zn, activityKind as Qn, adaptEventsOfChild as $n, apiGet as er, apiSend as W, appSettingsStore as tr, applyLabelTheme as nr, arrayTooltipSearcher as rr, bodyFieldErrors as ir, busyProps as G, cardClass as ar, checkClientUpdates as or, cloudProxySkeleton as sr, clsx as cr, cn$1 as lr, codedText as ur, configurationDescriptionKey as dr, confirmModal as fr, createSelector as pr, credentialDone as mr, credentialsSkeleton as hr, cx as gr, d6 as _r, devicesSkeleton as vr, editionName as yr, errorMessage as K, fetchConfiguration as br, fetchCredentials as xr, fetchLibraryProcessing as Sr, fetchMediaProcessing as Cr, fetchSettings as wr, fetchSources as Tr, fetchThumbnailJobs as Er, filledShapeLabelColors as Dr, findAllByType as Or, fmtSize as kr, gB as Ar, get as jr, getActiveStyleOverrides as Mr, getClassNameFromUnknown as Nr, getColorGraphicalItems as Pr, getColorsCount as Fr, getEntryFillId as Ir, getFillUrl as Lr, getIndexedEntryFillObject as Rr, getMaxRadius as zr, getOwnStyles as Br, getPercentValue as Vr, getTooltipNameProp as Hr, getValueByDataKey as Ur, h8 as Wr, hasOwnColors as Gr, i2 as Kr, indexersSkeleton as qr, inputFieldClassName as Jr, interfaceLanguage as Yr, interpolate as Xr, isDataAttribute as Zr, isNumber as Qr, isSvgElementPropKey as $r, javBrowserSkeleton as ei, jobText as ti, joinList as ni, l1 as ri, ledgerBackupsSkeleton as ii, localizedFact as ai, matchAppend as oi, mathSign as si, momentText as ci, motion as li, overlayHost as ui, peachHistory$1 as di, pickServerFolder as fi, polarToCartesian as pi, pollUntil as mi, previewLibraryColor as hi, processingActive as gi, providerIcon as _i, queryClient as vi, randomId as yi, readEntryFill as bi, rememberShape as xi, rememberedShape as Si, repositoryDocument as Ci, require_jsx_runtime as wi, require_react as Ti, require_react_dom as Ei, resolveDefaultProps as Di, restartEffectText as Oi, saveCredential as ki, schedulePollInterval as Ai, sectionTitle as ji, selectActiveTooltipDataKey as Mi, selectActiveTooltipGraphicalItemId as Ni, selectActiveTooltipIndex as Pi, selectChartDataAndAlwaysIgnoreIndexes as Fi, selectChartOffsetInternal as Ii, serverLabel as q, serverLabelList as Li, serverText as Ri, settingsPath as zi, shellNavigate as Bi, sourceDefaultCost as Vi, splitFill as Hi, stageText as Ui, svgPropertiesNoEvents as Wi, svgPropertiesNoEventsFromUnknown as Gi, t as J, t3 as Ki, tone as qi, translateWithNodes as Ji, useAction as Y, useAnimationCallbacks as Yi, useAppSelector as Xi, useBackwardsCompatibleTheme as Zi, useClientUpdates as Qi, useDataLabelThemeResolver as $i, useIndexedLabelThemeResolver as ea, useLibraryTints as ta, useMouseClickItemDispatch as na, useMouseEnterItemDispatch as ra, useMouseLeaveItemDispatch as ia, useMutation as aa, useOrderedLibraries as oa, usePolarChartLayout as sa, useQuery as X, useQueryClient as ca, useRunSchedule as la, useSaveSchedule as ua, useSaveSettings as da, useSaveThumbnailMode as fa, useThemeFillObjects as pa, we as ma, withoutColors as ha, writeClipboardText as ga, z3 as _a } from "./peach-app.js";
@@ -9958,38 +9958,38 @@ function Wp({ row: e }) {
 	});
 }
 function Gp({ row: e, readOnly: t, open: n, toast: r }) {
-	let [i, a] = (0, Z.useState)({}), [o, s] = (0, Z.useState)(""), c = mr(e), l = e.browser_login === !0 && !t, u = Ua(Ha(e.provider), l && n, Hp), d = l ? u.data?.available : !1;
+	let [i, a] = (0, Z.useState)({}), [o, s] = (0, Z.useState)(), [c, l] = (0, Z.useState)(""), u = mr(e), d = e.browser_login === !0 && !t, f = Ua(Ha(e.provider), d && n, Hp), p = d ? f.data?.available : !1;
 	(0, Z.useEffect)(() => {
-		if (!n || d === void 0 || !e.browser_login) return;
+		if (!n || p === void 0 || !e.browser_login) return;
 		let t = Si("credentials"), r = new Set(Array.isArray(t?.browserLogin) ? t.browserLogin : []);
-		r.has(e.provider) !== d && (d ? r.add(e.provider) : r.delete(e.provider), xi("credentials", {
+		r.has(e.provider) !== p && (p ? r.add(e.provider) : r.delete(e.provider), xi("credentials", {
 			done: t?.done ?? [],
 			browserLogin: [...r]
 		}));
 	}, [
 		n,
-		d,
+		p,
 		e.browser_login,
 		e.provider
 	]);
-	let f = aa({
-		mutationFn: (t) => ki(e.provider, t),
-		onSuccess: (e, t) => {
-			if (e.note) s(q(e.note_code ?? "", e.note));
-			else {
-				s(""), a({});
-				for (let e of Hp) vi.invalidateQueries({
-					queryKey: e,
-					exact: !0
-				});
-				r(Object.keys(t).length ? J("follow:sourceCredentials.saved") : J("follow:sourceCredentials.cleared"));
-			}
+	let m = aa({
+		mutationFn: ({ next: t, revision: n }) => ki(e.provider, t, n),
+		onSuccess: (e, { next: t }) => {
+			s(void 0), a({});
+			for (let e of Hp) vi.invalidateQueries({
+				queryKey: e,
+				exact: !0
+			});
+			e.note ? l(q(e.note_code ?? "", e.note)) : (l(""), r(Object.keys(t).length ? J("follow:sourceCredentials.saved") : J("follow:sourceCredentials.cleared")));
 		},
-		onError: (e) => s(K(e))
-	}), p = () => {
-		if (u.busy) return;
-		let e = Object.fromEntries(Object.entries(i).map(([e, t]) => [e, t.trim()]).filter(([, e]) => e));
-		Object.keys(e).length ? f.mutate(e) : s(J("follow:sourceCredentials.nothingEntered"));
+		onError: (e) => l(K(e))
+	}), h = () => {
+		if (f.busy) return;
+		let t = Object.fromEntries(Object.entries(i).map(([e, t]) => [e, t.trim()]).filter(([, e]) => e));
+		Object.keys(t).length ? m.mutate({
+			next: t,
+			revision: o ?? e.revision
+		}) : l(J("follow:sourceCredentials.nothingEntered"));
 	};
 	return /* @__PURE__ */ (0, $.jsxs)("div", {
 		className: "flex flex-col gap-3",
@@ -9998,19 +9998,19 @@ function Gp({ row: e, readOnly: t, open: n, toast: r }) {
 				href: e.where,
 				children: J("follow:sourceCredentials.getCredentials")
 			})] }) : null] }),
-			d ? /* @__PURE__ */ (0, $.jsxs)($.Fragment, { children: [/* @__PURE__ */ (0, $.jsx)("div", {
+			p ? /* @__PURE__ */ (0, $.jsxs)($.Fragment, { children: [/* @__PURE__ */ (0, $.jsx)("div", {
 				className: "self-start",
 				children: /* @__PURE__ */ (0, $.jsx)(Ba, {
-					login: u,
-					disabled: f.isPending,
-					onStart: () => s("")
+					login: f,
+					disabled: m.isPending,
+					onStart: () => l("")
 				})
 			}), /* @__PURE__ */ (0, $.jsx)(Va, {
-				login: u,
-				saved: c
+				login: f,
+				saved: u
 			})] }) : null,
 			/* @__PURE__ */ (0, $.jsxs)(za, {
-				available: d,
+				available: p,
 				children: [
 					e.howto ? /* @__PURE__ */ (0, $.jsx)(R, { children: ur(e, "howto") }) : null,
 					/* @__PURE__ */ (0, $.jsx)("div", {
@@ -10021,41 +10021,47 @@ function Gp({ row: e, readOnly: t, open: n, toast: r }) {
 							placeholder: Up(e, n),
 							autoComplete: "off",
 							spellCheck: "false",
-							isDisabled: t || u.busy,
+							isDisabled: t || f.busy || m.isPending,
 							value: i[n] || "",
-							onChange: (e) => a({
-								...i,
-								[n]: e
-							}),
+							onChange: (t) => {
+								let r = {
+									...i,
+									[n]: t
+								};
+								s(Object.values(r).some((e) => e.trim()) ? o ?? e.revision : void 0), a(r);
+							},
 							className: "w-full min-w-0"
 						}, n))
 					}),
 					/* @__PURE__ */ (0, $.jsxs)("div", {
 						className: "flex flex-wrap items-center gap-2",
-						children: [c ? /* @__PURE__ */ (0, $.jsx)(P, {
+						children: [u ? /* @__PURE__ */ (0, $.jsx)(P, {
 							variant: "secondary",
 							disabled: t,
-							...G(f.isPending || u.busy),
+							...G(m.isPending || f.busy),
 							onClick: () => void fr({
 								title: J("follow:sourceCredentials.clearTitle"),
 								body: Bp,
 								confirmLabel: J("follow:sourceCredentials.clearTitle"),
 								danger: !0,
 								holdToConfirm: !0,
-								onConfirm: () => f.mutateAsync({})
+								onConfirm: () => m.mutateAsync({
+									next: {},
+									revision: e.revision
+								})
 							}),
 							children: J("follow:shared.clear")
 						}) : null, /* @__PURE__ */ (0, $.jsx)(P, {
 							variant: "primary",
 							disabled: t,
-							...G(f.isPending || u.busy),
-							onClick: p,
+							...G(m.isPending || f.busy),
+							onClick: h,
 							children: J("follow:shared.saveSettings")
 						})]
 					})
 				]
 			}),
-			o || u.error ? /* @__PURE__ */ (0, $.jsx)(F, { children: o || u.error }) : null,
+			c || f.error ? /* @__PURE__ */ (0, $.jsx)(F, { children: c || f.error }) : null,
 			(e.shared_fields || []).length ? /* @__PURE__ */ (0, $.jsx)(R, { children: J("follow:sourceCredentials.sharedFieldsHint", {
 				count: e.shared_fields.length,
 				fields: ni(e.shared_fields)
@@ -10961,4 +10967,4 @@ function Em({ data: e, receipt: t, reopenTutorial: n, section: r, diagnostics: i
 }
 export { Sm as ConfigurationPage };
 
-//# debugId=527ceb77-397f-44fe-90c3-b5634d3a59d9
+//# debugId=8b3533be-fcb9-4370-8b3c-d277ca43b49d

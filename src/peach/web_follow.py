@@ -3210,63 +3210,120 @@ def q_follow_resolve(contract, args):
     return snapshot
 
 
+_FORM_LOCKS = {name: threading.RLock() for name, guide in CREDENTIAL_GUIDE.items() if guide.get('fields')}
+
+
+def _field_revision(provider, local, shared):
+    """只比较两处文件的版本信息。凭据内容不参与页面版本计算。"""
+    return hashlib.sha256(repr((provider, local, shared)).encode()).hexdigest()
+
+
+def _field_status(store, provider, fields):
+    local, shared, world = store.field_names(provider)
+    if module := native_stream.extension():
+        active, local, shared, missing = module.source_field_status(fields, local, shared)
+    else:
+        local = sorted(set(local).intersection(fields))
+        shared = sorted(set(shared).intersection(fields).difference(local))
+        active = sorted({*local, *shared})
+        missing = [name for name in fields if name not in active]
+    return {'provider': provider, 'fields': active, 'present': bool(active), 'world_readable': world,
+            'local_fields': local, 'shared_fields': shared, 'missing': missing}
+
+
+def _manual_plan(fields, syncable, filled, submitted):
+    if module := native_stream.extension():
+        try:
+            return module.source_field_edit(fields, syncable, list(filled), submitted)
+        except ValueError as error:
+            raise UserValueError('api.follow.invalidFieldValues') from error
+    if not submitted:
+        return True, [], []
+    if not filled:
+        raise UserValueError('api.follow.invalidFieldValues')
+    return False, [f for f in fields if f not in filled], [f for f in filled if f in syncable]
+
+
+def _same_field_owner(store, provider, filled, keep):
+    """换账号需同时填写配套字段。两处账号不同的部分修改只更新本机。"""
+    if not keep or provider != 'rule34xxx':
+        return True
+    changed, same = store.account_match(provider, filled)
+    if changed:
+        raise UserValueError('api.follow.fieldsTogether')
+    return same
+
+
+def _apply_manual_fields(contract, store, provider, fields, filled, plan, expected):
+    remove, keep, shared = plan
+    version = store.revision(provider)
+    shared_version = store.shared_revision(provider)
+    initial = _field_revision(provider, version, shared_version)
+    if expected is not None and expected != initial:
+        raise UserValueError('api.follow.fieldsChanged', status_code=409)
+    same_owner = remove or _same_field_owner(store, provider, filled, keep)
+    cancel_source_browser_login(contract, provider)
+    if version != store.revision(provider) or shared_version != store.shared_revision(provider):
+        raise UserValueError('api.follow.fieldsChanged', status_code=409)
+    if remove:
+        outcome = store.clear(provider, expected_revision=version, expected_shared=shared_version)
+        if outcome.get('changed'):
+            raise UserValueError('api.follow.fieldsChanged', status_code=409)
+        note = CLEAR_NOTES.get(str(outcome["shared"]))
+        report = {"shared_cleared": outcome["shared"], "note_code": note or "",
+                  "note": interface_text.text(f"server:{note}") if note else ""}
+    else:
+        updated = store.merge_fields(provider, filled, keep)
+        if not store.save_if_unchanged(provider, updated, version):
+            raise UserValueError('api.follow.fieldsChanged', status_code=409)
+        payload = {name: filled[name] for name in shared}
+        status = _write_shared(store, provider, payload, shared_version) if same_owner else 'different'
+        report = {"permissions_tightened": os.name != "nt", "synced": status == 'written'}
+        if note := SAVE_NOTES.get(status):
+            report.update(note_code=note, note=interface_text.text(f"server:{note}"))
+    return {"ok": True, "provider": provider, "cleared": remove, **report,
+            "saved": _field_status(store, provider, fields)}
+
+
 def w_follow_credential(contract, body) -> dict:
-    """保存一个来源的凭据，写到**运行 Peach 的那台机器**的 secrets 目录。
+    """只修改填写的字段，空对象才表示明确撤销。值不进入返回数据或诊断。
 
-    值只从请求体流向磁盘，**不回显、不记日志、不进任何返回体**。只接受
-    `CREDENTIAL_GUIDE` 里声明过的 provider 和字段名——多余的字段一律拒绝，
-    免得把任意内容写进 secrets 目录。
-
-    **权限收紧只在 POSIX 上真的发生。** Windows 的 `os.chmod` 只能拨动只读位，
-    NTFS 的权限走 ACL，落盘就是继承来的 0o666——所以那里不假装收紧过，
-    `describe()` 的 `world_readable` 也照实报 `None`。要在 Windows 上真正收紧
-    得走 ACL（icacls/pywin32 断继承），那需要在那台机器上实测验证才能落地，
-    当前**未取得**，不写没验过的安全代码。
+    仅在 POSIX 通过原子写入设置文件权限。Windows 继续继承 ACL，
+    权限检查返回未知，不把模拟的权限位当作实测结果。
     """
     provider = str(body.get("provider") or "")
     guide = CREDENTIAL_GUIDE.get(provider)
     if guide is None or not guide.get("fields"):
         raise (UserValueError("api.follow.credentialsNotAccepted", {"provider": provider}) if provider
                else UserValueError("api.follow.credentialsProviderMissing"))
+    fields = guide["fields"]
     values = body.get("values")
-    if not isinstance(values, dict):
-        raise ValueError("values must be an object")
-    allowed = set(guide["fields"])
-    unknown = sorted(set(values) - allowed)
+    if not isinstance(values, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in values.items()):
+        raise UserValueError('api.follow.invalidFieldValues')
+    unknown = sorted(set(values) - set(fields))
     if unknown:
         raise UserValueError("api.follow.unknownCredentialFields", {"provider": provider, "fields": ", ".join(unknown)})
-    cleaned = {name: str(values[name]).strip() for name in guide["fields"]
-               if str(values.get(name) or "").strip()}
+    if 'revision' in body and not isinstance(body['revision'], str):
+        raise UserValueError('api.follow.fieldsChanged', status_code=409)
+    filled = {name: values[name].strip() for name in fields if values.get(name, '').strip()}
     store = _credential_store(contract)
-    cancel_source_browser_login(contract, provider)
-    if not cleaned:
-        # 全部留空 = 撤掉这份凭据。**本机和共享副本一起撤**：只删本机的话，
-        # `load()` 会从共享副本把 key 重新拼回来，而共享副本还会跟着 peach-sync
-        # 传到另一台，变成哪台都撤不掉。共享盘不在就如实说，不静默跳过。
-        outcome = store.clear(provider)
-        note = CLEAR_NOTES.get(str(outcome["shared"]))
-        return {"ok": True, "provider": provider, "cleared": True,
-                "shared_cleared": outcome["shared"],
-                "note": interface_text.text(f"server:{note}") if note else "", "note_code": note or "",
-                "saved": store.describe(provider)}
-    store.save(provider, cleaned)
-    shared_written = _write_shared(store, provider, cleaned)
-    # 返回的是 describe()，只有字段名，没有值。
-    return {"ok": True, "provider": provider, "cleared": False,
-            # 界面据此说明「这台机器上没有收紧文件权限」，而不是默认收紧过。
-            "permissions_tightened": os.name != "nt",
-            "synced": shared_written,
-            "saved": store.describe(provider)}
+    plan = _manual_plan(fields, store.syncable(provider), filled, len(values))
+    with _FORM_LOCKS[provider]:
+        return _apply_manual_fields(contract, store, provider, fields, filled, plan, body.get('revision'))
 
 
-#: 撤销后要不要多说一句。共享副本删掉了或压根没有都不必打扰用户；
-#: 只有「盘不在、这次只撤掉了本机」必须说出来，否则用户以为撤干净了。
+#: 在本机完成操作后，说明共享副本仍可用的情形。
 CLEAR_NOTES = {
     "offline": "labels.webFollow.sharedOfflineNote",
+    "changed": "labels.webFollow.sharedReplacedNote",
+}
+SAVE_NOTES = {
+    "changed": "labels.webFollow.sharedChangedNote",
+    "different": "labels.webFollow.sharedAccountNote",
 }
 
 
-def _write_shared(store, provider: str, values: dict) -> bool:
+def _write_shared(store, provider: str, values: dict, expected) -> str:
     """把**声明为可同步的**字段写一份到共享副本。
 
     只写声明过的字段：共享副本会跟着 `peach-sync` 走 SMB 并进备份，把不该出去的
@@ -3276,17 +3333,20 @@ def _write_shared(store, provider: str, values: dict) -> bool:
     shared = store.shared_path_for(provider)
     syncable = set(store.syncable(provider))
     if shared is None or not syncable:
-        return False
+        return 'local'
     payload = {name: value for name, value in values.items() if name in syncable}
     if not payload:
-        return False
+        return 'local'
     try:
         if not store.shared_online():
-            return False
-        atomic_write_text(shared, json.dumps(payload, ensure_ascii=False, indent=2) + "\n", mode=0o600)
-    except OSError:
-        return False
-    return True
+            return 'offline'
+        combined = store.merge_fields(provider, payload, syncable.difference(payload), shared=True)
+        if store.shared_revision(provider) != expected:
+            return 'changed'
+        atomic_write_text(shared, json.dumps(combined, ensure_ascii=False, indent=2) + "\n", mode=0o600)
+    except (OSError, CredentialError):
+        return 'offline'
+    return 'written'
 
 
 def _credential_store(contract) -> CredentialStore:
@@ -3299,9 +3359,16 @@ def q_follow_credentials(contract, _args) -> dict:
     store = _credential_store(contract)
     providers = []
     for provider in sorted(set(CONNECTORS) | set(CREDENTIAL_GUIDE)):
-        described = store.describe(provider)
         guide = CREDENTIAL_GUIDE.get(provider, {"requirement": "none"})
         fields = guide.get("fields", [])
+        if fields:
+            with _FORM_LOCKS[provider]:
+                version = store.revision(provider)
+                shared_version = store.shared_revision(provider)
+                described = _field_status(store, provider, fields)
+                described['revision'] = _field_revision(provider, version, shared_version)
+        else:
+            described = _field_status(store, provider, fields)
         providers.append({
             **described,
             "provider_label": PROVIDER_LABELS.get(provider, provider),
@@ -3309,7 +3376,6 @@ def q_follow_credentials(contract, _args) -> dict:
             "browser_login": provider in FOLLOW_BROWSER_LOGIN_SOURCES,
             "requirement": guide["requirement"],
             "needs": fields,
-            "missing": [name for name in fields if name not in described["fields"]],
             "why": guide.get("why", ""), "why_code": guide.get("why_code", ""),
             "where": guide.get("where", ""),
             "howto": guide.get("howto", ""), "howto_code": guide.get("howto_code", ""),

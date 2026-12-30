@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'follow-fields' ? '/settings/subscriptions'
   : action === 'follow-register' ? '/follow-manage?tab=add'
   : action === 'follow-binding' ? '/subscriptions?tab=add'
   : action === 'follow-author' ? '/performers?scope=online'
@@ -33,6 +34,13 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
 const opened = await visit(browser, route, VIEWPORTS[0], async page => {
   const origin = requiredEnv('PEACH_E2E_ORIGIN');
   assert.equal((await page.request.get(origin + '/api/items')).status(), 401);
+  if (action === 'follow-fields') {
+    assert.equal((await page.request.get(origin + '/api/follow/credentials')).status(), 401);
+    const rejected = await page.request.post(origin + '/api/follow/credential', {
+      headers: { Origin: origin }, data: { provider: 'rule34xxx', values: {} },
+    });
+    assert.equal(rejected.status(), 401);
+  }
   if (action === 'follow-history') {
     assert.equal((await page.request.get(origin + '/api/follow')).status(), 401);
     const denied = await page.request.post(origin + '/api/follow/status', {
@@ -98,6 +106,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'follow-fields') {
+    await verifySourceFields();
   } else if (action === 'follow-register') {
     await verifyIntake();
   } else if (action === 'follow-binding') {
@@ -497,6 +507,72 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifySourceFields() {
+  const origin=new URL(page.url()).origin;
+  const panel=page.locator('[data-credential-provider="rule34xxx"]');
+  await panel.waitFor();
+  const fields=panel.locator('input[type="password"]');
+  await fields.first().waitFor();
+  assert.equal(await fields.count(),2);
+  const review=async()=>{
+    const reply=await page.request.get(origin+'/api/follow/credentials');
+    assert.equal(reply.status(),200);
+    const result=await reply.json();
+    assert.equal(JSON.stringify(result).includes('NONFUNCTIONAL-UI'),false);
+    return result.providers.find((p:{provider:string})=>p.provider==='rule34xxx');
+  };
+  const write=()=>page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/follow/credential');
+  const send=async(revision: string)=>{
+    const wait=write();
+    await panel.getByRole('button',{name:'保存配置',exact:true}).click();
+    const reply=await wait;
+    assert.equal(reply.status(),200);
+    assert.equal(reply.request().postDataJSON().revision,revision);
+    assert.equal((await reply.text()).includes('NONFUNCTIONAL-UI'),false);
+    await page.waitForFunction(()=>Array.from(document.querySelectorAll<HTMLInputElement>('[data-credential-provider="rule34xxx"] input[type="password"]')).every(input=>!input.value));
+    return review();
+  };
+  const initial = await review();
+  assert.equal(initial.present,false);
+  assert.match(initial.revision,/^[0-9a-f]{64}$/);
+  await fields.nth(0).fill('NONFUNCTIONAL-UI-profile');
+  await fields.nth(1).fill('NONFUNCTIONAL-UI-placeholder');
+  const saved=await send(initial.revision);
+  assert.deepEqual(saved.fields,['api_key','user_id']);
+  assert.notEqual(saved.revision,initial.revision);
+  assert.deepEqual(saved.missing,[]);
+  await panel.getByRole('button',{name:'清除',exact:true}).waitFor();
+  await fields.nth(1).fill('NONFUNCTIONAL-UI-updated');
+  const ready=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/credentials'&&r.request().method()==='GET');
+  const partial=await send(saved.revision);
+  await ready;
+  assert.deepEqual(partial.fields,['api_key','user_id']);
+  assert.deepEqual(partial.missing,[]);
+  assert.notEqual(partial.revision,saved.revision);
+  const old=await page.request.post(origin+'/api/follow/credential',{headers:{Origin:origin},
+    data:{provider:'rule34xxx',values:{},revision:saved.revision}});
+  assert.equal(old.status(),409);
+  assert.equal((await review()).revision,partial.revision);
+  await page.screenshot({path:join(artifacts,'source-configured.png')});
+  await panel.getByRole('button',{name:'清除',exact:true}).click();
+  const ask=page.locator('[data-confirm-modal]');
+  const confirm=ask.locator('[data-hold-confirm]');
+  await confirm.waitFor();
+  await ask.locator('[data-modal-cancel]').click();
+  await ask.waitFor({state:'detached'});
+  assert.equal((await review()).present,true);
+  await panel.getByRole('button',{name:'清除',exact:true}).click();
+  await confirm.waitFor();
+  const clear=write();
+  await confirm.press('Enter',{delay:2100});
+  const cleared=await clear;
+  assert.equal(cleared.status(),200);
+  assert.deepEqual(cleared.request().postDataJSON(),{provider:'rule34xxx',values:{},revision:partial.revision});
+  await panel.getByRole('button',{name:'清除',exact:true}).waitFor({state:'detached'});
+  assert.equal((await review()).present,false);
+  await page.screenshot({path:join(artifacts,'source-revoked.png')});
 }
 
 async function verifyIntake() {

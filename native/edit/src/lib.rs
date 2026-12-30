@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 //! Original asset ownership, optimistic revisions, manual edits and relation updates.
+pub mod credentials;
 pub mod merge;
 pub mod relations;
 pub mod tags;

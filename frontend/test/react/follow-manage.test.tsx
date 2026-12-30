@@ -87,6 +87,7 @@ const refuse = (error: string) => ({ ok: false, status: 400, json: async () => (
 interface Plan {
   data?: FollowData | Promise<FollowData>;
   creds?: CredentialData;
+  fieldWrite?: () => ReturnType<typeof ok>;
   /** 检查任务的快照：给一串就按顺序一份一份回（最后一份之后一直回它），给函数就每次现问。
    *  函数回一个还没兑现的 Promise，就是这一问还在路上。 */
   check?: CheckJob[] | (() => CheckJob | Promise<CheckJob>);
@@ -125,7 +126,7 @@ function serve(plan: Plan = {}) {
       return ok(plan.performerSuggest?.(q) ?? { groups: [] });
     }
     if (url === FOLLOW_CREDENTIALS_URL) return ok(plan.creds ?? credentials());
-    if (url === FOLLOW_CREDENTIAL_URL) return ok({});
+    if (url === FOLLOW_CREDENTIAL_URL) return plan.fieldWrite?.() ?? ok({});
     if (url === FOLLOW_CHECK_URL) {
       if (init?.method) return ok({ status: 'running', checked: 0, total: 1 });
       if (typeof checks === 'function') return ok(await checks());
@@ -1848,6 +1849,32 @@ it('凭据填在页面上，保存后输入框清空，空着点保存会被拦�
   expect(buttonNamed('清除', fanbox)).toBeNull();
   expect(buttonNamed('清除', credentialRow(host, 'Patreon'))).not.toBeNull();
   expect(actionOrder(buttonNamed('清除', credentialRow(host, 'Patreon'))!.parentElement)).toEqual(['清除', '保存配置']);
+});
+
+it('修改来源期间收到刷新仍提交开始时的版本，本机保存成功又有提示时清空输入', async () => {
+  const withVersion = (revision: string) => ({
+    ...CREDENTIAL_CAST, providers: CREDENTIAL_CAST.providers.map((row) => ({ ...row, revision })),
+  });
+  const note = '只更新了本机的来源设置';
+  const { host, fetcher, props, rerender } = await open({ creds: withVersion('initial'), fieldWrite: () => ok({ note }) }, { tab: 'source' });
+  const editor = () => credentialRow(host, 'Fanbox');
+  const field = () => editor().querySelector<HTMLInputElement>('input[type="password"]')!;
+  await type(field(), ' provisional ');
+  await rerender(<QueryClientProvider client={queryClient}>
+    <Credentials data={withVersion('later')} readOnly={false} toast={props.toast} />
+  </QueryClientProvider>);
+  await click(buttonNamed('保存配置', editor()));
+  await settle();
+  expect(sentBody(fetcher, FOLLOW_CREDENTIAL_URL))
+    .toEqual([{ provider: 'fanbox', values: { FANBOXSESSID: 'provisional' }, revision: 'initial' }]);
+  expect(field().value).toBe('');
+  expect(editor().textContent).toContain(note);
+  expect(props.toast).not.toHaveBeenCalled();
+  await type(field(), 'other');
+  await click(buttonNamed('保存配置', editor()));
+  await settle();
+  expect(sentBody(fetcher, FOLLOW_CREDENTIAL_URL).at(-1))
+    .toEqual({ provider: 'fanbox', values: { FANBOXSESSID: 'other' }, revision: 'later' });
 });
 
 it('凭据文件路径可展开，权限过宽警告在凭据收起时可见', async () => {

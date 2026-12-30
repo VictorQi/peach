@@ -112,6 +112,7 @@ export interface FollowData {
 /** 一个站点的凭据状态。只报存在性与去哪儿配，不回凭据值。 */
 export interface CredentialRow {
   provider: string;
+  revision?: string;
   provider_label: string;
   followable: boolean;
   browser_login?: boolean;
@@ -524,8 +525,8 @@ export const renameAliasGroup = (key: string, name: string, signal?: AbortSignal
   apiSend<{ ok: boolean }>(FOLLOW_ALIAS_URL, { action: 'rename', canonical_key: key, canonical: name }, 'POST', signal);
 
 /** 保存或清除一个站点的凭据。`values` 为空就是清除。 */
-export const saveCredential = (provider: string, values: Record<string, string>) =>
-  apiSend<{ note?: string; note_code?: string }>(FOLLOW_CREDENTIAL_URL, { provider, values });
+export const saveCredential = (provider: string, values: Record<string, string>, revision?: string) =>
+  apiSend<{ note?: string; note_code?: string }>(FOLLOW_CREDENTIAL_URL, { provider, values, revision });
 
 /** 一次批量写最多几条，与 `w_follow_status` 收 `items` 的上限相同；一页待处理也最多这么多组。 */
 export const MARK_BATCH = 1000;
