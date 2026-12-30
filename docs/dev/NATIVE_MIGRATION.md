@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:11d67488c7f6 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:98cd69b6b3a2 -->
 
 # Peach Native migration matrix
 
@@ -39,7 +39,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
-| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Feed, status and media verified in the original UI (13/34) |
+| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Feed, media, author index and labels verified in the original UI (19/34) |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
@@ -285,3 +285,11 @@ Followed posts retain the original attachment indices. Rust builds cache identit
 The existing player and feed use `/follow-stream`, `/follow-image`, `/follow-cover` and `/follow-qualities`. For complete cached videos, Rust uses verified file handles for playback and extracts the first non-black frame. The original UI calls `/api/follow/media/hide`, `/api/follow/image-dims`, `/api/follow/play` and `/api/follow/activity` to update visibility, dimensions, play counts and progress. Manually ignored posts stay ignored.
 
 `test_native_post_media` covers reordering, restart, image and cover reads, seeking, progress, stale updates and closing the player. Python retains source access checks, remote requests, uncached frame extraction, transactions and publication. Roll back the service, extension and UI together. Existing cache cleanup rules remain in effect.
+
+## Finding followed authors and editing online tags
+
+The artist and tag pages use `GET /api/follow/authors` and `GET /api/follow/tags`. The add form uses `GET /api/follow/suggest` for known spellings. Python collects visible rows and confirmed identities. Rust indexes one ledger revision for repeated searches and pagination. The spelling from each source remains searchable. Ambiguous alias groups stay separate from individual confirmed owners. Internal search terms are omitted from the response.
+
+The `/follow-avatar` GET and HEAD routes retain the existing cache keys. Ambiguous identities are rejected. Each URL is fetched once during selection and an invalid image allows the next size to be tried. The original detail page sends the post identity to `POST /api/follow/tag`. Stale edits return 409. Rust applies tag additions, hiding and restoration. Python commits user settings in the existing transaction without modifying source metadata.
+
+`test_native_follow_index` compares two isolated ledgers for full-width spellings, renames, ambiguous identities, disabled sources, index refresh, avatar caching and tag changes. Python retains HTTP handling, permissions, entity and alias resolution, network access, image decoding, storage and compatibility. Roll back the service, extension and UI together.

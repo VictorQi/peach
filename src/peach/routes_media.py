@@ -1087,6 +1087,8 @@ def follow_avatar(request: Request, service: str = "", id: str = "",
     `follow_assets.mirror_avatar_url` 按 provider 查表；前端递不进任何 URL。
     查官方资料与取图共用应用那一条 client，不每次请求另开连接池。
     """
+    if request.scope.get('query_string') and not follow_assets.unique_avatar_request(request.query_params):
+        return _asset_response(request, None, placeholder=False)
     state = request.app.state
     transport = state.http_transport
     client = transport.client

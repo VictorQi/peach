@@ -496,6 +496,8 @@ mod _peach_native {
     #[pymodule_export]
     use super::entity::photo_set;
     #[pymodule_export]
+    use super::follow::follow_avatar_key;
+    #[pymodule_export]
     use super::follow::follow_entry_key;
     #[pymodule_export]
     use super::follow::follow_order;
@@ -507,6 +509,8 @@ mod _peach_native {
     use super::follow::follow_selection;
     #[pymodule_export]
     use super::follow::follow_status;
+    #[pymodule_export]
+    use super::follow::follow_suggestions;
     #[pymodule_export]
     use super::jobs::task_claim;
     #[pymodule_export]
@@ -853,6 +857,10 @@ mod _peach_native {
     use super::tags::edit_tag_merges;
     #[pymodule_export]
     use super::tags::edit_tag_page;
+    #[pymodule_export]
+    use super::tags::follow_item_labels;
+    #[pymodule_export]
+    use super::tags::follow_roster;
     #[pymodule_export]
     use super::taste::taste_dashboard;
     #[pymodule_export]

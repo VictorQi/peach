@@ -25,14 +25,18 @@ export function FollowTags({ id, item, editing, label, actions }: {
     });
   };
   const write = (operation: 'add' | 'remove', tag: string) => { void action.run(`${operation}:${tag}`, async signal => {
-    const result = await apiSend<{ item: FollowDetailItem; group: FollowGroup }>('/api/follow/tag', { id: item.id, operation, tag }, 'POST', signal);
+    const result = await apiSend<{ item: FollowDetailItem; group: FollowGroup }>('/api/follow/tag', {
+      id: item.id, entry_key: item.entry_key, operation, tag,
+    }, 'POST', signal);
     apply(result); await refresh();
   }, () => {
     if (operation === 'add') rememberTag(tag);
     const inverse = operation === 'add' ? 'remove' : item.custom_tags?.includes(tag) ? 'add' : 'restore';
     actions.toast(operation === 'add' ? t('follow:followDetail.tagAdded', { tag: label(tag) }) : t('follow:followDetail.tagRemoved', { tag: label(tag) }), {
       undo: async () => {
-        const result = await apiSend<{ item: FollowDetailItem; group: FollowGroup }>('/api/follow/tag', { id: item.id, operation: inverse, tag });
+        const result = await apiSend<{ item: FollowDetailItem; group: FollowGroup }>('/api/follow/tag', {
+          id: item.id, entry_key: item.entry_key, operation: inverse, tag,
+        });
         apply(result); await refresh();
       },
     });

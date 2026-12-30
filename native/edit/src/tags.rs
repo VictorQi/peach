@@ -25,6 +25,9 @@ pub struct Filter<'a> {
 
 pub type Page = (Vec<usize>, usize, Vec<(String, usize)>);
 pub fn page(rows: &[Tag], filter: Filter<'_>) -> Page {
+    // The browse tabs count all visible categories before applying search.
+    // In their default order, a tie retains the source order supplied by the roster.
+    let roster = filter.state == "roster";
     let mut selected = Vec::new();
     let mut categories = Vec::<(String, usize)>::new();
     let mut cat_positions = BTreeMap::new();
@@ -32,13 +35,12 @@ pub fn page(rows: &[Tag], filter: Filter<'_>) -> Page {
         let visible = match filter.state {
             "hidden" => row.hidden,
             "blocked" => row.blocked,
-            "active" => !row.blocked && !row.hidden,
+            "active" | "roster" => !row.blocked && !row.hidden,
             _ => false,
         };
-        if !visible
-            || (!row.key.contains(filter.query)
-                && !row.aliases.iter().any(|a| a.contains(filter.query)))
-        {
+        let found =
+            row.key.contains(filter.query) || row.aliases.iter().any(|a| a.contains(filter.query));
+        if !visible || (!found && !roster) {
             continue;
         }
         let position = cat_positions.entry(&row.category).or_insert_with(|| {
@@ -46,7 +48,7 @@ pub fn page(rows: &[Tag], filter: Filter<'_>) -> Page {
             categories.len() - 1
         });
         categories[*position].1 += 1;
-        if matches!(filter.category, "" | "all") || row.category == filter.category {
+        if found && (matches!(filter.category, "" | "all") || row.category == filter.category) {
             selected.push(index);
         }
     }
@@ -61,6 +63,9 @@ pub fn page(rows: &[Tag], filter: Filter<'_>) -> Page {
             "count-asc" => count.then(names),
             _ => std::cmp::Ordering::Equal,
         };
+        if roster {
+            return order;
+        }
         order
             .then_with(|| {
                 if filter.cloud {
@@ -162,9 +167,102 @@ pub fn source_index(
     Ok(ids.len())
 }
 
+type Terms = Vec<(String, String)>;
+fn retained(values: Terms, selected: &str) -> Vec<String> {
+    values
+        .into_iter()
+        .filter_map(|(id, word)| (id != selected).then_some(word))
+        .collect()
+}
+
+/// Return the two profile overrides without rewriting any source metadata.
+pub fn item_labels(
+    added: Terms,
+    removed: Terms,
+    key: &str,
+    name: String,
+    action: &str,
+) -> Result<(Vec<String>, Vec<String>), &'static str> {
+    let mut custom = retained(added, key);
+    let mut hidden = retained(removed, key);
+    match action {
+        "add" if custom.len() >= 100 => return Err("errors.onlineTagManagement.itemTagLimit"),
+        "add" => custom.push(name),
+        "remove" => hidden.push(name),
+        "restore" => {}
+        _ => return Err("errors.onlineTagManagement.nameInvalid"),
+    }
+    Ok((custom, hidden))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roster_keeps_counts_before_search_and_input_order_on_ties() {
+        let rows: Vec<_> = ["c", "b", "a", "d"]
+            .iter()
+            .enumerate()
+            .map(|(index, name)| Tag {
+                name: name.to_string(),
+                folded: name.to_string(),
+                key: name.to_string(),
+                id: index.to_string(),
+                category: if index == 2 { "place" } else { "author" }.into(),
+                uses: 3,
+                hidden: index == 3,
+                blocked: false,
+                aliases: vec!["alias".to_owned()],
+            })
+            .collect();
+        let options = Filter {
+            state: "roster",
+            query: "alias",
+            category: "author",
+            cloud: false,
+            order: "",
+            offset: 0,
+            limit: 2,
+        };
+        let (positions, total, categories) = page(&rows, options);
+        assert_eq!(positions, [0, 1]);
+        assert_eq!(total, 2);
+        assert_eq!(categories, [("author".into(), 2), ("place".into(), 1)]);
+        let selected = page(
+            &rows,
+            Filter {
+                state: "roster",
+                query: "not-present",
+                category: "",
+                cloud: false,
+                order: "name-asc",
+                offset: 0,
+                limit: 2,
+            },
+        );
+        assert!(selected.0.is_empty());
+        assert_eq!(selected.2, categories);
+    }
+
+    #[test]
+    fn repeated_label_edits_do_not_duplicate_names_or_overwrite_the_limit() {
+        let overrides = vec![("lake".to_owned(), "Lake".to_owned())];
+        assert_eq!(
+            item_labels(overrides.clone(), overrides, "lake", "Lake".into(), "add").unwrap(),
+            (vec!["Lake".to_owned()], vec![])
+        );
+        let full: Terms = (0..100).map(|i| (i.to_string(), i.to_string())).collect();
+        assert!(item_labels(full.clone(), vec![], "new", "new".into(), "add").is_err());
+        assert_eq!(
+            item_labels(full, vec![], "3", "3".into(), "add")
+                .unwrap()
+                .0
+                .len(),
+            100
+        );
+    }
+
     #[test]
     fn canonical_first_then_larger_count_then_lower_id_regardless_of_input_order() {
         for flags in 0..8 {

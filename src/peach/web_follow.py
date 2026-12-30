@@ -49,7 +49,7 @@ from .follow_sources import (
     is_history_end_error, media_content_hash, parse_source_url, resource_links,
 )
 from .follow_store import (
-    FollowStore, ReleaseGroup, media_revision, normalized_author_name,
+    FollowStore, ReleaseGroup, author_display_text, media_revision, normalized_author_name,
 )
 from .source_browser_login import FOLLOW_BROWSER_LOGIN_SOURCES, cancel_source_browser_login
 from .entities import canonicalize_entity_name, normalize_entity_name, prefer_entity_name
@@ -1507,6 +1507,79 @@ def _sort_index_rows(rows, sort):
         rows.sort(key=lambda row: (direction * row["n"], row["k"].casefold(), row["k"]))
 
 
+def _online_key(name):
+    return ' '.join(tag_key(str(name or '')).split())
+
+
+class _OnlineRoster(NamedTuple):
+    rows: list[dict]
+    index: object | None
+
+
+def _online_roster(rows) -> _OnlineRoster:
+    """在同一版账本的行与搜索索引之间保持固定位置，不缓存用户输入。"""
+    module = native_stream.extension()
+    if not module:
+        return _OnlineRoster(rows, None)
+    values = [
+        (row['k'], row['k'].casefold(), _online_key(row['k']), str(row.get('id') or ''),
+         row.get('cat', ''), row['n'], False, False,
+         [_online_key(name) for name in row.get('_names', row.get('aliases', ()))])
+        for row in rows
+    ]
+    return _OnlineRoster(rows, module.follow_roster(values))
+
+
+def _online_page(roster, args, default, category=''):
+    """分类在查询前计数，列表按用户选择的顺序分页。"""
+    rows, index = roster
+    query = _online_key(args.get('q'))
+    order = str(args.get('sort') or '')
+    try:
+        limit = max(1, min(int(args.get('limit') or default), 2000))
+    except (TypeError, ValueError, OverflowError):
+        limit = default
+    try:
+        offset = max(0, min(int(args.get('offset') or 0), len(rows)))
+    except (TypeError, ValueError, OverflowError):
+        offset = 0
+    if index is not None and (module := native_stream.extension()):
+        positions, total, categories = module.edit_tag_page(
+            index, ('roster', query, category, False, order, offset, limit))
+        selected = [rows[position] for position in positions]
+    else:
+        categories = {}
+        matches = []
+        for row in rows:
+            kind = row.get('cat', '')
+            categories[kind] = categories.get(kind, 0) + 1
+            aliases = row.get('_names', row.get('aliases', ()))
+            if (not category or category == kind) and (not query or any(
+                    query in _online_key(name) for name in [row['k'], *aliases])):
+                matches.append(row)
+        _sort_index_rows(matches, order)
+        selected, total = matches[offset:offset + limit], len(matches)
+    return selected, total, offset + limit < total, dict(categories)
+
+
+def _name_variants(sources, alias_map, groups):
+    """只把确认过的别名分给唯一的作者，保留来源自己的原名供检索。"""
+    by_key = {'name:' + group['canonical_key']: [group['canonical_name'], *(
+        alias['name'] for alias in group['aliases'])] for group in groups}
+    owners = {}
+    names = {}
+    for row in sources:
+        key = author_key(row, alias_map)
+        owners.setdefault(name_key(row, alias_map), set()).add(key)
+        if row['enabled']:
+            label = author_display_text(row['label'] or row['ref'], provider=row['provider'])
+            names.setdefault(key, set()).add(label)
+    for key, matches in owners.items():
+        if len(matches) == 1 and (owner := next(iter(matches))) in names:
+            names[owner].update(by_key.get(key, ()))
+    return {key: tuple(sorted(filter(None, values))) for key, values in names.items()}
+
+
 def q_follow_tags(contract, args) -> dict:
     """在线标签词表，供标签页和左侧抽屉列出关注页那一套标签。
 
@@ -1517,52 +1590,34 @@ def q_follow_tags(contract, args) -> dict:
     返回形状刻意与 `/api/index` 一致（`items` 加 `has_more`）：标签页的分页、搜索
     和「载入更多」都是现成的，换个地址就能用，不必为在线标签再写一套。
     """
-    query = str(args.get("q") or "").strip().casefold()
     include_types = str(args.get("types") or "") == "all"
     wanted_type = str(args.get("type") or "").casefold()
     if wanted_type not in {"general", "artist", "character", "copyright", "metadata"}:
         wanted_type = ""
-    try:
-        limit = max(1, min(int(args.get("limit") or 180), 2000))
-    except (TypeError, ValueError):
-        limit = 180
-    try:
-        offset = max(0, int(args.get("offset") or 0))
-    except (TypeError, ValueError):
-        offset = 0
-    rows = _online_tag_rows(contract, include_types)
-    categories: dict[str, int] = {}
-    for row in rows:
-        categories[row["cat"]] = categories.get(row["cat"], 0) + 1
-    rows = [row for row in rows
-            if (not wanted_type or row["cat"] == wanted_type)
-            and (not query or any(query in word.casefold() for word in [row['k'], *row.get('aliases', [])]))]
-    _sort_index_rows(rows, args.get("sort"))
-    return {"kind": "tags", "scope": "online",
-            "items": rows[offset:offset + limit],
-            "total": len(rows),
-            "has_more": offset + limit < len(rows),
-            "categories": categories}
+    roster = _online_tag_rows(contract, include_types)
+    page, total, more, categories = _online_page(roster, args, 180, wanted_type)
+    return {'kind': 'tags', 'scope': 'online', 'items': page, 'total': total,
+            'has_more': more, 'categories': categories}
 
 
-def _online_tag_rows(contract, include_types: bool) -> list[dict]:
+def _online_tag_rows(contract, include_types: bool) -> _OnlineRoster:
     """整份在线标签词表，还没按搜索、类型和分页切。
 
     要把全部关注条目（生产约 1.8 万条）过一遍再算筛选条，一次 3 秒上下，带类型的 4.5 秒；
     原先每次搜索、翻页、「载入更多」都重算一遍。账本相关的表与题材头像目录不变就一直用同一份。
     """
-    if not include_types:
-        facets = _browse_facets(contract, None)
-        return [{"k": tag, "n": count, "cat": "general"} for tag, count in facets["tags"]]
-
     def build():
         from .library_favorites import online_tag_ids
+        if not include_types:
+            facets = _browse_facets(contract, None)
+            return _online_roster([{"k": tag, "n": count, "cat": "general"} for tag, count in facets["tags"]])
         with contract.database.read_connection() as connection:
             items = _browsable_items(contract, None)
             favorites = online_tag_ids(connection)
-            return [{**row, 'favorite': row['id'] in favorites}
-                    for row in _visible_online_tag_rows(_store(contract, connection), items, OnlineTagPolicy(connection))]
-    return contract.cached_until_changed("follow-tags:typed", build, tables=FOLLOW_GROUP_TABLES)
+            rows = _visible_online_tag_rows(_store(contract, connection), items, OnlineTagPolicy(connection))
+            return _online_roster([{**row, 'favorite': row['id'] in favorites} for row in rows])
+    key = "follow-tags:typed" if include_types else "follow-tags:general"
+    return contract.cached_until_changed(key, build, tables=FOLLOW_GROUP_TABLES)
 
 
 def _visible_online_tag_rows(store, items, policy):
@@ -1585,20 +1640,12 @@ def q_follow_authors(contract, args) -> dict:
     数，用户看到的是两个都对、却对不上的数字。
     头像给的是来源那两条地址，官方优先、归档兜底，跟关注页作者行完全一样。
     """
-    query = str(args.get("q") or "").strip().casefold()
-    try:
-        limit = max(1, min(int(args.get("limit") or 120), 2000))
-    except (TypeError, ValueError):
-        limit = 120
-    try:
-        offset = max(0, int(args.get("offset") or 0))
-    except (TypeError, ValueError):
-        offset = 0
-    rows = [row for row in contract.cached_until_changed(
-        "follow-authors", lambda: _follow_author_rows(contract), tables=FOLLOW_GROUP_TABLES)
-            if not query or query in row["k"].casefold()]
-    _sort_index_rows(rows, args.get("sort"))
-    page = [dict(row) for row in rows[offset:offset + limit]]
+    roster = contract.cached_until_changed(
+        "follow-authors", lambda: _online_roster(_follow_author_rows(contract)), tables=FOLLOW_GROUP_TABLES)
+    selection, total, more, _ = _online_page(roster, args, 120)
+    page = [dict(row) for row in selection]
+    for row in page:
+        row.pop('_names', None)
     portraits = _author_portraits(contract, {row['entity_id']: row['k'] for row in page if row['entity_id']})
     for row in page:
         row['author_entity'] = portraits.get(row['entity_id'])
@@ -1608,8 +1655,8 @@ def q_follow_authors(contract, args) -> dict:
         row['avatar_fallback'] = urls[1] if len(urls) > 1 else ''
     return {"kind": "performers", "scope": "online",
             "items": page,
-            "total": len(rows),
-            "has_more": offset + limit < len(rows)}
+            "total": total,
+            "has_more": more}
 
 
 def _follow_author_rows(contract) -> list[dict]:
@@ -1621,6 +1668,7 @@ def _follow_author_rows(contract) -> list[dict]:
         alias_map, aliases = store.author_aliases()
         canonical = {f"name:{row['canonical_key']}": str(row["canonical_name"] or "")
                      for row in aliases}
+        variants = _name_variants(source_rows, alias_map, aliases)
         by_source = {int(row["id"]): row for row in source_rows}
         items = _browsable_items(contract, None)
         counts: dict[str, int] = {}
@@ -1636,7 +1684,7 @@ def _follow_author_rows(contract) -> list[dict]:
         grouped: dict[str, dict] = {}
         for row in source_rows:
             key = author_key(row, alias_map)
-            if not key or key not in counts:
+            if not row["enabled"] or key not in counts:
                 continue
             entry = grouped.setdefault(key, {"k": "", "key": key, "n": counts[key],
                                              "latest": latest.get(key, ""),
@@ -1665,6 +1713,7 @@ def _follow_author_rows(contract) -> list[dict]:
         for key, entry in grouped.items():
             entry["held_by"] = held_names.get(held.get(key, 0), "")
             entry["k"] = author_name(entry.pop("_rows"), key, canonical)
+            entry['_names'] = variants.get(key, ())
             if entry["avatar_fallback"] == entry["avatar"]:
                 entry["avatar_fallback"] = ""
             if not entry["avatar"]:
@@ -1768,7 +1817,7 @@ def _followed_names(rows, alias_groups) -> dict[str, str]:
 
     for row in rows:
         add(row["entity_name"])
-        add(author_display_name(row))
+        add(author_display_text(row["label"] or row["ref"], provider=row["provider"]))
         for link in source_metadata(row).get("official_links") or ():
             if isinstance(link, dict):
                 add(link.get("handle"))
@@ -1798,7 +1847,7 @@ def q_follow_suggest(contract, q: str, limit: int = MAX_SUGGESTIONS,
     if not query:
         return {"q": str(q or "").strip(), "groups": []}
     per_group = max(1, min(int(limit), MAX_SUGGESTIONS * 2))
-    folded = query.casefold()
+    folded = _online_key(query)
     with contract.database.read_connection() as connection:
         store = _store(contract, connection)
         _alias_map, alias_groups = store.author_aliases()
@@ -1811,10 +1860,14 @@ def q_follow_suggest(contract, q: str, limit: int = MAX_SUGGESTIONS,
                 for name in (row["entity_name"], author_display_name(row)):
                     if name:
                         avatars.setdefault(name.casefold(), url)
-    followed = [text for key, text in sorted(
-        ((key, text) for key, text in known.items() if folded in key),
-        key=lambda pair: (not pair[0].startswith(folded), len(pair[1]), pair[0]),
-    )][:per_group]
+    candidates = list(known.values())
+    terms = [(_online_key(name), len(name)) for name in candidates]
+    if module := native_stream.extension():
+        order = module.follow_suggestions(terms, folded, per_group)
+    else:
+        order = sorted((i for i, (key, _) in enumerate(terms) if folded in key),
+                       key=lambda i: (not terms[i][0].startswith(folded), terms[i][1], terms[i][0]))[:per_group]
+    followed = [candidates[index] for index in order]
     buckets = {
         "followed": [{"value": text, "n": 0, "matched": "", "avatar_url": avatars.get(text.casefold())}
                      for text in followed],
@@ -2205,10 +2258,12 @@ def w_follow_tag(contract, body) -> dict:
     """在线条目的用户标签写入本机设置，返回当前条目投影。"""
     from .online_tag_management import write_item_tag
     with contract.write_transaction() as connection:
-        item = _store(contract, connection).item(int(body['id']))
-        enabled = {row['id'] for row in _store(contract, connection).sources() if row['enabled']}
-        if item is None or item.source_id not in enabled or _excluded_item(item):
+        item = _store(contract, connection).item(_post_id(body.get('id')))
+        if item is None or _excluded_item(item) or not connection.execute(
+                'SELECT 1 FROM follow_source WHERE id=? AND enabled=1', (item.source_id,)).fetchone():
             raise UserValueError('api.follow.itemMissing')
+        if 'entry_key' in body and _entry_key(item.provider, item.ref, item.external_id) != body['entry_key']:
+            raise UserValueError('api.follow.mediaChanged', status_code=409)
         write_item_tag(connection, item, body)
     contract.cache_bust()
     page = q_follow(contract, {'item': item.id})

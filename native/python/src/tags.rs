@@ -2,6 +2,17 @@ use peach_edit::tags::{self, Filter, OnlineTag, Tag};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::collections::BTreeMap;
 
+#[pyfunction]
+pub fn follow_item_labels(
+    added: Vec<(String, String)>,
+    removed: Vec<(String, String)>,
+    key: &str,
+    name: String,
+    action: &str,
+) -> PyResult<(Vec<String>, Vec<String>)> {
+    tags::item_labels(added, removed, key, name, action).map_err(PyValueError::new_err)
+}
+
 type Row = (
     String,
     String,
@@ -15,39 +26,60 @@ type Row = (
 );
 type Sort = (String, String, String, bool, String, usize, usize);
 
+#[pyclass(frozen, module = "_peach_native")]
+pub struct FollowRoster(Vec<Tag>);
+
 #[pyfunction]
-pub fn edit_tag_page(py: Python<'_>, rows: Vec<Row>, filter: Sort) -> tags::Page {
-    py.detach(move || {
-        let (state, query, category, cloud, order, offset, limit) = filter;
-        let rows: Vec<_> = rows
-            .into_iter()
-            .map(
-                |(name, folded, key, id, category, uses, hidden, blocked, aliases)| Tag {
-                    name,
-                    folded,
-                    key,
-                    id,
-                    category,
-                    uses,
-                    hidden,
-                    blocked,
-                    aliases,
-                },
-            )
-            .collect();
-        tags::page(
-            &rows,
-            Filter {
-                state: &state,
-                query: &query,
-                category: &category,
-                cloud,
-                order: &order,
-                offset,
-                limit,
+pub fn follow_roster(py: Python<'_>, rows: Vec<Row>) -> FollowRoster {
+    py.detach(move || FollowRoster(prepare(rows)))
+}
+
+fn prepare(rows: Vec<Row>) -> Vec<Tag> {
+    rows.into_iter()
+        .map(
+            |(name, folded, key, id, category, uses, hidden, blocked, aliases)| Tag {
+                name,
+                folded,
+                key,
+                id,
+                category,
+                uses,
+                hidden,
+                blocked,
+                aliases,
             },
         )
-    })
+        .collect()
+}
+
+fn page(rows: &[Tag], filter: Sort) -> tags::Page {
+    let (state, query, category, cloud, order, offset, limit) = filter;
+    tags::page(
+        rows,
+        Filter {
+            state: &state,
+            query: &query,
+            category: &category,
+            cloud,
+            order: &order,
+            offset,
+            limit,
+        },
+    )
+}
+
+#[pyfunction]
+pub fn edit_tag_page(
+    py: Python<'_>,
+    rows: &Bound<'_, PyAny>,
+    filter: Sort,
+) -> PyResult<tags::Page> {
+    if let Ok(roster) = rows.cast::<FollowRoster>() {
+        let saved = &roster.get().0;
+        return Ok(py.detach(move || page(saved, filter)));
+    }
+    let rows = rows.extract::<Vec<Row>>()?;
+    Ok(py.detach(move || page(&prepare(rows), filter)))
 }
 
 #[pyfunction]
