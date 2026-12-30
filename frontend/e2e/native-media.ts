@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'download-account' ? '/settings/downloads'
   : action === 'download-landing' ? '/jav?tab=wants'
   : action === 'download-settings' ? '/settings/downloads'
   : action === 'download-tasks' ? '/jav?tab=wants'
@@ -115,6 +116,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'download-account') {
+    await verifyAccountControls();
   } else if (action === 'download-landing') {
     await verifyLanding();
   } else if (action === 'download-settings') {
@@ -536,6 +539,57 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifyAccountControls(){
+  const origin=new URL(page.url()).origin;
+  const path='/api/configuration/downloads/pikpak';
+  const read=async()=>{
+    const result=await page.request.get(origin+path+'/browser-login');
+    assert.equal(result.status(),200);
+    return result.json();
+  };
+  const form=page.locator('form').filter({has:page.locator('[data-settings-field="username"]')}).first();
+  const click=async(name:string,suffix:string)=>{
+    const [reply]=await Promise.all([
+      page.waitForResponse(r=>new URL(r.url()).pathname===path+'/'+suffix&&r.request().method()==='POST'),
+      form.getByRole('button',{name,exact:true}).click(),
+    ]);
+    assert.equal(reply.status(),200);
+    const data=await reply.json();
+    assert.equal(JSON.stringify(data).includes('offline-form-only'),false);
+    return data;
+  };
+  await form.waitFor();
+  const start=await click('用浏览器登录','browser-login');
+  assert.equal(start.pikpak_browser.state,'waiting');
+  assert.equal(await form.getByRole('button',{name:'登录',exact:true}).isDisabled(),true);
+  assert.equal((await read()).pikpak_browser.state,'waiting');
+  await page.reload();
+  await form.getByRole('button',{name:'取消',exact:true}).waitFor();
+  await page.screenshot({path:join(artifacts,'account-wait.png')});
+  const observed=page.waitForRequest(req=>new URL(req.url()).pathname===path+'/browser-login/cancel'&&req.method()==='POST');
+  const stop=await click('取消','browser-login/cancel');
+  assert.match(start.pikpak_browser.request_id,/^[a-f0-9]{32}$/);
+  assert.equal((await observed).postDataJSON().request_id,start.pikpak_browser.request_id);
+  assert.equal(stop.pikpak_browser.state,'cancelled');
+  await form.getByRole('button',{name:'用浏览器登录',exact:true}).waitFor();
+  await form.locator('[data-settings-field="username"] input').fill('Lake Example');
+  await form.locator('[data-settings-field="password"] input').fill('offline-form-only');
+  const confirmed=await click('登录','login');
+  assert.equal(confirmed.ok,true);
+  await page.getByRole('button',{name:'登出',exact:true}).waitFor();
+  assert.equal((await read()).pikpak.logged_in,true);
+  const [exit]=await Promise.all([
+    page.waitForResponse(r=>new URL(r.url()).pathname===path+'/logout'&&r.request().method()==='POST'),
+    page.getByRole('button',{name:'登出',exact:true}).click(),
+  ]);
+  assert.equal(exit.status(),200);
+  await form.waitFor();
+  assert.equal((await read()).pikpak.logged_in,false);
+  assert.equal(await form.locator('[data-settings-field="username"] input').inputValue(),'');
+  assert.equal(await form.locator('[data-settings-field="password"] input').inputValue(),'');
+  await page.screenshot({path:join(artifacts,'account-exit.png')});
 }
 
 async function verifyLanding() {

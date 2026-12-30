@@ -1,7 +1,7 @@
 (function() {
 	try {
 		var e = typeof globalThis < "u" ? globalThis : typeof window < "u" ? window : typeof global < "u" ? global : typeof self < "u" ? self : {}, t = new e.Error().stack;
-		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "f11791e2-0d8a-40ee-9221-2a169284be08", e._sentryDebugIdIdentifier = "sentry-dbid-f11791e2-0d8a-40ee-9221-2a169284be08");
+		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "9c4e8272-f387-4b55-ac8a-d279ffccb086", e._sentryDebugIdIdentifier = "sentry-dbid-9c4e8272-f387-4b55-ac8a-d279ffccb086");
 	} catch {}
 })();
 import { $03e8ab2d84d7657a$export$4338b53315abf666 as e, $0c4a58759813079a$export$4e328f61c538687f as t, $121970af65029459$export$f8aeda7b10753fa1 as n, $12a3c853105e5a70$export$ad991b66133851cf as r, $191c9b6d48a0a4e2$export$294aa081a6c6f55d as i, $1dfb119a85e764e5$export$cc77c4ff7e8673c5 as a, $1f3c3b1a70cec653$export$ff05c3ac10437e03 as o, $23f2114a1b82827e$export$4282f70798064fe0 as s, $23f2114a1b82827e$export$cd4e5573fbe2b576 as c, $23f2114a1b82827e$export$e58f029f0fbfdb29 as l, $2aaf608024c21ca1$export$680ea196effce5f as u, $2aaf608024c21ca1$export$99faa760c7908e4f as d, $2add3ce32c6007eb$export$fedb369cb70207f1 as f, $2c9edc598a03d523$export$420e68273165f4ec as p, $2eb8e6d23f3d0cb0$export$43bb16f9c6d9e3f7 as m, $2ec61d1d4f780267$export$a8a3e93435678ff9 as h, $3274bf1495747a7b$export$5add1d006293d136 as g, $3578607fe3d4b096$export$cfa2225e87938781 as _, $390e54f620492c70$export$f680877a34711e37 as v, $3a442827418ebe87$export$eb2fcfdbd7ba97d4 as y, $3a442827418ebe87$export$f9c6924e160136d1 as b, $3e6197669829fe11$export$40bfa8c7b0832715 as x, $41fb335299a4a39e$export$37fb8590cf2c088c as S, $41fb335299a4a39e$export$f5b8910cec6cf069 as C, $43a3b93638fe5db9$export$75b6ee27786ba447 as w, $51a3e22a5186a962$export$c826860796309d1b as T, $535772f9d2c1f38d$export$2d6ec8fc375ceafa as E, $535772f9d2c1f38d$export$c5251b9e124bf29 as D, $542a13ca2fa5b484$export$5b6b19405a83ff9d as O, $58246871e4652552$export$c9698ec7f05a07e1 as k, $600b3cf69ae46262$export$90fc3a17d93f704c as A, $60f33508b4cd9d3b$export$85fd5fdf27bacc79 as ee, $7230ffa83bc0c2cf$export$2881499e37b75b9a as te, $7230ffa83bc0c2cf$export$29f1550f4b0d4415 as ne, $7230ffa83bc0c2cf$export$4d86445c2cf5e3 as re, $7230ffa83bc0c2cf$export$9d4c57ee4c6ffdd8 as ie, $7230ffa83bc0c2cf$export$df3a06d6289f983e as ae, $7230ffa83bc0c2cf$export$ef03459518577ad4 as j, $7230ffa83bc0c2cf$export$fabf2dc03a41866e as oe, $72abaeab4d80592f$export$78efe591171d7d45 as se, $757ec6630f26125c$export$e908e06f4b8e3402 as ce, $8296dad1a4c5e0dc$export$8f71654801c2f7cd as le, $84102b64e5ca022f$export$dd0bbc9b26defe37 as ue, $860f7da480e22816$export$b8473d3665f3a75a as de, $8e9d2fae0ecb9001$export$457c3d6518dd4c6f as M, $93635573935797de$export$80ee6245ec4f29ec as fe, $a747a10fe70a57da$export$c17fa47878dc55b6 as pe, $ad063034c8620db8$export$461939dd4422153 as me, $ad063034c8620db8$export$aa8b41735afcabd2 as he, $ad063034c8620db8$export$d0bdf45af03a6ea3 as ge, $ad063034c8620db8$export$dbc69fd56b53d5e as _e, $b27c684a33948c64$export$2f817fcdc4b89ae0 as ve, $bbaa08b3cd72f041$export$9d1611c77c2fe928 as ye, $c4867b2f328c2698$export$e5c5a5f917a5871c as be, $cdaed739b1139372$export$c24727297075ec6a as xe, $cf2482eff2eeeec2$export$87b761675e8eaa10 as Se, $cf2482eff2eeeec2$export$f12b703ca79dfbb1 as Ce, $d07e34cce18680fd$export$84c95a83c799e074 as we, $d07e34cce18680fd$export$93522d1a439f3617 as Te, $d07e34cce18680fd$export$b21e0b124e224484 as Ee, $d07e34cce18680fd$export$b4a036af3fc0b032 as De, $d07e34cce18680fd$export$d33f79e3ffc3dc83 as Oe, $d27d541f9569d26d$export$45712eceda6fad21 as ke, $e8ac3c3f5d4bae7f$export$d6875122194c7b44 as Ae, $e969f22b6713ca4a$export$ae780daf29e6d456 as je, $ea3928288112382f$export$439d29a4e110a164 as Me, $eb76cf4feb040f77$export$cd11ab140839f11d as Ne, $ef182bb9912241d8$export$3274cf84b703fff as Pe, $efe09c6d1c304b50$export$9afb8bc826b033ea as Fe, $f2ff30fde7b014be$export$3ddf2d174ce01153 as Ie, $fd2148440a13ec26$export$fc1a364ae1f3ff10 as Le, $fe21c36db05242bb$export$a98f0dcb43a68a25 as Re, $fe21c36db05242bb$export$d7b12c4107be0d61 as ze, ACCENTS as Be, AILibrarySettings as Ve, ActionSpinner as He, ActivityStatus as Ue, AnimatedItems as We, AnimatedNumber as Ge, ApiError as Ke, Button as N, ButtonLink as qe, CLOUD_LOCATIONS as Je, CLOUD_PROXY_HELP as Ye, CONFIGURATION_KEY as Xe, CONFIGURATION_SECTIONS as Ze, CONFIGURATION_URL as Qe, CREDENTIAL_STATE as $e, Cell as et, ChartBackground as tt, ChartContainer as nt, ChartLegend as rt, ChartLegendContent as it, ChartTip as at, ChartTooltip as ot, ChartTooltipContent as st, Checkbox as ct, Chip as lt, CodeBlock as ut, CommandBlock as dt, CommandSteps as ft, ConfigurationChoice as pt, ConfigurationInput as mt, ConfigurationNumber as ht, Curve as gt, DATA_ITEM_GRAPHICAL_ITEM_ID_ATTRIBUTE_NAME as _t, DATA_ITEM_INDEX_ATTRIBUTE_NAME as vt, DataLabelColorsContextProvider as yt, DataLabelThemeContextProvider as bt, DefaultZIndexes as xt, DeleteIcon as St, Disclosure as Ct, EDITION_TONE as wt, ENTRY_LINKS_HELP as Tt, ENTRY_LINKS_HINT as Et, EmptyState as Dt, ErrorText as P, Eu as Ot, EvilBarChart as kt, ExternalLink as At, FOLLOW_CREDENTIALS_KEY as jt, FOLLOW_CREDENTIALS_KEY$1 as Mt, FOLLOW_INITIAL_RANGE_OPTIONS as Nt, Fact as F, FactList as Pt, FieldErrorText as Ft, FieldLabel as It, FillObjectDefinition as Lt, Footer as I, Help as L, HintText as Rt, Input as R, L1 as zt, LIBRARY_FOLDER_HELP as Bt, LIBRARY_PROCESSING_KEY as Vt, Label as Ht, LabelList as Ut, LabelListFromLabelProp as Wt, Layer as Gt, LinkButton as Kt, LoadingIndicator as qt, MEDIA_PROCESSING_KEY as Jt, MEDIA_PROCESSING_URL as Yt, MEDIA_SOURCE_ICONS as Xt, MENU_POPOVER_SURFACE as Zt, NavigationOrderRows as Qt, Note as z, NumberSetting as $t, PICK_FOLDER_URL as en, POLICY_COLUMNS as tn, POLICY_COVER_NOTE as nn, POLICY_MATRIX as rn, POLICY_SUMMARY as an, PathLine as on, PolarLabelContextProvider as sn, PolarLabelListContextProvider as cn, ProcessingMode as ln, Progress as un, QueryErrorNote as dn, REPAIR_CENTER_PATH as fn, RegisterGraphicalItemId as pn, Rows as mn, SCHEDULES as hn, SCRAPING_KEY as gn, SCRAPING_SETTINGS_URL as _n, SEGMENT as vn, SEGMENTED_TRACK as yn, SETTINGS_KEY as bn, SETTINGS_URL as xn, Section as B, SectionSkeleton as Sn, SectionToc as Cn, Sector as wn, SegmentedControl as Tn, SegmentedControlItem as En, SegmentedRadioGroup as Dn, Select as On, Select$1 as kn, SelectItem as An, SelectItem$1 as jn, SetPolarGraphicalItem as Mn, SetPolarLegendPayload as Nn, SetTooltipEntrySettings as Pn, SettingsCard as Fn, SettingsRow as V, Shape as In, SiteLabel as Ln, SortableBoardTabs as Rn, SourceLabel as zn, SourceMark as Bn, Stack as H, StatusLabel as Vn, Switch as Hn, THUMBNAIL_JOBS_KEY as Un, TIP_SWATCH as Wn, TaskCenterLink as Gn, TaskProgress as Kn, Text as qn, Textarea as Jn, Uz as Yn, ZIndexLayer as Xn, __toESM as Zn, _p as Qn, activityKind as $n, adaptEventsOfChild as er, apiGet as U, apiSend as W, appSettingsStore as tr, applyLabelTheme as nr, arrayTooltipSearcher as rr, bodyFieldErrors as ir, busyProps as G, cardClass as ar, checkClientUpdates as or, cloudProxySkeleton as sr, clsx as cr, cn$1 as lr, codedText as ur, configurationDescriptionKey as dr, confirmModal as fr, createSelector as pr, credentialDone as mr, credentialsSkeleton as hr, cx as gr, d6 as _r, devicesSkeleton as vr, editionName as yr, errorMessage as K, fetchConfiguration as br, fetchCredentials as xr, fetchLibraryProcessing as Sr, fetchMediaProcessing as Cr, fetchSettings as wr, fetchSources as Tr, fetchThumbnailJobs as Er, filledShapeLabelColors as Dr, findAllByType as Or, fmtSize as kr, gB as Ar, get as jr, getActiveStyleOverrides as Mr, getClassNameFromUnknown as Nr, getColorGraphicalItems as Pr, getColorsCount as Fr, getEntryFillId as Ir, getFillUrl as Lr, getIndexedEntryFillObject as Rr, getMaxRadius as zr, getOwnStyles as Br, getPercentValue as Vr, getTooltipNameProp as Hr, getValueByDataKey as Ur, h8 as Wr, hasOwnColors as Gr, i2 as Kr, indexersSkeleton as qr, inputFieldClassName as Jr, interfaceLanguage as Yr, interpolate as Xr, isDataAttribute as Zr, isNumber as Qr, isSvgElementPropKey as $r, javBrowserSkeleton as ei, jobText as ti, joinList as ni, l1 as ri, ledgerBackupsSkeleton as ii, localizedFact as ai, matchAppend as oi, mathSign as si, momentText as ci, motion as li, overlayHost as ui, peachHistory$1 as di, pickServerFolder as fi, polarToCartesian as pi, pollUntil as mi, previewLibraryColor as hi, processingActive as gi, providerIcon as _i, queryClient as vi, randomId as yi, readEntryFill as bi, rememberShape as xi, rememberedShape as Si, repositoryDocument as Ci, require_jsx_runtime as wi, require_react as Ti, require_react_dom as Ei, resolveDefaultProps as Di, restartEffectText as Oi, saveCredential as ki, schedulePollInterval as Ai, sectionTitle as ji, selectActiveTooltipDataKey as Mi, selectActiveTooltipGraphicalItemId as Ni, selectActiveTooltipIndex as Pi, selectChartDataAndAlwaysIgnoreIndexes as Fi, selectChartOffsetInternal as Ii, serverLabel as q, serverLabelList as Li, serverText as Ri, settingsPath as zi, shellNavigate as Bi, sourceDefaultCost as Vi, splitFill as Hi, stageText as Ui, svgPropertiesNoEvents as Wi, svgPropertiesNoEventsFromUnknown as Gi, t as J, t3 as Ki, tone as qi, translateWithNodes as Ji, useAction as Y, useAnimationCallbacks as Yi, useAppSelector as Xi, useBackwardsCompatibleTheme as Zi, useClientUpdates as Qi, useDataLabelThemeResolver as $i, useIndexedLabelThemeResolver as ea, useLibraryTints as ta, useMouseClickItemDispatch as na, useMouseEnterItemDispatch as ra, useMouseLeaveItemDispatch as ia, useMutation as aa, useOrderedLibraries as oa, usePolarChartLayout as sa, useQuery as X, useQueryClient as ca, useRunSchedule as la, useSaveSchedule as ua, useSaveSettings as da, useSaveThumbnailMode as fa, useThemeFillObjects as pa, we as ma, withoutColors as ha, writeClipboardText as ga, z3 as _a } from "./peach-app.js";
@@ -4482,7 +4482,9 @@ function Yl({ report: e, detected: t, suggested: n, create: r, creating: i }) {
 	});
 }
 function Xl({ state: e, settle: t, receipt: n, username: r, setUsername: i }) {
-	let [a, o] = (0, Z.useState)(""), s = gl(), [c, l] = (0, Z.useState)(!1), [u, d] = (0, Z.useState)(""), [f, p] = (0, Z.useState)(""), [m, h] = (0, Z.useState)(""), g = Y(), _ = e.pikpak, v = e.pikpak_browser, y = v.state === "waiting";
+	let [a, o] = (0, Z.useState)(""), s = gl(), [c, l] = (0, Z.useState)(!1), [u, d] = (0, Z.useState)(""), [f, p] = (0, Z.useState)(""), [m, h] = (0, Z.useState)(""), g = Y(), _ = e.pikpak, v = e.pikpak_browser, y = v.state === "waiting", b = () => {
+		i(""), o(""), l(!1), d(""), p(""), h("");
+	};
 	(0, Z.useEffect)(() => {
 		if (!y) return;
 		let e = new AbortController();
@@ -4492,38 +4494,38 @@ function Xl({ state: e, settle: t, receipt: n, username: r, setUsername: i }) {
 			limitMs: zl,
 			read: (e) => U(Ll, e),
 			apply: (e) => {
-				t(e), e.pikpak_browser.state === "done" ? n(J("settings:pikpakAccount.signedInReceipt")) : e.pikpak_browser.state !== "waiting" && h(ti(e.pikpak_browser));
+				t(e), e.pikpak_browser.state === "done" ? (b(), n(J("settings:pikpakAccount.signedInReceipt"))) : e.pikpak_browser.state !== "waiting" && h(ti(e.pikpak_browser));
 			},
 			done: (e) => e.pikpak_browser.state !== "waiting",
 			failed: (e) => p(K(e))
 		}), () => e.abort();
-	}, [y]);
-	let b = () => {
+	}, [y, v.request_id]);
+	let x = () => {
 		h(""), g.run("browser", (e) => W(Ll, {}, "POST", e), (e) => {
 			t(e), p("");
 		}, (e) => p(K(e)));
-	}, x = () => {
-		g.run("cancel", (e) => W(`${Ll}/cancel`, {}, "POST", e), (e) => {
+	}, S = () => {
+		g.run("cancel", (e) => W(`${Ll}/cancel`, { request_id: v.request_id }, "POST", e), (e) => {
 			t(e), p(""), h(ti(e.pikpak_browser));
 		}, (e) => p(K(e)));
-	}, S = (e) => {
-		if (e.preventDefault(), _.logged_in || (p(""), !s.check(e.currentTarget, {
+	}, C = (i) => {
+		if (i.preventDefault(), _.logged_in || y || g.busy || !e.available || (p(""), !s.check(i.currentTarget, {
 			username: r.trim() ? "" : J("settings:pikpakAccount.accountRequired"),
 			password: a ? "" : J("settings:pikpakAccount.passwordRequired")
 		}))) return;
-		let i = {
+		let o = {
 			username: r,
 			password: a,
 			remember: c
 		};
-		g.run("login", (e) => W(Fl, i, "POST", e), (e) => {
-			t(e.settings), p(""), e.ok ? (d(""), o(""), n(J("settings:pikpakAccount.signedInReceipt"))) : d(e.captcha_url ?? "");
+		g.run("login", (e) => W(Fl, o, "POST", e), (e) => {
+			t(e.settings), p(""), e.ok ? (b(), n(J("settings:pikpakAccount.signedInReceipt"))) : d(e.captcha_url ?? "");
 		}, (e) => p(K(e)));
-	}, C = () => {
+	}, w = () => {
 		g.run("logout", (e) => W(Il, {}, "POST", e), (e) => {
-			t(e), p(""), n(J("settings:pikpakAccount.signedOutReceipt"));
+			b(), t(e), n(J("settings:pikpakAccount.signedOutReceipt"));
 		}, (e) => p(K(e)));
-	}, w = /* @__PURE__ */ (0, $.jsxs)($.Fragment, { children: [
+	}, T = /* @__PURE__ */ (0, $.jsxs)($.Fragment, { children: [
 		/* @__PURE__ */ (0, $.jsx)(R, {
 			label: J("settings:shared.account"),
 			placeholder: J("settings:pikpakAccount.usernamePlaceholder"),
@@ -4572,21 +4574,21 @@ function Xl({ state: e, settle: t, receipt: n, username: r, setUsername: i }) {
 			}),
 			children: J("settings:pikpakAccount.captchaHelp")
 		}) : null
-	] }), T = /* @__PURE__ */ (0, $.jsx)(N, {
+	] }), E = /* @__PURE__ */ (0, $.jsx)(N, {
 		type: "submit",
 		variant: "primary",
-		disabled: !e.available || y,
+		disabled: !e.available || y || !!g.busy,
 		...G(g.busy === "login"),
 		children: J("settings:shared.signIn")
-	}), E = v.state === "timeout" || v.state === "failed";
+	}), D = v.state === "timeout" || v.state === "failed";
 	return /* @__PURE__ */ (0, $.jsxs)(B, {
 		guide: "pikpak",
 		title: J("settings:pikpakAccount.title"),
 		icon: /* @__PURE__ */ (0, $.jsx)(Bl, {}),
-		onSubmit: S,
+		onSubmit: C,
 		aside: /* @__PURE__ */ (0, $.jsx)(Vn, {
-			tone: _.logged_in ? "success" : y ? "progress" : E ? "error" : "neutral",
-			children: _.logged_in ? J("settings:pikpakAccount.signedIn") : J(y ? "settings:pikpakAccount.waiting" : E ? "settings:pikpakAccount.incomplete" : "settings:pikpakAccount.notSignedIn")
+			tone: _.logged_in ? "success" : y ? "progress" : D ? "error" : "neutral",
+			children: _.logged_in ? J("settings:pikpakAccount.signedIn") : J(y ? "settings:pikpakAccount.waiting" : D ? "settings:pikpakAccount.incomplete" : "settings:pikpakAccount.notSignedIn")
 		}),
 		children: [
 			_.logged_in ? /* @__PURE__ */ (0, $.jsxs)(Pt, { children: [/* @__PURE__ */ (0, $.jsx)(F, {
@@ -4598,10 +4600,10 @@ function Xl({ state: e, settle: t, receipt: n, username: r, setUsername: i }) {
 			}) : /* @__PURE__ */ (0, $.jsx)(F, {
 				term: J("settings:shared.password"),
 				children: _.remember ? J("settings:pikpakAccount.passwordSaved") : J("settings:pikpakAccount.passwordNotSaved")
-			})] }) : /* @__PURE__ */ (0, $.jsxs)(H, { children: [m ? E ? /* @__PURE__ */ (0, $.jsx)(P, { children: m }) : /* @__PURE__ */ (0, $.jsx)(L, {
+			})] }) : /* @__PURE__ */ (0, $.jsxs)(H, { children: [m ? D ? /* @__PURE__ */ (0, $.jsx)(P, { children: m }) : /* @__PURE__ */ (0, $.jsx)(L, {
 				role: "status",
 				children: m
-			}) : null, w] }),
+			}) : null, T] }),
 			f || g.error ? /* @__PURE__ */ (0, $.jsx)(H, {
 				divided: !0,
 				children: /* @__PURE__ */ (0, $.jsx)(P, { children: f || g.error })
@@ -4613,24 +4615,25 @@ function Xl({ state: e, settle: t, receipt: n, username: r, setUsername: i }) {
 				}) : null,
 				children: _.logged_in ? /* @__PURE__ */ (0, $.jsx)(N, {
 					variant: "secondary",
-					onClick: C,
+					onClick: w,
 					disabled: !e.available,
 					...G(g.busy === "logout"),
 					children: J("settings:shared.signOut")
 				}) : /* @__PURE__ */ (0, $.jsxs)($.Fragment, { children: [v.available ? y ? /* @__PURE__ */ (0, $.jsx)(N, {
 					variant: "secondary",
 					type: "button",
-					onClick: x,
+					onClick: S,
+					disabled: !e.available || !!g.busy,
 					...G(g.busy === "cancel"),
 					children: J("settings:shared.cancel")
 				}) : /* @__PURE__ */ (0, $.jsx)(N, {
 					variant: "secondary",
 					type: "button",
-					onClick: b,
-					disabled: !e.available,
+					onClick: x,
+					disabled: !e.available || !!g.busy,
 					...G(g.busy === "browser"),
 					children: J("settings:pikpakAccount.browserSignIn")
-				}) : null, T] })
+				}) : null, E] })
 			})
 		]
 	});
@@ -10992,4 +10995,4 @@ function Dm({ data: e, receipt: t, reopenTutorial: n, section: r, diagnostics: i
 }
 export { Cm as ConfigurationPage };
 
-//# debugId=f11791e2-0d8a-40ee-9221-2a169284be08
+//# debugId=9c4e8272-f387-4b55-ac8a-d279ffccb086

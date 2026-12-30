@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod account;
 mod avatarpick;
 mod bindings;
 mod catalog;
@@ -349,6 +350,8 @@ type EncodedCover = (Vec<u8>, (u32, u32));
 mod _peach_native {
     #[pymodule_export]
     use super::CaptionRules;
+    #[pymodule_export]
+    use super::account::account_action;
     #[pymodule_export]
     use super::avatarpick::alias_plan;
     #[pymodule_export]

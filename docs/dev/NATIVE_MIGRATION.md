@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:5ef35ca82186 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:5eeeef1e5704 -->
 
 # Peach Native migration matrix
 
@@ -41,7 +41,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Original UI verified |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Original UI verified |
-| 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Resource search, channels, tasks and post-processing verified in the original UI (16/21) |
+| 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Original UI verified |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
 | 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Pending analysis |
 | 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Pending analysis |
@@ -383,3 +383,11 @@ The task page keeps the existing download APIs. A qBittorrent response must iden
 Rust ranks videos using existing codes, filename evidence, promotional markers, duration, frame size and file size. A larger video cannot displace a matching one if its code conflicts. A retry retains a moved main video and leaves unrelated files in its former directory alone. The write transaction checks the current task, asset and manual code. After cancellation, editing or ledger restoration, a stale run cannot bind an asset, schedule a retry or overwrite the final state. A failed job can still resume. Python handles channel requests, directory mapping, some title matching, transactions and post-processing dispatch.
 
 `test_native_download_landing` exercises two simulated reports from the original tasks page. Only the matching task links to the existing sample and reaches post-processing. No transfer or asset path change is required. Restoring the previous service and extension preserves existing records.
+
+## Wait, cancel and sign out of a download account
+
+The download settings page retains five actions under `/api/configuration/downloads/pikpak`. Users can confirm a form, sign out, open a window, read its status or cancel it. Read-only devices cannot submit changes. A waiting window opens only once and can be cancelled after reloading. New pages send a request identifier so an older action cannot cancel a later interaction. A late form response cannot persist changes or wake a job after sign-out or shutdown.
+
+Rust chooses whether to start, reuse, reject or cancel an operation from its action and lifecycle flags. The original page clears completed inputs. Python manages permission checks, user confirmation, provider calls, local storage and shutdown. Older clients that omit a request identifier remain compatible.
+
+`test_native_download_account` uses an in-memory form and simulated window. Together with indexer, download, configuration and post-processing tests, it covers all 21 download endpoints from the original UI or its loopback requests. Verification used no live accounts, provider login, media transfer or asset path edits. Returning to the previous service, extension and UI retains existing settings. It does not restore cleared entries.

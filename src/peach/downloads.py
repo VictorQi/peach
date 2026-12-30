@@ -1314,6 +1314,8 @@ class DownloadService:
         self.channel_catalog = channel_catalog
         self.config = self.settings.load()
         self._settings_lock = threading.RLock()
+        self._account_request: object | None = None
+        self._account_window: str | None = None
         #: 按 provider 记最近一次渠道级失败（`CHANNEL_FAILURES`），这个渠道下一次提交成功时撤掉。
         #: 只放在内存里：重启后第一次提交自然会再试一次。
         self._channel_alerts: dict[str, dict] = {}
@@ -1634,6 +1636,12 @@ class DownloadService:
         thread, self._thread = self._thread, None
         self._stop.set()
         self._wake.set()
+        with self._settings_lock:
+            self._account_request = None
+            self._account_window = None
+        close = getattr(getattr(self, "pikpak_browser", None), "close", None)
+        if close:
+            close()
         if thread is not None:
             thread.join(timeout=5)
 

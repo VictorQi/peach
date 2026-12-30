@@ -1388,6 +1388,9 @@
       "settingsNotObject": "Settings must be an object.",
       "writableDeviceOnly": "Cloud download is only available on a device that can change the database.",
       "settingsChanged": "Download settings have changed. Refresh the page before saving again.",
+      "accountFields": "Enter your account and password and choose whether to remember the password.",
+      "accountChanged": "This sign-in request has changed. Refresh the page to see its current status.",
+      "accountBusy": "A sign-in is already in progress. Finish or cancel it before trying again.",
       "browserLoginDisabled": "Browser sign-in isn't enabled."
     },
     "javDiscovery": {
