@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'feed-new' ? '/performers/Lake%20Studio'
   : action === 'feed-subscribe' ? '/subscriptions?tab=add'
   : action === 'feed-check' ? '/subscriptions?tab=list'
   : action === 'follow-save' ? '/posts/1'
@@ -110,6 +111,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'feed-new') {
+    await verifyNewTitles();
   } else if (action === 'feed-subscribe') {
     await verifySubscriptionSources();
   } else if (action === 'feed-check') {
@@ -521,6 +524,70 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifyNewTitles(){
+  const origin=new URL(page.url()).origin;
+  const card=(id:number)=>page.locator('[data-feed-new] [data-feed-id="'+id+'"]');
+  const list=async()=> {
+    const response=await page.request.get(origin+'/api/feeds/discoveries?entity=71');
+    assert.equal(response.status(),200);
+    return (await response.json()).items;
+  };
+  const apply=async(id:number,action:string)=>{
+    await card(id).hover();
+    const receipt=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/feeds/discovery'&&r.request().method()==='POST');
+    await card(id).locator('[data-feed-action="'+action+'"]').click();
+    const response=await receipt;
+    const body=response.request().postDataJSON();
+    assert.equal(body.action,action);
+    assert.deepEqual(body.ids,[id]);
+    const row=first.find((item:{id:number})=>item.id===id);
+    assert.match(row.entry_key,/^[a-f0-9]{64}$/);
+    assert.deepEqual(body.entries,{[id]:row.entry_key});
+    return response;
+  };
+  const first=await list();
+  assert.deepEqual(first.map((item:{code:string})=>item.code),['PCHX-312','PCHX-311','SSIS-950C']);
+  await card(1).waitFor();
+  assert.equal((await apply(1,'want')).status(),200);
+  await card(1).locator('[data-feed-action="unwant"]').waitFor();
+  assert.equal((await list()).find((r:{id:number})=>r.id===1).wanted,true);
+  await page.screenshot({path:join(artifacts,'new-titles.png')});
+  const mode=page.locator('#selectMode');
+  await mode.click();
+  for(const id of [2,3,1])await card(id).locator('.feednewopen').click();
+  const dock=page.locator('[aria-label="所选新作操作"]').first();
+  await dock.waitFor();
+  const event=()=>page.waitForResponse(r=>new URL(r.url()).pathname==='/api/feeds/discovery'&&r.request().method()==='POST');
+  const [batch]=await Promise.all([event(),dock.getByRole('button',{name:'加入想要',exact:true}).click()]);
+  const versions = {3:first[0].entry_key,2:first[1].entry_key};
+  assert.deepEqual(batch.request().postDataJSON(),{action:'want',ids:[3,2],entries:versions,only_new:true});
+  assert.deepEqual((await batch.json()).changed_ids,[3,2]);
+  assert.equal(batch.status(),200);
+  const [undo]=await Promise.all([event(),page.getByRole('button',{name:'撤销',exact:true}).last().click()]);
+  assert.deepEqual(undo.request().postDataJSON(),{action:'unwant',ids:[3,2],entries:versions,only_new:false});
+  assert.equal((await undo.json()).affected,2);
+  assert.equal(undo.status(),200);
+  if(await mode.getAttribute('aria-pressed')==='true')await mode.click();
+  await page.reload();
+  await card(2).waitFor();
+  assert.deepEqual((await list()).map((r:{wanted:boolean})=>r.wanted),[false,false,true]);
+  assert.equal((await apply(2,'read')).status(),200);
+  await page.locator('[data-feed-new] [data-feed-id="2"].isread').waitFor();
+  assert.equal((await apply(3,'ignore')).status(),200);
+  await card(3).waitFor({state:'detached'});
+  await page.reload();
+  await card(2).waitFor();
+  await card(1).locator('[data-feed-action="unwant"]').waitFor({state:'attached'});
+  assert.equal(await card(3).count(),0);
+  const stale=await page.request.post(origin+'/api/feeds/discovery',{headers:{Origin:origin},
+    data:{action:'ignore',ids:[2],entries:{2:first[0].entry_key}}});
+  assert.equal(stale.status(),409);
+  const remaining=await list();
+  assert.equal(remaining.length,2);
+  assert.equal(remaining.find((r:{id:number})=>r.id===2).read,true);
+  await page.screenshot({path:join(artifacts,'new-titles-reloaded.png')});
 }
 
 async function verifySubscriptionSources() {

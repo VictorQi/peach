@@ -28,6 +28,7 @@ import { useRectangleSelection } from '../components/rectangle-selection';
 import { SelectionDock } from '../components/selection-dock';
 import type { BulkAction } from '../components/bulk-action';
 import { applyFeedBatch } from './feed-new';
+import { errorMessage } from '../../api';
 
 const readSelectMode = () => selectMode;
 const mediaSelectionCount = () => selected.size + followSelected.size;
@@ -56,7 +57,7 @@ export function FeedNewRow({ feedNew, host, wire, act, settled, error, retry, de
   /** 拖动、滚轮，按设置接自动滚动。 */
   wire(row: Element | null): void;
   /** 卡上那三颗键的写操作。 */
-  act(feedId: number, action: string): Promise<void>;
+  act(feedId: number, action: string, entry?: string): Promise<void>;
   /** 有没有卡：画出来、或最后一张被收起时报一次。 */
   settled?(hasItems: boolean): void;
   deferred?: boolean;
@@ -71,6 +72,7 @@ export function FeedNewRow({ feedNew, host, wire, act, settled, error, retry, de
   const selecting = useSyncExternalStore(subscribeShell, readSelectMode);
   const mediaCount = useSyncExternalStore(subscribeShell, mediaSelectionCount);
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
+  const [failure, setFailure] = useState('');
   useEffect(() => {
     if (!selecting || mediaCount) setPicked(current => current.size ? new Set() : current);
   }, [selecting, mediaCount]);
@@ -163,7 +165,21 @@ export function FeedNewRow({ feedNew, host, wire, act, settled, error, retry, de
       await cover(button.dataset.code || '');
       return;
     }
-    await act(Number(card.dataset.feedId), action);
+    if (card.hasAttribute('aria-busy')) return;
+    const id = Number(card.dataset.feedId);
+    const entry = feedNew?.items.find(item => item.id === id)?.entry_key;
+    card.setAttribute('aria-busy', 'true');
+    setFailure('');
+    try {
+      if (entry) await act(id, action, entry);
+      else await act(id, action);
+    } catch (cause) {
+      if (box.current?.contains(card)) setFailure(errorMessage(cause));
+      return;
+    } finally {
+      card.removeAttribute('aria-busy');
+    }
+    if (!box.current?.contains(card)) return;
     if (action === 'want' || action === 'unwant') {
       // 想要是开关：同一颗键换成另一头，卡片不收起也不变淡。
       const wanted = action === 'want';
@@ -212,8 +228,9 @@ export function FeedNewRow({ feedNew, host, wire, act, settled, error, retry, de
       key, label, reversal: undo ? 'undo' : 'irreversible',
       confirm: ids => undo ? 'use-undo' : ({ title: label, body: t('shell:feedNew.ignoreSelectedConfirm', { count: ids.length }) }),
       run: async ids => {
-        changed = await applyFeedBatch(key, ids);
-        if (undo) return async () => { if (changed.length) await applyFeedBatch(undo, changed) };
+        const original = feedNew?.items;
+        changed = await applyFeedBatch(key, ids, original);
+        if (undo) return async () => { if (changed.length) await applyFeedBatch(undo, changed, original) };
       },
       receipt: ids => t('shell:feedNew.batchDone', { count: undo ? changed.length : ids.length }),
     };
@@ -236,7 +253,9 @@ export function FeedNewRow({ feedNew, host, wire, act, settled, error, retry, de
       {t('shell:feedNew.dmmUnreachable', { count: feedNew.coverNetwork })}
     </Note>
   </div> : null;
-  return html ? <>{network}<div className="peach-react" data-feed-cover-queue><CoverQueue scope={t('follow:newReleasesRow.coverQueueScope')} codes={queued} fetchOne={cover} /></div>
+  return html ? <>{network}
+    {failure ? <div className="peach-react" role="alert"><Note tone="error">{failure}</Note></div> : null}
+    <div className="peach-react" data-feed-cover-queue><CoverQueue scope={t('follow:newReleasesRow.coverQueueScope')} codes={queued} fetchOne={cover} /></div>
     {menu.menu}<div ref={box} data-feed-selection="" className="contents" {...rectangle}
     onClick={(event) => { void click(event) }} onContextMenu={context} onKeyDown={context} dangerouslySetInnerHTML={{ __html: html }} />
     {/* 浮条留在新作横排的样式范围内，由浏览器顶层定位。 */}

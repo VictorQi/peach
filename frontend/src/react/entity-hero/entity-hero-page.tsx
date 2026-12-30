@@ -159,7 +159,7 @@ export function EntityHeroPage({ kind, name, entity, feedNew, feedHost, feedErro
         actions={actions} receipt={helpers.receipt} close={() => setEditingProfile(null)} /> : null}
       {/* 新作那一行摆在壳留好的 `section.feednew[data-feed-new]` 里。 */}
       {feedHost ? createPortal(<FeedNewRow feedNew={feedNew} host={feedHost} wire={helpers.wireFeedRow}
-        act={(feedId, action) => actions.feedAction(feedId, action)} error={feedError} retry={retryFeed} />, feedHost) : null}
+        act={actions.feedAction} error={feedError} retry={retryFeed} />, feedHost) : null}
     </>
   );
 }

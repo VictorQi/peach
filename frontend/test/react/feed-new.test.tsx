@@ -87,6 +87,33 @@ it('新作右键识别想要开关和已读状态，打开菜单不执行写入'
   expect(read?.getAttribute('aria-disabled')).toBe('true');
 });
 
+it('服务端拒绝时保留原卡片，重复按键只提交一次并携带当前身份', async () => {
+  const host = document.createElement('section');
+  document.body.append(host);
+  const html = '<div class="feednewrow"><article data-feed-id="7"><button data-feed-action="want" aria-pressed="false">想要</button></article></div>';
+  const key = 'd'.repeat(64);
+  let refuse!: (error: Error) => void;
+  const waiting = new Promise<void>((_resolve, reject) => { refuse = reject });
+  const write = vi.fn().mockReturnValueOnce(waiting).mockResolvedValue(undefined);
+  const mounted = await mountRoot(<FeedNewRow host={host} feedNew={{ items: [{ id: 7, entry_key: key }], html }} wire={() => {}} act={write} />);
+  const button = mounted.host.querySelector<HTMLButtonElement>('[data-feed-action]')!;
+  await click(button);
+  await click(button);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write).toHaveBeenCalledWith(7, 'want', key);
+  expect(button.dataset.feedAction).toBe('want');
+  await act(async () => { refuse(new Error('这条新作已变化')) });
+  expect(mounted.host.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+  expect(mounted.host.querySelector('[data-feed-id]')?.hasAttribute('aria-busy')).toBe(false);
+  expect(mounted.host.querySelector('[data-feed-action]')).toBe(button);
+  expect(button.getAttribute('aria-pressed')).toBe('false');
+  expect(button.dataset.feedAction).toBe('want');
+  await click(button);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(button.getAttribute('aria-pressed')).toBe('true');
+  expect(mounted.host.querySelector('[role="alert"]')).toBeNull();
+});
+
 it('新作加入与取消想要均单击执行，取消后可重新加入', async () => {
   const host = document.createElement('section');
   document.body.append(host);
