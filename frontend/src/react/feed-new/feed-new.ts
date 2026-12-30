@@ -16,6 +16,7 @@ export interface FeedDiscoveries { items?: FeedNewItem[]; cover_network?: number
 
 /** 一行里的一部：判有没有、哪几部的封面还在排队（这一行的一键插队只管这几部）。 */
 export interface FeedNewItem {
+  entry_key?: string;
   id: number; code?: string; has_cover?: boolean; cover_url?: string | null; cover_state?: CoverState | null;
   performers?: string; performer_refs?: CastPerson[];
 }
@@ -63,14 +64,16 @@ export const feedNewOptions = (entityId: number, rowHtml: FeedRowHtml) => ({
   refetchInterval: feedNewInterval,
 });
 
-/** 卡上那三颗键（想要、不想看、标为已看过）。都是标记，写失败了卡片照样换样子：这一行下次取数时
- *  会按服务端的现状重排。 */
-export const postFeedAction = (feedId: number, action: string): Promise<void> =>
-  (api('/api/feeds/discovery', { method: 'POST', body: JSON.stringify({ action, ids: [feedId] }) }) as Promise<unknown>)
-    .then(() => undefined, () => undefined);
+/** 卡片等服务端确认再更新。版本来自用户操作时看到的作品。 */
+export async function postFeedAction(feedId: number, action: string, entry?: string): Promise<void> {
+  await apiSend('/api/feeds/discovery', { action, ids: [feedId], entries: entry ? { [feedId]: entry } : undefined });
+  if (action !== 'read') void invalidateWants();
+}
 
-export async function applyFeedBatch(action: string, ids: readonly number[]): Promise<number[]> {
-  const result = await apiSend<{ changed_ids?: number[] }>('/api/feeds/discovery', { action, ids, only_new: action === 'want' });
+export async function applyFeedBatch(action: string, ids: readonly number[], items?: FeedNewItem[]): Promise<number[]> {
+  const original = new Map(items?.map(item => [item.id, item.entry_key]));
+  const entries = ids.some(id => original.get(id)) ? Object.fromEntries(ids.map(id => [id, original.get(id)])) : undefined;
+  const result = await apiSend<{ changed_ids?: number[] }>('/api/feeds/discovery', { action, ids, entries, only_new: action === 'want' });
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: ['feed-new'] }),
     queryClient.invalidateQueries({ queryKey: ['jav-releases'] }),

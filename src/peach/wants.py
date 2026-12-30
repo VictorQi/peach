@@ -297,6 +297,37 @@ def _fill_snapshot(connection, want_id: int, values: dict, moment: str) -> None:
          moment, int(want_id)))
 
 
+def add_new_discoveries(connection, rows, known_keys):
+    """仅添加本次首次选中的作品，保留已想要或已忽略项的快照和人工选择。"""
+    options = {}
+    for row in rows:
+        if row['wanted'] is not None or row['ignored_at'] is not None:
+            continue
+        code = supplied_product(row['code'])
+        if not code:
+            raise UserValueError("errors.wants.codeUnrecognized", {"text": row['code']})
+        key = normalise_code_key(code)
+        if key in known_keys:
+            raise UserValueError("errors.wants.alreadyInLibrary", {"code": code})
+        options.setdefault(key, (int(row['id']), code, key))
+    if not options:
+        return []
+    payload = json.dumps(list(options.values()))
+    now = stamp()
+    if module := native_stream.extension():
+        written = module.feed_new_wants(connection, payload, now)
+    else:
+        written = {row[0] for row in connection.execute(
+            """WITH wanted(position,id,code,code_key) AS (
+ SELECT key,json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?1))
+ INSERT INTO want_item(code,code_key,origin,created_at,updated_at,
+ title,link,cover_url,release_date,studio,performers,scraped_at,scrape_error)
+ SELECT w.code,w.code_key,'feed',?2,?2,d.title,d.link,d.cover_url,d.release_date,d.studio,d.performers,d.scraped_at,d.scrape_error
+ FROM wanted w JOIN feed_discovery d ON d.id=w.id
+ WHERE d.ignored_at IS NULL AND NOT EXISTS (SELECT 1 FROM want_item prior WHERE prior.code_key=w.code_key)
+ ORDER BY w.position RETURNING code_key""", (payload, now))}
+    return [value[0] for key, value in options.items() if key in written]
+
 def add_feed(connection, discovery_id: int, *, now: str | None = None) -> dict:
     """Feed 卡上的「想要」：按壳的番号登记。"""
     found = connection.execute(

@@ -340,9 +340,12 @@ def _feed_current(connection, source):
 
 
 @contextmanager
-def _feed_writer(contract, source):
+def _feed_writer(contract, source=None):
+    """从核对身份起锁定这一轮写入。站点请求和后继任务在事务之外执行。"""
     with contract.database.write_transaction() as connection:
-        if not _feed_current(connection, source):
+        if not connection.in_transaction:
+            connection.execute("BEGIN IMMEDIATE")
+        if source is not None and not _feed_current(connection, source):
             raise _FeedChanged()
         yield connection
 
@@ -364,7 +367,7 @@ def _prepare_check(contract, body, job_id):
     previous = contract.feed_job.snapshot() or {}
     if 'source_ids' not in previous and _feed_scope(body) is None:
         # 订阅中的人后来刮到了 DMM 编号的，这一轮前补上她的 DMM 片单源（ADR-0135）。
-        with contract.database.write_transaction() as connection:
+        with _feed_writer(contract) as connection:
             feeds.sync_dmm_sources(connection)
     rows = _check_sources(contract, body, previous)
     versions = {str(row['id']): _feed_version(row) for row in rows}
@@ -460,7 +463,7 @@ def _defer_round(contract, pending, until: datetime, results: list) -> tuple[lis
     原因淹掉。本轮撞上 403 的那一行已经写了原因，就在它后面补一句顺延了几个；本轮一开始
     来源就在冷却（别的任务撞出来的），就用第一个源那一行说明，它的上次结论不改。
     """
-    with contract.database.write_transaction() as connection:
+    with _feed_writer(contract) as connection:
         pending = [row for row in pending if _feed_current(connection, row)]
         for row in pending:
             feeds.defer(connection, int(row["id"]), until)
@@ -605,7 +608,7 @@ def w_feed_source(contract, body) -> dict:
             if not isinstance(key, str) or len(key) != 64 or not isinstance(before, bool):
                 raise UserValueError("api.feeds.selectionChanged", status_code=409)
             guard = (key, before)
-        with contract.database.write_transaction() as connection:
+        with _feed_writer(contract) as connection:
             feeds.change_source(connection, source_id, enabled, guard)
         contract.cache_bust()
         if action == 'remove':
@@ -654,7 +657,7 @@ def _follow_entity(contract, body) -> dict:
     entity_id, enabled = body.get("entity_id"), body.get("enabled")
     if type(entity_id) is not int or not 0 < entity_id < 2**63 or not isinstance(enabled, bool):
         raise ValueError("entity_id must be an integer and enabled must be a boolean")
-    with contract.database.write_transaction() as connection:
+    with _feed_writer(contract) as connection:
         entity_id = entities.resolve_entity_id(connection, entity_id) or entity_id
         row = connection.execute(
             "SELECT canonical_name FROM entity WHERE id=? AND kind='performer'",
@@ -1104,7 +1107,7 @@ def _follow_by_name(contract, body, *, selected_only: bool = False) -> dict:
     ids, dmm_ids = _selected_follow_ids(body, selected_only)
     numbers = list(dict.fromkeys(dmm_ids))
     offered = _dmm_offered_ids(name, body.get("dmm_selection")) if numbers else set()
-    with contract.database.write_transaction() as connection:
+    with _feed_writer(contract) as connection:
         entity_id, canonical, created, owners = _validate_selection(connection, name, body, ids, numbers, offered)
         for provider, refs in (('javdb', ids), ('dmm', numbers)):
             for external in refs:
@@ -1183,7 +1186,7 @@ def _discovery_performers(connection, contract, rows, *, projected=False) -> dic
     from .web_jav_detail import discovery_cover_url, source_performer_refs, visible_actors
     names = {name.strip() for row in rows
              for name in re.split(r"[,，、;/]", row["performers"] or "") if name.strip()}
-    identities = {name: entities.resolve_entity(connection, "performer", name) for name in names}
+    identities = _new_people(connection, names)
     excluded = entities.male_performer_ids(connection)
     identities = {name: found for name, found in identities.items()
                   if found is None or found['id'] not in excluded}
@@ -1223,6 +1226,52 @@ def cover_state_fields(states: dict, code: str) -> dict:
     return feed_followup.cover_state_fields(states, code)
 
 
+def _new_page(connection, listed, entity_id, state, limit):
+    if module := native_stream.extension():
+        return module.feed_new_page(connection, state, len(listed) > len(LISTED), limit, entity_id)
+    where = list(listed)
+    params = []
+    if state != 'all':
+        where.append('d.ignored_at IS NOT NULL' if state == 'ignored' else 'd.ignored_at IS NULL')
+    if entity_id is not None:
+        where.append("EXISTS (SELECT 1 FROM feed_discovery_entity de"
+                     " WHERE de.discovery_id=d.id AND de.entity_id=?)")
+        params.append(entity_id)
+    return connection.execute(
+        "SELECT d.*, s.name AS source_name, s.kind AS source_kind"
+        " FROM feed_discovery d LEFT JOIN feed_source s ON s.id=d.source_id"
+        f" WHERE {' AND '.join(where)}"
+        " ORDER BY coalesce(d.release_date,d.discovered_at) DESC,d.id DESC LIMIT ?",
+        (*params, limit + 1)).fetchall()
+
+
+def _new_identity(row):
+    identity = (row['id'], row['code'], row['discovered_at'])
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def _new_people(connection, names):
+    if not names:
+        return {}
+    if module := native_stream.extension():
+        keys = [(name, entities.normalize_entity_name(name)) for name in sorted(names)]
+        resolved = module.feed_new_people(connection, json.dumps(keys, ensure_ascii=False))
+        identities = {name: None for name in names}
+        for name, key, canonical in resolved:
+            identities[name] = {'id': key, 'canonical_name': canonical}
+        return identities
+    return {name: entities.resolve_entity(connection, "performer", name) for name in names}
+
+
+def _new_limit(raw):
+    if type(raw) not in (int, str):
+        return DISCOVERY_LIMIT
+    try:
+        value = int(raw)
+    except ValueError:
+        return DISCOVERY_LIMIT
+    return min(value, 100) if value > 0 else DISCOVERY_LIMIT
+
 def q_feed_discoveries(contract, args) -> dict:
     """未入库的新作。`entity` 限定到某个人，`state` 切换忽略视图。
 
@@ -1230,29 +1279,14 @@ def q_feed_discoveries(contract, args) -> dict:
     """
     entity_id = args.get("entity")
     state = str(args.get("state") or "active")
-    try:
-        limit = min(int(args.get("limit") or DISCOVERY_LIMIT), 100)
-    except (TypeError, ValueError):
-        limit = DISCOVERY_LIMIT
-    where = []
-    params: list[object] = []
-    if state == "ignored":
-        where.append("d.ignored_at IS NOT NULL")
-    elif state != "all":
-        where.append("d.ignored_at IS NULL")
-    if entity_id:
-        where.append("EXISTS (SELECT 1 FROM feed_discovery_entity de"
-                     " WHERE de.discovery_id=d.id AND de.entity_id=?)")
-        with contract.database.read_connection() as connection:
-            params.append(entities.resolve_entity_id(connection, int(entity_id)) or int(entity_id))
+    limit = _new_limit(args.get('limit'))
     with contract.database.read_connection() as connection:
+        if entity_id is not None:
+            if type(entity_id) not in (int, str) or not re.fullmatch("[0-9]{1,19}", str(entity_id)) or not 0 < int(entity_id) < 2**63:
+                raise UserValueError("api.entityBatch.selectionInvalid")
+            entity_id = entities.resolve_entity_id(connection, int(entity_id)) or int(entity_id)
         listed = register_listed(contract, connection, filter_tags=True)
-        rows = [dict(row) for row in connection.execute(
-            "SELECT d.*, s.name AS source_name, s.kind AS source_kind"
-            " FROM feed_discovery d LEFT JOIN feed_source s ON s.id=d.source_id"
-            f" WHERE {' AND '.join((*listed, *where))}"
-            " ORDER BY COALESCE(d.release_date,d.discovered_at) DESC, d.id DESC"
-            " LIMIT ?", (*params, limit + 1)).fetchall()]
+        rows = [dict(row) for row in _new_page(connection, listed, entity_id, state, limit)]
         studios = {name: _studio_name(connection, name)
                    for name in {row["studio"] for row in rows[:limit]} if name}
         wanted = wants.wanted_keys(connection, (normalise_code_key(row["code"]) for row in rows[:limit]))
@@ -1267,7 +1301,7 @@ def q_feed_discoveries(contract, args) -> dict:
     # 还没有封面的那几部，封面格说清在等什么、为什么没有（`cover_states`）。
     states = feed_followup.cover_states(contract, rows[:limit])
     return {"ok": True, "more": more, "cover_network": cover_network, "items": [{
-        "id": int(row["id"]),
+        "id": int(row["id"]), "entry_key": _new_identity(row),
         "code": row["code"],
         "title": row["title"],
         "link": row["link"],
@@ -1325,55 +1359,71 @@ ACTIONS = {"read": ("read_at", True), "unread": ("read_at", False),
 WANT_ACTIONS = ("want", "unwant")
 
 
-def _unwant(connection, ids: list[int]) -> int:
-    marks = ",".join("?" for _ in ids)
-    codes = [row[0] for row in connection.execute(
-        f"SELECT code FROM feed_discovery WHERE id IN ({marks})", ids)]
-    return wants.drop_codes(connection, codes)
+def _selected_discoveries(connection, body):
+    raw = body.get('ids')
+    values = raw if isinstance(raw, list) else [raw]
+    if (not 0 < len(values) <= 1000 or not all(type(n) is int and 0 < n < 2**63 for n in values)
+            or 'only_new' in body and type(body['only_new']) is not bool):
+        raise UserValueError("api.entityBatch.selectionInvalid")
+    ids = list(dict.fromkeys(values))
+    selection = json.dumps(ids)
+    if module := native_stream.extension():
+        rows = module.feed_new_targets(connection, selection)
+    else:
+        rows = connection.execute("""SELECT d.id,d.code,d.discovered_at,d.ignored_at,w.id AS wanted
+ FROM json_each(?1) j JOIN feed_discovery d ON d.id=j.value
+ LEFT JOIN want_item w ON w.code_key=normalise_code_key(d.code)
+ ORDER BY j.key""", (selection,)).fetchall()
+    if len(rows) != len(ids):
+        raise UserValueError('api.feeds.selectionChanged', status_code=409)
+    if 'entries' in body:
+        expected = {str(row['id']): _new_identity(row) for row in rows}
+        if expected != body['entries']:
+            raise UserValueError('api.feeds.selectionChanged', status_code=409)
+    return rows
+
+
+def _mark_discoveries(connection, action, ids):
+    payload = json.dumps(ids)
+    moment = feeds.stamp()
+    if module := native_stream.extension():
+        changed = module.feed_new_mark(connection, payload, action, moment)
+    else:
+        column, setting = ACTIONS[action]
+        condition = 'IS NULL' if setting else 'IS NOT NULL'
+        changed = {row[0] for row in connection.execute(
+            f"UPDATE feed_discovery SET {column}=? WHERE id IN (SELECT value FROM json_each(?))"
+            f" AND {column} {condition} RETURNING id", (moment if setting else None, payload))}
+    return [key for key in ids if key in changed]
+
+
+def _want_discoveries(connection, rows, only_new):
+    if only_new:
+        selected = [row['code'] for row in rows if row['wanted'] is None and row['ignored_at'] is None]
+        known = feeds._library_code_keys(connection, selected)
+        return wants.add_new_discoveries(connection, rows, known)
+    return [row['id'] for row in rows if wants.add_feed(connection, row['id'])['created']]
 
 
 def w_feed_discovery(contract, body) -> dict:
-    """把一条或几条新作标成已读/未读、忽略/取消忽略、想要/取消想要。幂等。"""
+    """在同一事务核对整批身份后操作。只有确实发生的变更才参与撤销。"""
     action = str(body.get("action") or "")
     if action not in ACTIONS and action not in WANT_ACTIONS:
         raise ValueError(f"unknown feed discovery action: {action}")
-    raw = body.get("ids")
-    ids = [value for value in (raw if isinstance(raw, list) else [raw])
-           if type(value) is int]
-    if not ids:
-        raise ValueError("ids must be a nonempty list of feed discovery ids")
-    if action in WANT_ACTIONS:
-        with contract.database.write_transaction() as connection:
-            if action == "want":
-                if body.get("only_new") is True:
-                    marks = ",".join("?" for _ in ids)
-                    ids = [row[0] for row in connection.execute(
-                        f"SELECT d.id FROM feed_discovery d WHERE d.id IN ({marks}) AND d.ignored_at IS NULL "
-                        "AND NOT EXISTS (SELECT 1 FROM want_item w WHERE w.code_key=normalise_code_key(d.code))", ids)]
-                changed = [item for item in ids if wants.add_feed(connection, item)["created"]]
-                affected = len(changed)
-            else:
-                affected = _unwant(connection, ids)
-        contract.cache_bust()
-        if action == "want":
-            web_wants.start_scrape(contract)
-        return {"ok": True, "action": action, "affected": affected,
-                **({"changed_ids": changed} if action == "want" else {})}
-    column, setting = ACTIONS[action]
-    value = feeds.stamp() if setting else None
-    marks = ",".join("?" for _ in ids)
-    with contract.database.write_transaction() as connection:
-        if action == "read":
-            changed = [row[0] for row in connection.execute(
-                f"UPDATE feed_discovery SET read_at=? WHERE id IN ({marks}) AND read_at IS NULL RETURNING id",
-                (value, *ids))]
+    with _feed_writer(contract) as connection:
+        rows = _selected_discoveries(connection, body)
+        if action == 'want':
+            changed = _want_discoveries(connection, rows, body.get('only_new', False))
             affected = len(changed)
+        elif action == 'unwant':
+            affected = wants.drop_codes(connection, (row['code'] for row in rows))
         else:
-            affected = connection.execute(
-                f"UPDATE feed_discovery SET {column}=? WHERE id IN ({marks})",
-                (value, *ids)).rowcount
-        if action == "ignore":
-            _unwant(connection, ids)
+            changed = _mark_discoveries(connection, action, [row['id'] for row in rows])
+            affected = len(changed)
+            if action == 'ignore':
+                wants.drop_codes(connection, (row['code'] for row in rows))
     contract.cache_bust()
+    if action == 'want' and changed:
+        web_wants.start_scrape(contract)
     return {"ok": True, "action": action, "affected": affected,
-            **({"changed_ids": changed} if action == "read" else {})}
+            **({"changed_ids": changed} if action in ('want', 'read') else {})}

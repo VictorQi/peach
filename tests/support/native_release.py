@@ -130,6 +130,15 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def install_new_titles(_port):
+    from peach import web_wants, web_feeds
+    web_wants.start_scrape=lambda *_a,**_kw:None
+    web_wants.start_search=lambda *_a,**_kw:None
+    def forbidden(*args,**kwargs):
+        raise AssertionError('unexpected subscription request')
+    web_feeds._transport=forbidden
+
+
 def install_subscription_search(_port):
     from peach import web_feeds as feeds_view
     def search(_app,url,*,timeout=20):
