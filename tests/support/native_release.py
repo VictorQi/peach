@@ -130,6 +130,27 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def install_subscription_search(_port):
+    from peach import web_feeds as feeds_view
+    def search(_app,url,*,timeout=20):
+        if not url.startswith('https://javdb.com/search?f=actor&q=Lake'):
+            raise AssertionError('unexpected subscription search')
+        def card(site_id,name):
+            return (f'<div class="box actor-box"><a href="/actors/{site_id}" title="{name}">'
+                    f'<strong>{name}</strong></a></div>')
+        return card('Lake1','Lake Studio')+card('Lake1','Lake Studio')+card('Land8','Another Name')
+    def catalogue(_app,terms,*,prefix=False,timeout=20):
+        if 'Lake Studio' not in terms:
+            raise AssertionError('unknown name')
+        return {'71001':'Lake Studio'}
+    def unexpected(*args,**kwargs):
+        raise AssertionError('unexpected connection')
+    feeds_view._search_javdb=search
+    feeds_view._search_dmm_actresses=catalogue
+    feeds_view.fetch_new_sources=lambda *_args,**_kw:None
+    feeds_view._transport=unexpected
+
+
 def install_news(_port):
     from peach import web_feeds, web_wants
     from peach.http import HttpResponse

@@ -1360,6 +1360,7 @@
       "catalogFacetInvalid": "请选择有效的厂牌或标签",
       "catalogUnavailable": "DMM 目录请求失败（{{error}}）",
       "invalidActorId": "所选 JavDB 页面编号无效",
+      "selectionChanged": "订阅来源或所属人物已变化，请重新核对后再操作。",
       "pageLinkedElsewhere": "所选页面已订阅到其他艺人名下"
     },
     "catalog": {

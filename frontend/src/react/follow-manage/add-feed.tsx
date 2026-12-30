@@ -147,7 +147,9 @@ export function AddFeed({ readOnly, toast, onAdded, initialName = '' }: AddFeedP
     if (!result || !where || where.blocked) return;
     const ids = selected.filter(row => row.provider === 'javdb').map(row => row.sourceId);
     const dmmIds = selected.filter(row => row.provider === 'dmm').map(row => row.sourceId);
-    void action.run('follow', signal => followFeedPages(result.q, ids, dmmIds, result.dmm_selection, signal), (done) => {
+    const versions = result.page_versions
+      ? Object.fromEntries(selected.map(row => [row.id, result.page_versions![row.id]!])) : undefined;
+    void action.run('follow', signal => followFeedPages(result.q, ids, dmmIds, result.dmm_selection, signal, versions), (done) => {
       toast(done.created
         ? t('follow:addJavFeed.createdAndSubscribed', { name: done.entity_name })
         : t('follow:addJavFeed.subscribed', { name: done.entity_name }));

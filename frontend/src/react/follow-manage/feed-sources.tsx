@@ -212,10 +212,10 @@ export function FeedSources({ readOnly, toast, selection }: {
   }, [sources, setSelected]);
 
   const bulk = useMutation({
-    mutationFn: async (work: { ids: number[]; action: 'enabled' | 'paused' | 'remove' }) => {
-      const results = await mapLimit(work.ids, 4, async (id: number) => {
-        if (work.action === 'remove') await removeFeed(id);
-        else await setFeedEnabled(id, work.action === 'enabled');
+    mutationFn: async (work: { rows: FeedSource[]; action: 'enabled' | 'paused' | 'remove' }) => {
+      const results = await mapLimit(work.rows, 4, async (row: FeedSource) => {
+        if (work.action === 'remove') await removeFeed(row);
+        else await setFeedEnabled(row, work.action === 'enabled');
       });
       return { ...work, results };
     },
@@ -239,11 +239,13 @@ export function FeedSources({ readOnly, toast, selection }: {
       body: t(enable ? 'follow:feedSources.enableManyBody' : 'follow:feedSources.pauseManyBody', { count: rows.length }) }),
     run: async (rows) => {
       const flipped = rows.filter((row) => row.enabled !== enable);
-      const { results } = await bulk.mutateAsync({ ids: flipped.map((row) => row.id), action: enable ? 'enabled' : 'paused' });
+      const { results } = await bulk.mutateAsync({ rows: [...flipped], action: enable ? 'enabled' : 'paused' });
       const changed = flipped.filter((_row, index) => results[index]?.ok);
       return async () => {
-        await mapLimit(changed.map((row) => row.id), 4, (id: number) => setFeedEnabled(id, !enable));
+        const undone = await mapLimit([...changed], 4, (row: FeedSource) => setFeedEnabled({ ...row, enabled: enable }, !enable));
         await reload();
+        const failure = undone.find(result => !result.ok);
+        if (failure && !failure.ok) throw failure.error;
       };
     },
     receipt: (rows) => t(enable ? 'follow:feedSources.enabledMany' : 'follow:feedSources.pausedMany', { count: rows.length }),
@@ -252,7 +254,7 @@ export function FeedSources({ readOnly, toast, selection }: {
     key: 'remove', label: t('follow:shared.remove'), reversal: 'irreversible', danger: true, holdToConfirm: true,
     confirm: (rows) => ({ title: t('follow:feedSources.removeMany', { count: rows.length }), danger: true,
       body: t('follow:feedSources.removeManyBody'), confirmLabel: t('follow:feedSources.removeSelected') }),
-    run: async (rows) => { await bulk.mutateAsync({ ids: rows.map((row) => row.id), action: 'remove' }) },
+    run: async (rows) => { await bulk.mutateAsync({ rows: [...rows], action: 'remove' }) },
     receipt: (rows) => t('follow:feedSources.removedMany', { count: rows.length }),
   };
 
@@ -267,12 +269,12 @@ export function FeedSources({ readOnly, toast, selection }: {
     shared,
     busy: action.busy,
     toggle: (source, enabled) => void action.run(`enabled-${source.id}`,
-      (signal) => setFeedEnabled(source.id, enabled, signal), () => void reload()),
+      (signal) => setFeedEnabled(source, enabled, signal), () => void reload()),
     /* 只拉这一条，停着的也拉：点这枚键的人就是想现在看她有没有新作，不必先去开开关。 */
     fetch: (source) => void action.run(`check-${source.id}`,
-      (signal) => checkFeeds(signal, [source.id]), () => void reload()),
+      (signal) => checkFeeds(signal, [source]), () => void reload()),
     remove: (source) => void confirmRemove([source], async () => {
-      await removeFeed(source.id);
+      await removeFeed(source);
       toast(t('follow:feedSources.removedOne', { name: feedName(source) }));
       void reload();
     }),

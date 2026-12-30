@@ -36,6 +36,7 @@ mod search;
 mod sharing;
 mod sidecar;
 mod stats;
+mod subscriptions;
 mod tags;
 mod taste;
 mod timeline;
@@ -899,6 +900,18 @@ mod _peach_native {
     use super::stats::stats_playback;
     #[pymodule_export]
     use super::stats::stats_storage;
+    #[pymodule_export]
+    use super::subscriptions::feed_change_source;
+    #[pymodule_export]
+    use super::subscriptions::feed_directory;
+    #[pymodule_export]
+    use super::subscriptions::feed_distinct;
+    #[pymodule_export]
+    use super::subscriptions::feed_link_source;
+    #[pymodule_export]
+    use super::subscriptions::feed_recommend;
+    #[pymodule_export]
+    use super::subscriptions::feed_sources;
     #[pymodule_export]
     use super::tags::edit_online_tags;
     #[pymodule_export]

@@ -1360,6 +1360,7 @@
       "catalogFacetInvalid": "Choose a valid studio or tag",
       "catalogUnavailable": "DMM catalog request failed ({{error}})",
       "invalidActorId": "A selected JavDB page has an invalid ID.",
+      "selectionChanged": "The subscription or its owner has changed. Check your selection and try again.",
       "pageLinkedElsewhere": "A selected page is already subscribed under another performer."
     },
     "catalog": {

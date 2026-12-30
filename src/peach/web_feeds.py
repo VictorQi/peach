@@ -24,7 +24,7 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 from . import (
     avatar_followup, entities, entry_links, feed_followup, feeds, interface_text, javdb,
     performer_alias_followup as alias, performer_profile_followup, wants, web_catalog,
-    web_settings, web_wants,
+    native_stream, web_settings, web_wants,
 )
 from .catalog_rules import normalise_code_key
 from .coded_text import Said, from_error
@@ -280,17 +280,24 @@ def _feed_scope(body):
     if 'source' in body:
         raise UserValueError('api.feeds.invalidSelection')
     if 'sources' not in body:
+        if 'source_keys' in body:
+            raise UserValueError('api.feeds.invalidSelection')
         return None
     values = body['sources']
     if (not isinstance(values, list) or not values or
             not all(type(n) is int and 0 < n < 2**63 for n in values)):
         raise UserValueError('api.feeds.invalidSelection')
+    if 'source_keys' in body:
+        keys = body['source_keys']
+        if not isinstance(keys, dict) or set(keys) != {str(n) for n in values} or not all(
+                isinstance(key, str) and len(key) == 64 for key in keys.values()):
+            raise UserValueError('api.feeds.invalidSelection')
     return set(values)
 
 
 def _feed_version(source):
-    fields = [source[key] for key in ('kind', 'url', 'entity_id', 'created_at', 'enabled')]
-    return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
+    """恢复订阅任务时，还须比对开始本轮检查时的启用状态。"""
+    return feeds.source_key(source, include_enabled=True)
 
 
 def _check_sources(contract, body, previous):
@@ -314,6 +321,8 @@ def _check_sources(contract, body, previous):
                 "SELECT * FROM feed_source WHERE enabled=1 ORDER BY id LIMIT ?", (MAX_SOURCES_PER_RUN,)))
         else:
             rows = feeds.due_sources(connection)[:MAX_SOURCES_PER_RUN]
+    if 'source_keys' in body:
+        rows = [row for row in rows if body['source_keys'].get(str(row['id'])) == feeds.source_key(row)]
     if versions is not None:
         rows = [row for row in rows if versions.get(str(row['id'])) == _feed_version(row)]
     return rows
@@ -517,7 +526,8 @@ def w_feed_check(contract, body) -> dict:
     started = contract.feed_job.start(
         work, restart=True,
         trigger="scheduled" if body.get("automatic") else "manual",
-        recovery={**{key: body[key] for key in ('sources', 'all', 'automatic') if key in body}, 'background': True},
+        recovery={**{key: body[key] for key in (
+            'sources', 'source_keys', 'all', 'automatic') if key in body}, 'background': True},
         initial={"ok": True, "checked": 0, "total": 0, "results": [], "added": 0,
                  "request_id": request_id, "current": None})
     if body.get("background") or started.get('waiting_for_update'):
@@ -582,19 +592,24 @@ def w_feed_source(contract, body) -> dict:
     她在站上的演员 ID（ADR-0047、ADR-0083、ADR-0175）。
     """
     action = str(body.get("action") or "")
-    if action == "remove":
+    if action in ("remove", "enabled"):
         source_id = body.get("id")
-        if not isinstance(source_id, int):
-            raise ValueError("id must be an integer feed source id")
+        enabled = body.get("enabled") if action == 'enabled' else None
+        if type(source_id) is not int or not 0 < source_id < 2**63:
+            raise ValueError("id must be a positive integer feed source id")
+        if action == 'enabled' and not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
+        guard = None
+        if 'source_key' in body or 'expected' in body:
+            key, before = body.get("source_key"), body.get("expected")
+            if not isinstance(key, str) or len(key) != 64 or not isinstance(before, bool):
+                raise UserValueError("api.feeds.selectionChanged", status_code=409)
+            guard = (key, before)
         with contract.database.write_transaction() as connection:
-            feeds.remove_source(connection, source_id)
-        return {"ok": True, "removed": source_id}
-    if action == "enabled":
-        source_id, enabled = body.get("id"), body.get("enabled")
-        if not isinstance(source_id, int) or not isinstance(enabled, bool):
-            raise ValueError("id must be an integer and enabled must be a boolean")
-        with contract.database.write_transaction() as connection:
-            feeds.set_enabled(connection, source_id, enabled)
+            feeds.change_source(connection, source_id, enabled, guard)
+        contract.cache_bust()
+        if action == 'remove':
+            return {"ok": True, "removed": source_id}
         return {"ok": True, "source": source_id, "enabled": enabled}
     if action == "follow":
         return _follow_entity(contract, body)
@@ -637,7 +652,7 @@ def fetch_new_sources(contract, ids: list[int]) -> None:
 def _follow_entity(contract, body) -> dict:
     """人物页「订阅新作」开关。地址按这位的 JavDB 演员页现拼，不收页面传来的地址。"""
     entity_id, enabled = body.get("entity_id"), body.get("enabled")
-    if not isinstance(entity_id, int) or not isinstance(enabled, bool):
+    if type(entity_id) is not int or not 0 < entity_id < 2**63 or not isinstance(enabled, bool):
         raise ValueError("entity_id must be an integer and enabled must be a boolean")
     with contract.database.write_transaction() as connection:
         entity_id = entities.resolve_entity_id(connection, entity_id) or entity_id
@@ -668,6 +683,25 @@ _DMM_SELECTION = URLSafeTimedSerializer(secrets.token_urlsafe(32), salt="peach-d
 _DMM_SELECTION_AGE = 30 * 60
 
 
+def _lookup_spellings(name, known, cards):
+    """只向 DMM 补充已绑定的姓名，或 JavDB 唯一对应人物的别名。"""
+    terms = [name, japanese_search_spelling(name)]
+    if known is not None:
+        terms.extend(written for source in known["sources"] if source["provider"] == "dmm" for written in source["names"])
+    terms.extend(written for card in cards for written in card["names"])
+    return list(dict.fromkeys(terms))
+
+
+def _lookup_portraits(cards, held):
+    """跨站复用照片前，先确认两个来源都只指向同一个账本人物。"""
+    portraits = {}
+    for card in cards:
+        owners = held.get(('javdb', card['id']), {})
+        if len(owners) == 1 and card.get("avatar_url"):
+            portraits.setdefault(next(iter(owners)), card["avatar_url"])
+    return portraits
+
+
 def q_feed_lookup(contract, args) -> dict:
     """按艺名查 JavDB、DMM 和账本中的订阅页，保留各来源的失败原因。"""
     name = entities.canonicalize_entity_name("performer", str(args.get("q") or ""))
@@ -683,28 +717,36 @@ def q_feed_lookup(contract, args) -> dict:
     except UserFacingError as error:
         result.update(unavailable=error.message, unavailable_code=error.code, unavailable_params=dict(error.params))
         cards = []
-    wanted = alias.match_key(name)
-    mine = [card for card in cards if any(alias.match_key(written) == wanted for written in card["names"])]
-    unique = mine if javdb.one_person(mine) else []
-    terms = [name, japanese_search_spelling(name)]
+    cards, conflicting = _distinct_cards(cards)
+    actors = dict.fromkeys(card['id'] for card in cards)
+    numbers = {}
     if known is not None:
-        terms.extend(written for source in known["sources"] if source["provider"] == "dmm" for written in source["names"])
-    terms.extend(written for card in unique for written in card["names"])
+        for source in known['sources']:
+            (actors if source['provider'] == 'javdb' else numbers)[source['id']] = None
+    spellings = [entities.normalize_entity_name(text) for card in cards for text in card['names']]
+    with contract.database.read_connection() as connection:
+        owners, aliases = _directory(connection, actors, (), spellings)
+        rows = _page_rows(connection, [('javdb', code) for code in actors])
+    held = {pair: _holders(pair, owners, rows) for pair in rows.keys() | owners.keys()}
+    unique = _suggest(cards, alias.match_key(name), known, held, conflicting)
     try:
-        dmm_pages = _search_dmm_actresses(contract, terms)
+        dmm_pages = _search_dmm_actresses(contract, _lookup_spellings(name, known, unique))
     except UserFacingError as error:
         result["dmm_unavailable"] = _failure(error)
         dmm_pages = {}
-    with contract.database.read_connection() as connection:
-        subscriptions = _subscription_rows(connection, [
-            *(_actor_page(card["id"]) for card in cards),
-            *(feeds.dmm_actress_url(number) for number in dmm_pages)])
-        candidates = [_describe_card(contract, connection, card, subscriptions.get(_actor_page(card["id"])))
-                      for card in cards]
-        avatar = next((card["avatar_url"] for card in unique if card.get("avatar_url")), None)
-        dmm_candidates = [_describe_dmm_page(contract, connection, number, written, subscriptions, avatar)
-                          for number, written in dmm_pages.items()]
-    result.update(candidates=candidates, suggested=[card["id"] for card in unique], dmm_candidates=dmm_candidates)
+    numbers.update(dict.fromkeys(dmm_pages))
+    if numbers:
+        with contract.database.read_connection() as connection:
+            linked, _ = _directory(connection, (), numbers)
+            owners.update(linked)
+            rows.update(_page_rows(connection, [('dmm', code) for code in numbers]))
+    candidates = [_describe_card(contract, card, rows, owners, aliases) for card in cards]
+    portraits = _lookup_portraits(unique, held)
+    dmm_candidates = [_describe_dmm_page(contract, number, written, rows, owners, portraits)
+                      for number, written in dmm_pages.items()]
+    keys = [('javdb', code) for code in actors] + [('dmm', number) for number in numbers]
+    result.update(candidates=candidates, suggested=[card["id"] for card in unique], dmm_candidates=dmm_candidates,
+                  page_versions=_versions(known['id'] if known else None, keys, owners, rows))
     if dmm_pages:
         result["dmm_selection"] = _DMM_SELECTION.dumps([name, list(dmm_pages)])
     return result
@@ -716,29 +758,40 @@ def q_feed_suggest(contract, args) -> dict:
     key = alias.match_key(term)
     if len(key) < (3 if key.isascii() else 2):
         return {"items": []}
-    items = {}
+    items = []
     first_error = None
     try:
         cards = javdb.search_cards(_search_javdb(contract, javdb.SEARCH.format(quote(term)), timeout=5))
-        for card in cards:
+        for card in _distinct_cards(cards)[0]:
             match = next((name for name in card["names"] if key in alias.match_key(name)), "")
             if match:
-                items.setdefault(alias.match_key(match), {
+                items.append({
                     "name": match, "provider": "JavDB", "avatar_url": card.get("avatar_url"),
                 })
     except UserFacingError as error:
         first_error = error
-    if len(items) < 8:
+    if len({alias.match_key(item['name']) for item in items}) < 8:
         try:
             for name in _search_dmm_actresses(contract, [term, japanese_search_spelling(term)],
                                               prefix=True, timeout=5).values():
-                items.setdefault(alias.match_key(name), {"name": name, "provider": "DMM"})
+                items.append({"name": name, "provider": "DMM"})
         except UserFacingError as error:
             if first_error is None:
                 first_error = error
     if not items and first_error is not None:
         raise first_error
-    return {"items": list(items.values())[:8]}
+    positions = _distinct([alias.match_key(item['name']) for item in items], 8)
+    return {"items": [items[i] for i in positions]}
+
+
+@contextmanager
+def _search_connection(contract):
+    transport = _transport(contract)
+    try:
+        yield transport
+    finally:
+        if close := getattr(transport, 'close', None):
+            close()
 
 
 def _search_dmm_actresses(contract, terms: list[str], *, prefix: bool = False,
@@ -747,10 +800,11 @@ def _search_dmm_actresses(contract, terms: list[str], *, prefix: bool = False,
     from .sources.dmm import DmmSource
 
     site = DmmSource()
-    session = Session(_transport(contract), deadline=time.monotonic() + timeout)
     try:
-        with site.holding(session):
-            return site.search_actresses(terms, session=session, prefix=prefix)
+        with _search_connection(contract) as transport:
+            session = Session(transport, deadline=time.monotonic() + timeout)
+            with site.holding(session):
+                return site.search_actresses(terms, session=session, prefix=prefix)
     except (OSError, TransportError) as error:
         raise UserValueError("api.feeds.dmmSearchFailed", {"error": str(error)}) from error
 
@@ -760,8 +814,8 @@ def _search_javdb(contract, url: str, *, timeout: float = LOOKUP_TIMEOUT) -> str
     from .sources.javdb import SEARCH_LIMITER
     SEARCH_LIMITER.wait(url)
     try:
-        response = _transport(contract)(HttpRequest("GET", url, {"Accept": "text/html"}),
-                                        timeout, FETCH_MAX_BYTES)
+        with _search_connection(contract) as transport:
+            response = transport(HttpRequest("GET", url, {"Accept": "text/html"}), timeout, FETCH_MAX_BYTES)
     except Exception as error:  # noqa: BLE001 - 冷却、限流还是断网，原因原样交给页面
         raise UserValueError("api.feeds.javdbSearchFailed", {"error": str(error)}) from error
     if response.status != 200:
@@ -784,9 +838,10 @@ def _actor_page(actor_id: str) -> str:
 def _subscription_rows(connection, pages: list[str]) -> dict:
     if not pages:
         return {}
-    marks = ",".join("?" for _ in pages)
     return {row["url"]: row for row in connection.execute(
-        f"SELECT url,name,enabled,entity_id FROM feed_source WHERE url IN ({marks})", pages)}
+        "SELECT s.id,s.url,s.name,s.enabled,s.entity_id,s.created_at,e.canonical_name AS owner_name"
+        " FROM feed_source s LEFT JOIN entity e ON s.entity_id=e.id"
+        " WHERE s.url IN (SELECT value FROM json_each(?))", (json.dumps(pages),))}
 
 
 def _subscription_state(row) -> str:
@@ -871,55 +926,123 @@ def create_followed_performer(connection, name: str) -> int:
          json.dumps({"source": FOLLOW_SOURCE}, ensure_ascii=False), stamp, stamp)).lastrowid)
 
 
-def _describe_card(contract, connection, card: dict, subscription) -> dict:
-    held = connection.execute(
-        "SELECT e.id,e.canonical_name FROM entity_external_ref r JOIN entity e ON e.id=r.entity_id"
-        " WHERE r.provider='javdb' AND r.external_kind='performer' AND r.external_id=?",
-        (card["id"],)).fetchone()
-    matched: list[dict] = []
+_SITE_OWNERS = """SELECT CASE r.provider WHEN 'javdb' THEN 'javdb' ELSE 'dmm' END,
+ r.external_id,e.id,e.canonical_name FROM entity_external_ref r JOIN entity e ON e.id=r.entity_id
+ WHERE r.external_kind='performer' AND ((r.provider='javdb' AND r.external_id IN (SELECT value FROM json_each(?1)))
+ OR (r.provider IN ('dmm','r18dev') AND r.external_id IN (SELECT value FROM json_each(?2))))
+ ORDER BY 1,2,3"""
+_PERFORMER_NAMES = """WITH asked(key) AS (SELECT value FROM json_each(?1))
+ SELECT normalized_name,id,canonical_name FROM entity WHERE kind='performer'
+ AND normalized_name IN (SELECT key FROM asked)
+ UNION SELECT a.normalized_alias,e.id,e.canonical_name FROM entity_alias a
+ JOIN entity e ON e.id=a.entity_id WHERE e.kind='performer'
+ AND a.normalized_alias IN (SELECT key FROM asked) ORDER BY 1,2"""
+
+
+def _directory(connection, actors, numbers, names=()):
+    params = tuple(json.dumps(list(dict.fromkeys(items)), ensure_ascii=False) for items in (actors, numbers, names))
+    if module := native_stream.extension():
+        references, matches = module.feed_directory(connection, *params)
+    else:
+        references = connection.execute(_SITE_OWNERS, params[:2])
+        matches = connection.execute(_PERFORMER_NAMES, params[2:]) if params[2] != '[]' else ()
+    owners, aliases = {}, {}
+    for site, code, key, name in references:
+        owners.setdefault((site, code), {})[int(key)] = name
+    for spelling, key, name in matches:
+        aliases.setdefault(spelling, {})[int(key)] = name
+    return owners, aliases
+
+
+def _distinct(keys, limit):
+    if module := native_stream.extension():
+        return module.feed_distinct(keys, limit)
+    positions = {}
+    for index, key in enumerate(keys):
+        if key:
+            positions.setdefault(key, index)
+    return list(positions.values())[:limit]
+
+
+def _distinct_cards(cards):
+    positions = _distinct([card["id"] for card in cards], len(cards))
+    first = {cards[i]['id']: cards[i] for i in positions}
+    conflicting = set()
+    for card in cards:
+        other = first.get(card["id"])
+        if other and (other['names'], other['record']) != (card['names'], card['record']):
+            conflicting.add(card['id'])
+    return list(first.values()), conflicting
+
+
+def _suggest(cards, wanted, known, owners, conflicting):
+    matches = []
+    for card in cards:
+        match = any(alias.match_key(written) == wanted for written in card["names"])
+        if match and card['id'] in conflicting:
+            return []
+        matches.append((card['record'], match, list(owners.get(('javdb', card['id']), {}))))
+    person = known['id'] if known else None
+    if module := native_stream.extension():
+        return [cards[i] for i in module.feed_recommend(matches, person)]
+    mine = [card for card, (_, matched, _) in zip(cards, matches) if matched]
+    held = {owner for _, matched, group in matches if matched for owner in group}
+    if person is not None:
+        held.add(person)
+    return mine if len(held) <= 1 and javdb.one_person(mine) else []
+
+
+def _page_rows(connection, keys):
+    urls = {pair: _actor_page(pair[1]) if pair[0] == 'javdb' else feeds.dmm_actress_url(pair[1]) for pair in keys}
+    rows = _subscription_rows(connection, list(urls.values()))
+    return {pair: rows[url] for pair, url in urls.items() if url in rows}
+
+
+def _holders(pair, owners, rows):
+    result = dict(owners.get(pair, {}))
+    row = rows.get(pair)
+    if row is not None and row['entity_id'] is not None and row['owner_name']:
+        result[int(row['entity_id'])] = row['owner_name']
+    return result
+
+
+def _versions(known_id, keys, owners, rows):
+    result = {}
+    for site, code in keys:
+        pair = (site, code)
+        current = rows.get(pair)
+        subscription = (current['id'], current['enabled'], current['created_at']) if current else None
+        identity = [known_id, site, code, sorted(_holders(pair, owners, rows).items()), subscription]
+        result[f"{site}:{code}"] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    return result
+
+
+def _describe_card(contract, card, rows, owners, aliases):
+    pair = ('javdb', card['id'])
+    held = _holders(pair, owners, rows)
+    matched = {}
     for written in card["names"]:
-        key = entities.normalize_entity_name(written)
-        if not key:
-            continue
-        for row in connection.execute(
-                "SELECT id,canonical_name FROM entity WHERE kind='performer' AND normalized_name=?"
-                " UNION SELECT e.id,e.canonical_name FROM entity_alias a"
-                " JOIN entity e ON e.id=a.entity_id"
-                " WHERE e.kind='performer' AND a.normalized_alias=? ORDER BY 1", (key, key)):
-            if all(int(row[0]) != found["id"] for found in matched):
-                matched.append({"id": int(row[0]), "name": str(row[1])})
-    portrait = web_catalog.entity_ref(contract, "performer", held[0], held[1]) if held else None
+        matched.update(aliases.get(entities.normalize_entity_name(written), {}))
+    owner, portrait = _owner_portrait(contract, held)
     return {"id": card["id"], "names": card["names"], "record": card["record"],
-            "url": _actor_page(card["id"]), "subscription": _subscription_state(subscription),
-            "avatar_url": card.get("avatar_url"), "portrait": portrait,
-            "held_by": {"id": int(held[0]), "name": str(held[1])} if held else None,
-            "matched": matched}
+            "url": _actor_page(card["id"]), "subscription": _subscription_state(rows.get(pair)),
+            "avatar_url": card.get("avatar_url"), "portrait": portrait, "held_by": owner,
+            "matched": [{"id": key, "name": name} for key, name in matched.items()]}
 
 
-def _dmm_holders(connection, number: str, subscription) -> dict[int, str]:
-    holders = {int(row[0]): str(row[1]) for row in connection.execute(
-        "SELECT e.id,e.canonical_name FROM entity_external_ref r JOIN entity e ON e.id=r.entity_id"
-        " WHERE r.provider IN ('dmm','r18dev') AND r.external_kind='performer' AND r.external_id=?",
-        (number,))}
-    if subscription is not None and subscription["entity_id"] is not None:
-        owner = connection.execute("SELECT id,canonical_name FROM entity WHERE id=?",
-                                   (subscription["entity_id"],)).fetchone()
-        if owner is not None:
-            holders[int(owner[0])] = str(owner[1])
-    return holders
+def _owner_portrait(contract, held):
+    if len(held) != 1:
+        return None, None
+    [(entity_id, canonical)] = held.items()
+    return {"id": entity_id, "name": canonical}, web_catalog.entity_ref(contract, "performer", entity_id, canonical)
 
 
-def _describe_dmm_page(contract, connection, number: str, name: str, subscriptions, avatar: str | None) -> dict:
-    url = feeds.dmm_actress_url(number)
-    subscription = subscriptions.get(url)
-    holders = _dmm_holders(connection, number, subscription)
-    owner = portrait = None
-    if len(holders) == 1:
-        [(entity_id, canonical)] = holders.items()
-        owner = {"id": entity_id, "name": canonical}
-        portrait = web_catalog.entity_ref(contract, "performer", entity_id, canonical)
-    return {"id": number, "url": url, "names": [name], "held_by": owner, "portrait": portrait,
-            "avatar_url": avatar, "subscription": _subscription_state(subscription)}
+def _describe_dmm_page(contract, number, name, rows, owners, portraits):
+    pair = ('dmm', number)
+    owner, portrait = _owner_portrait(contract, _holders(pair, owners, rows))
+    avatar = portraits.get(owner["id"]) if owner else None
+    return {"id": number, "url": feeds.dmm_actress_url(number), "names": [name], "held_by": owner, "portrait": portrait,
+            "avatar_url": avatar, "subscription": _subscription_state(rows.get(pair))}
 
 
 def _dmm_offered_ids(name: str, token) -> set[str]:
@@ -948,68 +1071,47 @@ def _selected_follow_ids(body, selected_only):
     return ids, dmm_ids
 
 
-def _selected_dmm_holders(connection, name, numbers, offered):
+def _validate_selection(connection, name, body, actors, numbers, offered):
     known = entities.resolve_entity(connection, "performer", name)
-    linked = set(feeds.dmm_actress_ids(connection, int(known["id"]))) if known is not None else set()
-    urls = {number: feeds.dmm_actress_url(number) for number in numbers}
-    subscriptions = _subscription_rows(connection, list(urls.values()))
-    holders = {}
-    for number, url in urls.items():
-        if number not in linked and number not in offered:
+    key = int(known["id"]) if known is not None else None
+    if numbers:
+        linked = set(feeds.dmm_actress_ids(connection, key)) if key is not None else set()
+        if set(numbers) - linked - offered:
             raise UserValueError("api.feeds.dmmPagesNotLinked")
-        holders.update(_dmm_holders(connection, number, subscriptions.get(url)))
-    return holders
+    keys = [('javdb', code) for code in actors] + [('dmm', number) for number in numbers]
+    owners, _ = _directory(connection, actors, numbers)
+    rows = _page_rows(connection, keys)
+    if 'page_versions' in body and body['page_versions'] != _versions(key, keys, owners, rows):
+        raise UserValueError("api.feeds.selectionChanged", status_code=409)
+    holders = {}
+    for pair in keys:
+        holders.update(_holders(pair, owners, rows))
+    if len(holders) > 1:
+        raise UserValueError("api.feeds.cardsSpanPeople", {"names": "、".join(holders.values())})
+    if holders:
+        [(entity_id, canonical)] = holders.items()
+        return entity_id, canonical, False, owners
+    if key is not None:
+        return key, str(known["canonical_name"]), False, owners
+    return create_followed_performer(connection, name), name, True, owners
 
 
 def _follow_by_name(contract, body, *, selected_only: bool = False) -> dict:
-    """订阅源页签「添加 JAV 订阅」：勾选的演员卡登记到这位名下，再订上她的演员页（ADR-0083）。
-
-    这位是谁按这个顺序定：卡上的 id 已经在账本里谁名下就是谁；都没主时按名字认账本里
-    的正名或唯一别名；还认不出就新建一位。几张卡分属不同的人时拒绝，让用户先去合并。
-    新建的实体与绑上的 id 都记 `FOLLOW_SOURCE`；卡上的其他写法不写进别名，那是资料后继的事。
-    """
+    """保留已确认的来源归属与原始证据，只补登记这次明确勾选且尚未绑定的编号。"""
     name = entities.canonicalize_entity_name("performer", str(body.get("name") or ""))
     if not name:
         raise UserValueError("api.feeds.nameEmpty")
     ids, dmm_ids = _selected_follow_ids(body, selected_only)
-    offered = _dmm_offered_ids(name, body.get("dmm_selection")) if dmm_ids else set()
+    numbers = list(dict.fromkeys(dmm_ids))
+    offered = _dmm_offered_ids(name, body.get("dmm_selection")) if numbers else set()
     with contract.database.write_transaction() as connection:
-        holders: dict[int, str] = {}
-        for actor_id in ids:
-            held = connection.execute(
-                "SELECT e.id,e.canonical_name FROM entity_external_ref r"
-                " JOIN entity e ON e.id=r.entity_id WHERE r.provider='javdb'"
-                " AND r.external_kind='performer' AND r.external_id=?", (actor_id,)).fetchone()
-            if held is not None:
-                holders[int(held[0])] = str(held[1])
-        if dmm_ids:
-            holders.update(_selected_dmm_holders(connection, name, dmm_ids, offered))
-        if len(holders) > 1:
-            raise UserValueError("api.feeds.cardsSpanPeople", {"names": "、".join(holders.values())})
-        created = False
-        if holders:
-            [(entity_id, canonical)] = holders.items()
-        else:
-            found = entities.resolve_entity(connection, "performer", name)
-            if found is not None:
-                entity_id, canonical = int(found["id"]), str(found["canonical_name"])
-            else:
-                entity_id = create_followed_performer(connection, name)
-                canonical, created = name, True
+        entity_id, canonical, created, owners = _validate_selection(connection, name, body, ids, numbers, offered)
+        for provider, refs in (('javdb', ids), ('dmm', numbers)):
+            for external in refs:
+                if (provider, external) not in owners:
+                    performer_profile_followup.bind(connection, entity_id, provider, external, {"source": FOLLOW_SOURCE})
         if selected_only:
-            pages = [_actor_page(actor_id) for actor_id in ids] + [
-                feeds.dmm_actress_url(number) for number in dict.fromkeys(dmm_ids)]
-            for subscription in _subscription_rows(connection, pages).values():
-                if subscription["entity_id"] not in (None, entity_id):
-                    raise UserValueError("api.feeds.pageLinkedElsewhere")
-        for actor_id in ids:
-            performer_profile_followup.bind(connection, entity_id, "javdb", actor_id,
-                                            {"source": FOLLOW_SOURCE})
-        if selected_only:
-            linked = set(feeds.dmm_actress_ids(connection, entity_id)) if dmm_ids else set()
-            for number in dict.fromkeys(dmm_ids):
-                if number not in linked:
-                    performer_profile_followup.bind(connection, entity_id, "dmm", number, {"source": FOLLOW_SOURCE})
+            pages = [_actor_page(actor) for actor in ids] + [feeds.dmm_actress_url(number) for number in numbers]
             feeds.set_manual_pages(connection, entity_id, True)
             sources = feeds.follow_entity(connection, entity_id, pages)
         else:

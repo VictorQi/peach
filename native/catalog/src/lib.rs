@@ -26,6 +26,7 @@ pub mod roots;
 pub mod saves;
 pub mod search;
 pub mod stats;
+pub mod subscriptions;
 pub mod taste;
 pub mod versions;
 pub mod wants;
