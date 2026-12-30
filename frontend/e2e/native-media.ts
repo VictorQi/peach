@@ -12,6 +12,7 @@ const action = process.argv[2];
 const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
+  : action === 'follow-history' ? '/follow'
   : action === 'review-later' ? '/review?category=creator_tags'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'share-preview' ? '/performers/73'
@@ -28,6 +29,13 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
 const opened = await visit(browser, route, VIEWPORTS[0], async page => {
   const origin = requiredEnv('PEACH_E2E_ORIGIN');
   assert.equal((await page.request.get(origin + '/api/items')).status(), 401);
+  if (action === 'follow-history') {
+    assert.equal((await page.request.get(origin + '/api/follow')).status(), 401);
+    const denied = await page.request.post(origin + '/api/follow/status', {
+      headers: { Origin: origin }, data: { item: 53, to: 'ignored', expected: 'new' },
+    });
+    assert.equal(denied.status(), 401);
+  }
   if (action === 'new-releases') {
     assert.equal((await page.request.get(origin + '/api/jav/releases')).status(), 401);
     assert.equal((await page.request.get(origin + '/api/jav/discoveries/metadata')).status(), 401);
@@ -77,6 +85,8 @@ try {
     await verifyClip();
   } else if (action === 'work-resources') {
     await verifyResources();
+  } else if (action === 'follow-history') {
+    await verifyHistory();
   } else if (action === 'jav-work') {
     await verifyDetail();
   } else if (action === 'dmm-catalog') {
@@ -344,6 +354,67 @@ async function verifyResources() {
   assert.deepEqual(await titles.allTextContents(), visibleNames);
   assert.equal(await rows.count(), 2);
   assert.equal(await page.getByText(/XYZ-999|LUXU-892/).count(), 0);
+}
+
+async function verifyHistory() {
+  const cards = page.locator('[data-follow-list] > [data-follow-item]');
+  await cards.first().waitFor();
+  const first = cards.first();
+  const request=async (path:string) => page.evaluate(async path => {
+    const result = await fetch(path);
+    if(!result.ok) throw Error('follow response '+result.status);
+    return result.json();
+  },path);
+  const ids = [];
+  const primary = (await request('/api/follow?item=53')).groups[0].primary;
+  assert.match(primary.entry_key, /^[0-9a-f]{64}$/);
+  const entries = { '53': primary.entry_key };
+  for(const offset of [0,24,48]){
+    const data = await request('/api/follow?limit=24&offset='+offset);
+    assert.equal(data.has_more, offset!==48);
+    assert.equal(data.counts.new,53);
+    ids.push(...data.groups.map((g:{primary:{id:number}})=>g.primary.id));
+  }
+  assert.deepEqual(ids, Array.from({length:53},(_,i)=>53-i));
+  await page.screenshot({path:join(artifacts,'posts-all.png')});
+  assert.equal(await first.getAttribute('data-follow-item'),'53');
+  await first.hover();
+  const changed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/status'&&r.request().method()==='POST');
+  await first.getByRole('button',{name:'标记已看'}).click();
+  const mark=await changed;
+  assert.deepEqual(mark.request().postDataJSON(),{item:53,to:'seen',expected:'new',entries});
+  const answer=await mark.json();
+  assert.deepEqual(answer.previous,{'53':'new'});
+  await page.locator('[data-follow-item="53"][data-status="seen"]').waitFor();
+  const undo=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/status'&&r.request().method()==='POST');
+  await page.locator('#toasts').getByRole('button',{name:'撤销'}).click();
+  const reverted = await undo;
+  assert.deepEqual(reverted.request().postDataJSON(),{item:53,to:'new',expected:'seen',entries});
+  const reversed=await reverted.json();
+  assert.deepEqual(reversed.previous,{'53':'seen'});
+  await page.locator('[data-follow-item="53"][data-status="new"]').waitFor();
+  const hot=await request('/api/follow?sort=hot&limit=24');
+  const related=await request('/api/follow?source=1&limit=24');
+  assert.equal(related.counts.new,27);
+  assert.ok(related.groups.every((g:{primary:{source_id:number}})=>g.primary.source_id===1));
+  assert.deepEqual(hot.groups.slice(0,4).map((g:{primary:{id:number}})=>g.primary.id), [48,37,27,16]);
+  await first.hover();
+  await first.getByRole('button',{name:/打开 .* 详情/}).click();
+  await page.waitForURL('**/posts/53');
+  const seen=page.locator('#stage [data-follow-detail-status="seen"]');
+  await seen.waitFor();
+  const write=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/status'&&r.request().method()==='POST');
+  await seen.click();
+  assert.deepEqual((await write).request().postDataJSON(),{item:53,to:'seen',expected:'new',entries});
+  await page.locator('#stage [data-follow-detail-status="seen"][aria-pressed="true"]').waitFor();
+  await page.screenshot({path:join(artifacts,'post-seen.png')});
+  const origin=new URL(page.url()).origin;
+  const late=await page.request.post(origin+'/api/follow/status',{
+    headers:{Origin:origin},data:{item:53,to:'ignored',expected:'new',entries},
+  });
+  assert.equal(late.status(),409);
+  const data=await request('/api/follow?item=53');
+  assert.equal(data.groups[0].primary.status,'seen');
 }
 
 async function verifyDetail() {

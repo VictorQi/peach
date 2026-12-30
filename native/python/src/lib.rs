@@ -7,6 +7,7 @@ mod directory;
 mod dmm;
 mod edit;
 mod entity;
+mod follow;
 mod jobs;
 mod lists;
 mod organize;
@@ -493,6 +494,16 @@ mod _peach_native {
     use super::entity::entity_shape;
     #[pymodule_export]
     use super::entity::photo_set;
+    #[pymodule_export]
+    use super::follow::follow_entry_key;
+    #[pymodule_export]
+    use super::follow::follow_order;
+    #[pymodule_export]
+    use super::follow::follow_post;
+    #[pymodule_export]
+    use super::follow::follow_posts;
+    #[pymodule_export]
+    use super::follow::follow_status;
     #[pymodule_export]
     use super::jobs::task_claim;
     #[pymodule_export]

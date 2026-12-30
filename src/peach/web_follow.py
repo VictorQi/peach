@@ -10,6 +10,7 @@ import contextlib
 import html
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -22,7 +23,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from . import avatar_face, follow_assets, follow_creators, follow_providers, interface_text, wants
+from . import avatar_face, follow_assets, follow_creators, follow_providers, interface_text, native_stream, wants
 from .follow import FollowSourceError
 from .follow_faces import annotate_group
 from .follow_check import plan_check, run_check
@@ -1070,6 +1071,7 @@ def _item_payload(item, credential_providers: frozenset[str] = frozenset(), tag_
         "source_id": item.source_id,
         "source_label": item.source_label,
         "external_id": item.external_id,
+        "entry_key": _entry_key(item.provider, item.ref, item.external_id),
         # 旧 rule34xxx 行的标题由带实体的标签拼成（`barnabas&#039; mother`）；
         # 出口统一反转义，与 _item_tags 同一处理，unescape 幂等。
         "title": html.unescape(item.title) if item.title else item.title,
@@ -1684,12 +1686,6 @@ def _csv_values(value) -> tuple[str, ...]:
 FOLLOW_SORTS = ("new", "hot", "dur", "rand")
 
 
-def _seed_key(seed: int):
-    """按种子打散的排序键，跟 `web_catalog.seeded_order` 同一个式子，只是在 Python 里算。"""
-    scale = int(seed or 1) % 99991 or 7
-    return lambda item_id: ((item_id * scale) % 99991, item_id)
-
-
 def _seed_arg(raw) -> int:
     """随机那一档的种子。不是数字就按 1：页面每次「换一批」都自己掷一粒带过来，
     手敲的地址少了它也能开，只是开出来的是哪一批不保证。"""
@@ -1711,51 +1707,33 @@ def _item_rank(item, key: str) -> float:
     else:
         return 0.0
     try:
-        return float(value or 0)
-    except (TypeError, ValueError):
+        score = float(value or 0)
+        return score if math.isfinite(score) else 0.0
+    except (TypeError, ValueError, OverflowError):
         return 0.0
 
 
-def _sorted_items(items: tuple, sort: str, direction: str, seed: int = 1) -> tuple:
-    """按选中的那一列重排整批条目。
-
-    排在分页之前，也排在分组之前：先分页再排等于只排了当前这一屏，翻一页顺序就换
-    一套；而 `store.group` 按给进去的次序归并，分完组再排会把同一个作品的几个版本
-    拆开。
-
-    `new` 那一档不自己排：store 的 `ORDER BY published_at DESC, id DESC` 已经是它，
-    再排一遍只会把并列条目的相对位置打乱。翻转就是倒着读同一串。
-    """
+def _sorted_items(items: tuple, sort: str, direction: str, seed: int = 1, *, groups=False) -> tuple:
+    """时间沿用账本稳定顺序。其余列按值和条目编号排序，相同种子跨页结果稳定。"""
     if sort not in FOLLOW_SORTS:
         return items
     if sort == "new":
         return items if direction == "desc" else tuple(reversed(items))
-    if sort == "rand":
-        rank = _seed_key(seed)
-        return tuple(sorted(items, key=lambda item: rank(item.id)))
-    # id 兜底与 store 同一个道理：并列值在两次请求间不许换位置，否则翻页会重复或漏掉。
-    return tuple(sorted(items, key=lambda item: (_item_rank(item, sort), item.id),
-                        reverse=direction == "desc"))
+    scale = (int(seed or 1) % 99991 or 7) if sort == 'rand' else None
+    posts = (item.primary for item in items) if groups else items
+    ranked = [(item.id, _item_rank(item, sort)) for item in posts]
+    if module := native_stream.extension():
+        order = module.follow_order(ranked, direction == 'desc', scale)
+    elif scale is not None:
+        order = sorted(range(len(items)), key=lambda i: (ranked[i][0] * scale % 99991, ranked[i][0]))
+    else:
+        order = sorted(range(len(items)), key=lambda i: (ranked[i][1], ranked[i][0]), reverse=direction == 'desc')
+    return tuple(items[index] for index in order)
 
 
 def _sorted_groups(groups: tuple, sort: str, direction: str, seed: int = 1) -> tuple:
-    """分完组再排一次。
-
-    `store.group()` 结尾无条件按 `newest_at` 倒序——那是它自己的默认次序，不是这一页
-    要的次序。少了这一步，条目那一层的排序就只决定「哪些条目进这一页」，页面上摆出来
-    的仍是按时间：选「时长」看到的是一页长片，但它们内部照旧按更新时间排，看着像没生效。
-    两层共用同一个 `_item_rank`，否则同一批东西在选页和摆页时会有两种顺序。
-    """
-    if sort not in FOLLOW_SORTS:
-        return groups
-    if sort == "new":
-        return groups if direction == "desc" else tuple(reversed(groups))
-    if sort == "rand":
-        rank = _seed_key(seed)
-        return tuple(sorted(groups, key=lambda group: rank(group.primary.id)))
-    return tuple(sorted(groups,
-                        key=lambda group: (_item_rank(group.primary, sort), group.primary.id),
-                        reverse=direction == "desc"))
+    """分组后按主条目恢复页面所选次序，组内先后不变。"""
+    return _sorted_items(groups, sort, direction, seed, groups=True)
 
 
 #: 建议分组的名字与先后。顺序在这里定，页面照抄——两侧各排一次的话，改了一侧就会
@@ -2004,7 +1982,7 @@ def _page_groups(contract, everything, counted, by_author, *, source_id, statuse
     # 的几份上传落在相邻两页，页面上就是两张卡。所以整批分组，`limit` 数的是组。
     cached = order[0] != "rand" and not any(args.get(key) for key in FOLLOW_FILTER_ARGS)
     ranked = (_cached_ranked_groups(contract, source_id, statuses, order) if cached
-              else _rank_groups(everything, counted, by_author, statuses, order))
+              else _rank_groups(everything, _sorted_items(counted, *order), by_author, statuses, order))
     offset, limit = window
     return ranked[offset:offset + limit], len(ranked) > offset + limit
 
@@ -2139,8 +2117,7 @@ def q_follow(contract, args) -> dict:
             return _item_page(_item_groups(contract, source_id).get(item_id),
                               payload, sources, author_aliases)
         everything = _browsable_items(contract, source_id)
-        counted = _sorted_items(
-            tuple(item for item in everything if _matches(item)), sort, direction, seed)
+        counted = tuple(item for item in everything if _matches(item))
         ranked, has_more = _page_groups(
             contract, everything, counted, by_author, source_id=source_id, statuses=statuses,
             order=(sort, direction, seed), window=(offset, limit), summary=summary, args=args)
@@ -2208,10 +2185,10 @@ def _suggestions(contract, sources) -> list[dict]:
 def _write_item_ids(body) -> list[int]:
     item_id = body.get("item")
     item_ids = body.get("items")
-    if isinstance(item_id, int):
+    if item_ids is None and type(item_id) is int and 0 < item_id < 2**63:
         return [item_id]
-    if isinstance(item_ids, list) and 0 < len(item_ids) <= 1000:
-        if not all(isinstance(value, int) for value in item_ids):
+    if item_id is None and isinstance(item_ids, list) and 0 < len(item_ids) <= 1000:
+        if not all(type(value) is int and 0 < value < 2**63 for value in item_ids):
             raise ValueError("items must contain only integer follow item ids")
         return list(dict.fromkeys(item_ids))
     raise ValueError("item must be an integer follow item id or items a non-empty list")
@@ -2235,33 +2212,105 @@ def w_follow_tag(contract, body) -> dict:
     raise UserValueError('api.follow.itemUnavailable')
 
 
+def _entry_key(provider, ref, external):
+    """关联站点、来源和站内编号，防止数字行号复用后把旧回执应用到新动态。"""
+    if module := native_stream.extension():
+        return module.follow_entry_key(provider, ref, external)
+    digest = hashlib.sha256()
+    for field in (provider, ref, external):
+        data = field.encode()
+        digest.update(len(data).to_bytes(8, 'big'))
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def _entry_keys(value, ids):
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {str(item) for item in ids}:
+        raise UserValueError('api.follow.itemUnavailable')
+    if not all(isinstance(stamp, str) and len(stamp) == 64 for stamp in value.values()):
+        raise UserValueError('api.follow.itemUnavailable')
+    return {item: value[str(item)] for item in ids}
+
+
+def _status_restore(previous, ids):
+    if previous is None:
+        return None
+    if not isinstance(previous, dict) or not previous:
+        raise UserValueError('api.follow.itemUnavailable')
+    selected = {str(item): item for item in ids}
+    restore = {}
+    for key, status in previous.items():
+        if type(key) not in (str, int) or str(key) not in selected or status not in _STATUSES:
+            raise UserValueError('api.follow.itemUnavailable')
+        item = selected[str(key)]
+        if item in restore:
+            raise UserValueError('api.follow.itemUnavailable')
+        restore[item] = status
+    return restore
+
+
+def _status_change(connection, ids, target, expected, restore, keys):
+    if module := native_stream.extension():
+        return module.follow_status(connection, ids, target, expected, restore, keys)
+    rows = connection.execute(
+        "SELECT i.id,i.status,i.asset_id,s.provider,s.ref,i.external_id FROM follow_item i"
+        " JOIN follow_source s ON s.id=i.source_id WHERE i.id IN (SELECT value FROM json_each(?)) ORDER BY i.id",
+        (json.dumps(ids),)).fetchall()
+    if keys is not None and any(_entry_key(row[3], row[4], row[5]) != keys[row[0]] for row in rows):
+        return 'changed', []
+    if len(rows) != len(ids):
+        return 'missing', []
+    if expected is not None and any(row[1] != expected for row in rows):
+        return 'changed', []
+    changes = {}
+    for row in rows:
+        item, current, asset = row[:3]
+        destination = target if restore is None else restore.get(item)
+        if destination is None:
+            continue
+        if destination == 'saved' and (restore is None or asset is None):
+            return 'invalid', []
+        if destination not in _STATUSES:
+            return 'invalid', []
+        if destination != current:
+            changes.setdefault(destination, []).append(item)
+    for status in ('new', 'seen', 'ignored', 'saved'):
+        if status in changes:
+            connection.execute("UPDATE follow_item SET status=? WHERE id IN (SELECT value FROM json_each(?))",
+                               (status, json.dumps(changes[status])))
+    return 'ok', [(row[0], row[1]) for row in rows]
+
+
 def w_follow_status(contract, body) -> dict:
-    """改条目状态，回执带上每一条原来的状态（`previous`），撤销时原样带回来写回去。"""
+    """同一事务内核对整批状态，回执保留每一条的原状态供撤销。"""
     item_ids = _write_item_ids(body)
-    restore = body.get("previous")
-    status = str(body.get("to") or "")
-    marks = ",".join("?" * len(item_ids))
+    keys = _entry_keys(body.get('entries'), item_ids)
+    restore = _status_restore(body.get('previous'), item_ids)
+    expected = body.get('expected')
+    if expected is not None and expected not in _STATUSES:
+        raise UserValueError('api.follow.itemUnavailable')
+    status = str(body.get('to') or '')
     with contract.database.write_transaction() as connection:
-        store = _store(contract, connection)
-        before = {str(row[0]): row[1] for row in connection.execute(
-            f"SELECT id,status FROM follow_item WHERE id IN ({marks})", item_ids)}
+        outcome, rows = _status_change(connection, item_ids, status, expected, restore, keys)
+        if outcome == 'missing':
+            raise UserValueError('api.follow.itemMissing')
+        if outcome == 'changed':
+            raise UserValueError('api.follow.itemChanged', status_code=409)
+        if outcome != 'ok':
+            raise UserValueError('api.follow.itemUnavailable')
+        before = {str(item): state for item, state in rows}
         if restore is not None:
-            # 撤销：只写回这一批交回来的原状态，`saved` 也照原样，不经 `save_asset`。
-            if not isinstance(restore, dict) or {int(key) for key in restore} - set(item_ids):
-                raise ValueError("previous must map this batch's items to their earlier status")
-            for key, value in restore.items():
-                if value not in ("new", "seen", "saved", "ignored"):
-                    raise ValueError(f"unknown follow status: {value}")
-                connection.execute("UPDATE follow_item SET status=? WHERE id=?", (value, int(key)))
-            return {"ok": True, "items": item_ids, "previous": before}
-        for item_id in item_ids:
-            store.set_status(item_id, status)
-        if status == "ignored":
-            # 忽略与「想要」互斥：忽略了的条目撤掉还没入库的想要。
+            ignored = [item for item, state in restore.items() if state == 'ignored']
+            if ignored:
+                wants.drop_follow_items(connection, ignored)
+            return {'ok': True, 'items': item_ids, 'previous': before}
+        if status == 'ignored':
             wants.drop_follow_items(connection, item_ids)
-    result = {"ok": True, "items": item_ids, "status": status, "previous": before}
+    result = {'ok': True, 'items': item_ids, 'status': status, 'previous': before}
     if len(item_ids) == 1:
-        result["item"] = item_ids[0]
+        result['item'] = item_ids[0]
     return result
 
 

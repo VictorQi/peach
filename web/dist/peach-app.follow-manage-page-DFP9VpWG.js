@@ -1,7 +1,7 @@
 (function() {
 	try {
 		var e = typeof globalThis < "u" ? globalThis : typeof window < "u" ? window : typeof global < "u" ? global : typeof self < "u" ? self : {}, t = new e.Error().stack;
-		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "5961b069-c4e1-4ad1-8436-4387d5ab1206", e._sentryDebugIdIdentifier = "sentry-dbid-5961b069-c4e1-4ad1-8436-4387d5ab1206");
+		t && (e._sentryDebugIds = e._sentryDebugIds || {}, e._sentryDebugIds[t] = "0b73ba94-fea5-4c00-920b-7c5e751fb17c", e._sentryDebugIdIdentifier = "sentry-dbid-0b73ba94-fea5-4c00-920b-7c5e751fb17c");
 	} catch {}
 })();
 import { $76d00c5a4edb230a$export$76ccd210b9029917 as e, $76d00c5a4edb230a$export$816b5d811295e6bc as t, $76d00c5a4edb230a$export$b59bdbef9ce70de2 as n, $76d00c5a4edb230a$export$f6f0c3fe4ec306ea as r, $76d00c5a4edb230a$export$f850895b287ef28e as i, $ea3928288112382f$export$439d29a4e110a164 as a, $l as o, ActionSpinner as s, Button as c, ButtonLink as l, Bx as u, COLUMN_SORT as d, Checkbox as f, ChevronSortDown as p, Chip as m, CollapseChevron as h, CollapseRegion as g, ColumnFilterAvatar as _, ColumnFilterChips as v, Ct as y, DataTableFooter as b, DataTableFrame as ee, DataTableSort as x, DeleteIcon as S, EmptyFocusButton as C, EmptyState as te, ErrorText as ne, ExternalLink as w, FEEDS_KEY as re, FEED_SOURCE_CARD as T, FEED_SOURCE_COLUMNS as ie, FEED_SOURCE_COLUMN_LABELS as E, FEED_SOURCE_FOOTER as D, FEED_SOURCE_TABLE as O, FOLLOW_CHECK_KEY as k, FOLLOW_CHECK_TASK as ae, FOLLOW_CREDENTIALS_KEY$1 as A, FOLLOW_MANAGE_KEY as j, FOLLOW_MANAGE_NAV as M, FOLLOW_RESOLVE_KEY as N, FieldLabel as P, FollowSearch as oe, Gg as se, Help as F, IndexSearch as ce, Input as I, LAYOUTS as le, LEGACY_AVATAR_IMG as L, LR as ue, LinkButton as de, ModalFrame as fe, ModalHeader as R, Note as z, OV as pe, P7 as me, QueryErrorNote as B, Rt as V, SORT_DEFAULT_DIR as H, SORT_OPTIONS as he, STAT_STRIP_SIX as ge, Select as _e, SelectItem as ve, SelectItemsIcon as U, SelectionDock as ye, SelectionPopover as be, SiteIcon as W, SiteLabel as xe, SortDirectionIcon as Se, SortableBoardTabs as Ce, StatButton as we, Switch as Te, Table as Ee, TableColumnControls as De, TableColumnResizer as Oe, TableSelectionHeader as ke, TableToolbar as G, TaskProgress as Ae, Un as je, Wt as K, Xf as Me, Xl as Ne, __toESM as Pe, activityKind as Fe, addAlias as Ie, addSource as Le, apiGet as Re, authorGroups as ze, authorName as Be, avatarInner as Ve, busyProps as q, cardClass as He, checkEvidenceGap as Ue, checkFailures as We, checkFeeds as Ge, checkReceipt as Ke, checkSummary as qe, checkedText as Je, clickedBlank as Ye, codedText as Xe, columnOrderingFeature as Ze, columnVisibilityFeature as Qe, confirmModal as $e, createColumnHelper as et, createPaginatedRowModel as tt, createSortedRowModel as J, credentialDone as nt, cx as rt, dZ as it, dropSources as at, du as ot, enterPageSelection as st, errorHeadline as ct, errorMessage as Y, exitPageSelection as lt, feedIntervalText as ut, feedSourcesSkeleton as dt, fetchCheckJob as ft, fetchCredentials as pt, fetchFeeds as mt, fetchFollow as ht, fetchResolveJob as gt, fetchSuggestions as _t, flexRender as vt, followFeedPages as yt, followListSurfaceSkeleton as bt, groupByAuthor as xt, isBroken as St, isLayout as Ct, jf as wt, jobText as Tt, joinList as Et, keepSelected as Dt, localTime as Ot, lookupFeedActor as kt, mapLimit as At, markAllPending as jt, pageSizeOf as Mt, pageWindow as Nt, patchSource as Pt, queryClient as Ft, quoted as It, radioGroupKeys as Lt, radioKey as Rt, reloadFollowManage as zt, removeAlias as Bt, removeFeed as Vt, removeSource as Ht, renameAliasGroup as Ut, require_jsx_runtime as Wt, require_react as Gt, resolveFollowSort as Kt, rowPaginationFeature as qt, rowSelectionFeature as Jt, rowSelectionOperation as Yt, rowSortingFeature as Xt, runBulkAction as Zt, selectionState as Qt, serverLabel as $t, setFeedEnabled as en, setSourceEnabled as tn, sortLabel as nn, startCheck as rn, startResolve as an, statHostClass as on, statSkeletonHtml as sn, statusText as cn, suggestFeedActors as ln, t as X, tableFeatures as un, tableRows as dn, th as fn, toggleGroup as pn, unmarkItems as mn, useAction as hn, useBackgroundJob as gn, useMutation as _n, usePageSelection as vn, useQuery as yn, useRectangleSelection as bn, useRememberedPageSize as xn, useRememberedPagination as Sn, useRowWorkContext as Cn, useTable as wn, useTableFilters as Tn, useTablePreferences as En, useTableSelection as Dn, useWorkContextMenu as On, utcDate as kn, zH as An } from "./peach-app.js";
@@ -2462,7 +2462,7 @@ function Ur(a) {
 		},
 		onError: (e) => L(Y(e))
 	}), Ne = _n({
-		mutationFn: jt,
+		mutationFn: ({ to: e, keys: t }) => jt(e, t),
 		onSuccess: (e) => {
 			zt(), e.failed ? L(X("follow:sourceList.bulkMarkFailed", {
 				failed: e.failed,
@@ -2526,9 +2526,19 @@ function Ur(a) {
 				body: X("follow:sourceList.markIgnoredBody", { count: t }),
 				recovery: X("shell:batchFollow.ignoreRecovery")
 			},
-			run: async () => (t = (await Ne.mutateAsync(e)).marked, async () => {
-				await mn(t), await zt();
-			}),
+			run: async () => {
+				let n = /* @__PURE__ */ new Map();
+				return t = (await Ne.mutateAsync({
+					to: e,
+					keys: n
+				})).marked, async () => {
+					try {
+						await mn(t, e, n);
+					} finally {
+						await zt();
+					}
+				};
+			},
 			receipt: () => X("follow:sourceList.bulkMarked", { count: t.length })
 		};
 	}, Ve = (e, t) => G.mutate({
@@ -3392,4 +3402,4 @@ function Jr(e) {
 }
 export { Jr as FollowManagePage };
 
-//# debugId=5961b069-c4e1-4ad1-8436-4387d5ab1206
+//# debugId=0b73ba94-fea5-4c00-920b-7c5e751fb17c

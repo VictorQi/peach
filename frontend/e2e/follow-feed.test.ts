@@ -678,7 +678,7 @@ describe('关注页岛', () => {
     }
   });
 
-  it('标记已看与稍后看：请求体只带条目与目标，卡上立刻换状态', { timeout: 60_000 }, async () => {
+  it('标记已看前检查当前状态，保存时保留原有请求字段', { timeout: 60_000 }, async () => {
     const opened = await openFollowFeed(browser, '/follow', DESKTOP);
     try {
       const page = opened.page;
@@ -692,7 +692,7 @@ describe('关注页岛', () => {
       await card.locator('[data-follow-save="1001"]').click();
       await card.locator('[data-follow-save="1001"][aria-label="已保存"]').waitFor();
       assert.deepEqual(opened.stub.writes, [
-        { url: '/api/follow/status', body: { item: 1001, to: 'seen' } },
+        { url: '/api/follow/status', body: { item: 1001, to: 'seen', expected: 'new' } },
         { url: '/api/follow/save', body: { item: 1001 } },
       ]);
       assert.deepEqual(opened.problems, []);

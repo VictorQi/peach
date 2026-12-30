@@ -10,6 +10,7 @@ pub mod entity;
 pub mod facets;
 pub mod filters;
 pub mod folders;
+pub mod follow;
 pub mod gallery;
 pub mod lists;
 pub mod parts;

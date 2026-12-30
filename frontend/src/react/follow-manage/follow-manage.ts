@@ -525,10 +525,12 @@ export const MARK_BATCH = 1000;
 /** 「全部标为」最多取几轮待处理清单：一轮最多标 `MARK_BATCH` 组，十万条以上的积压不在一次点击里收完。 */
 const MARK_ROUNDS = 100;
 
-export const markItems = (items: number[], to: string) =>
-  apiSend<{ ok: boolean; items: number[] }>(FOLLOW_STATUS_URL, { items, to });
+export const markItems = (items: number[], to: string, expected: string, keys: ReadonlyMap<number, string>) => {
+  const entries = keys.size ? Object.fromEntries(items.map(id => [id, keys.get(id)])) : undefined;
+  return apiSend<{ ok: boolean; items: number[] }>(FOLLOW_STATUS_URL, { items, to, expected, entries });
+};
 
-type PendingRow = { id: number; status: string };
+type PendingRow = { id: number; status: string; entry_key?: string };
 /** 待处理的未看条目，最多 `MARK_BATCH` 组；`has_more` 说后面还有。 */
 export const fetchPending = () =>
   apiGet<{ groups?: { primary: PendingRow; variants: PendingRow[]; duplicates: PendingRow[] }[]; has_more?: boolean }>(
@@ -536,22 +538,24 @@ export const fetchPending = () =>
 
 /** 把未看条目全部标成 `to`：取一页待处理、按 `MARK_BATCH` 条一批写，写完再从第一页取，直到取不到为止。
  *  标过的离开 `status=new`，所以不按偏移翻页；写失败的那批不再重取，免得一直撞同一个错。 */
-export async function markAllPending(to: string): Promise<{ total: number; failed: number; error?: unknown; marked: number[] }> {
+export async function markAllPending(to: string, keys = new Map<number, string>()) {
   const tried = new Set<number>();
   const marked: number[] = [];
   let failed = 0;
   let error: unknown;
   for (let round = 0; round < MARK_ROUNDS; round += 1) {
     const pending = await fetchPending();
-    const ids = [...new Set((pending.groups || [])
+    const rows = (pending.groups || [])
       .flatMap((group) => [group.primary, ...group.variants, ...group.duplicates])
-      .filter((item) => item.status === 'new' && !tried.has(item.id)).map((item) => item.id))];
+      .filter((item) => item.status === 'new' && !tried.has(item.id));
+    for (const row of rows) if (row.entry_key) keys.set(row.id, row.entry_key);
+    const ids = [...new Set(rows.map(item => item.id))];
     if (!ids.length) break;
     for (let start = 0; start < ids.length; start += MARK_BATCH) {
       const batch = ids.slice(start, start + MARK_BATCH);
       for (const id of batch) tried.add(id);
       try {
-        await markItems(batch, to);
+        await markItems(batch, to, 'new', keys);
         marked.push(...batch);
       } catch (cause) {
         failed += batch.length;
@@ -564,8 +568,10 @@ export async function markAllPending(to: string): Promise<{ total: number; faile
 }
 
 /** 把这一批条目改回未看：「全部标记」的撤销，按批量接口的上限分批发。 */
-export async function unmarkItems(ids: readonly number[]): Promise<void> {
-  for (let start = 0; start < ids.length; start += MARK_BATCH) await markItems(ids.slice(start, start + MARK_BATCH), 'new');
+export async function unmarkItems(ids: readonly number[], expected: 'seen' | 'ignored', keys: ReadonlyMap<number, string> = new Map()): Promise<void> {
+  for (let start = 0; start < ids.length; start += MARK_BATCH) {
+    await markItems(ids.slice(start, start + MARK_BATCH), 'new', expected, keys);
+  }
 }
 
 /** 一条订阅源。字段以 `feeds.sources`（`src/peach/feeds.py`）为准。 */
