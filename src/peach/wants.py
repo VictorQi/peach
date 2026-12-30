@@ -32,7 +32,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from . import native_stream
 from .catalog_rules import normalise_code_key
-from .release_codes import release_code_from_filename
+from .release_codes import release_code_from_filename, supplied_product
 from .record_rehome import code_key as asset_code_key
 from .user_messages import UserValueError
 
@@ -140,6 +140,7 @@ def _chunks(values: list) -> Iterable[list]:
 def _register(connection) -> None:
     """扫描那条连接是裸 `sqlite3.connect`，没有挂 `normalise_code_key`；补上同一份实现。"""
     connection.create_function("normalise_code_key", 1, normalise_code_key, deterministic=True)
+    connection.create_function("peach_release_filename", 1, release_code_from_filename, deterministic=True)
 
 
 def parse_code(text: str | None) -> tuple[str, str]:
@@ -219,8 +220,9 @@ def in_library(connection, key: str) -> bool:
     """这个番号键在库里有没有一部：与 `feeds.in_library` 同一口径，只算视频，已消失的不算，回收站里的算。"""
     _register(connection)
     return connection.execute(
-        "SELECT 1 FROM asset WHERE medium='video' AND code IS NOT NULL AND COALESCE(disposal,'')<>'vanished'"
-        " AND normalise_code_key(code)=? LIMIT 1", (key,)).fetchone() is not None
+        "SELECT 1 FROM asset WHERE medium='video' AND COALESCE(disposal,'')<>'vanished'"
+        " AND normalise_code_key(coalesce(nullif(code,''),peach_release_filename(name)))=? LIMIT 1",
+        (key,)).fetchone() is not None
 
 
 def _shell(connection, key: str, feed_id: int | None = None) -> dict | None:
@@ -241,9 +243,13 @@ def add_code(connection, text: str, *, origin: str = "code", now: str | None = N
     """
     if origin not in ("code", "feed"):
         raise ValueError(f"unknown want origin: {origin}")
-    code, key = parse_code(text)
-    if feed_id is not None and normalise_code_key(text.strip()) != key:
-        raise UserValueError("errors.wants.codeUnrecognized", {"text": text})
+    if feed_id is None:
+        code, key = parse_code(text)
+    else:
+        code = supplied_product(text)
+        if not code:
+            raise UserValueError("errors.wants.codeUnrecognized", {"text": text})
+        key = normalise_code_key(code)
     moment = now or stamp()
     if module := native_stream.extension():
         _register(connection)
@@ -561,8 +567,8 @@ def pending_targets(connection, *, today: date | None = None) -> list[WantTarget
             "w.follow_item_id,f.url AS follow_url,w.search_count,w.last_search_at,w.last_search_outcome,"
             "w.state,w.created_at,w.updated_at FROM want_item w LEFT JOIN follow_item f ON f.id=w.follow_item_id"
             " WHERE w.state='wanted' AND (w.code_key IS NULL OR w.code_key NOT IN"
-            " (SELECT coalesce(normalise_code_key(code),'') FROM asset WHERE medium='video'"
-            " AND code IS NOT NULL AND coalesce(disposal,'')<>'vanished'))"
+            " (SELECT coalesce(normalise_code_key(coalesce(nullif(code,''),peach_release_filename(name))),'')"
+            " FROM asset WHERE medium='video' AND coalesce(disposal,'')<>'vanished'))"
             " ORDER BY w.created_at, w.id")
     targets = [WantTarget(
         id=int(row["id"]), code=row["code"], code_key=row["code_key"], title=row["title"],

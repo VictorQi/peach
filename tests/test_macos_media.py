@@ -56,6 +56,9 @@ class MacMediaBundleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native_files(app)
         notices.write_text("tokio 1\npyo3 1\nlibwebp-sys 1\nAdditional IP Rights Grant (Patents)", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            native_files(app)
+        notices.write_text(notices.read_text(encoding="utf-8") + "\nhtml5gum 1", encoding="utf-8")
         self.assertEqual(native_files(app), (worker, library))
         if sys.platform != "win32":
             outside = worker.rename(self.root / worker.name)

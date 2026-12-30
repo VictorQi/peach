@@ -20,6 +20,22 @@ def release_code_from_filename(name, *, patterns=()):
     return rules.release_code_from_filename(name, patterns=patterns)
 
 
+def supplied_product(value: object) -> str | None:
+    """站点明确给出的商品号单独判定，不拼接标题或猜测文件名。"""
+    raw = value.strip() if isinstance(value, str) else ''
+    if not re.fullmatch(r'[A-Za-z0-9_-]{2,80}', raw):
+        return None
+    if raw.upper().startswith('FC2'):
+        product = re.fullmatch(r'FC2[-_]?(?:PPV[-_]?)?([0-9]{5,})', raw, re.I)
+        if not product:
+            return None
+        return 'FC2-PPV-' + product[1]
+    code = rules.normalise_code_key(raw)
+    if not rules.is_jav_code(code) or not rules.same_release_code(rules.release_code_from_product(code), code):
+        return None
+    return code
+
+
 def content_matches(code, content_id, publisher):
     """DMM 和 r18.dev 的商品号必须独立对得上。另有发行编号时两者都要核对。"""
     if not isinstance(content_id, str) or not re.fullmatch(r'[A-Za-z0-9_]{1,80}', content_id):

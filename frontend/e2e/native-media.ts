@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'feed-check' ? '/subscriptions?tab=list'
   : action === 'follow-save' ? '/posts/1'
   : action === 'follow-cycle' ? '/subscriptions?tab=list'
   : action === 'follow-fields' ? '/settings/subscriptions'
@@ -108,6 +109,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'feed-check') {
+    await verifySubscriptions();
   } else if (action === 'follow-save') {
     await verifySavedLink();
   } else if (action === 'follow-cycle') {
@@ -515,6 +518,76 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifySubscriptions() {
+  const origin = new URL(page.url()).origin;
+  const post=(path:string)=>page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()==='POST');
+  const get=async(path:string)=>{
+    const response=await page.request.get(origin+path);
+    assert.equal(response.status(),200);
+    return response.json();
+  };
+  const button=page.getByRole('button',{name:'拉取 Lake Editions',exact:true}).first();
+  await button.waitFor();
+  const manual=post('/api/feeds/check');
+  await button.click();
+  const response=await manual;
+  assert.deepEqual(response.request().postDataJSON(),{sources:[1],background:true});
+  const id=(await response.json()).job_id;
+  const deadline=Date.now()+10000;
+  let status=await get('/api/feeds/check');
+  while ((status.job_id!==id||status.status==='running') && Date.now()<deadline) {
+    await new Promise(resolve=>setTimeout(resolve,75));
+    status=await get('/api/feeds/check');
+  }
+  assert.equal(status.status,'complete');
+  assert.equal(status.checked,1);
+  assert.equal(status.results[0].ok,true);
+  assert.deepEqual(status.results[0].codes,['SSIS-950C','ABP-123A','TEST-700']);
+  assert.equal(status.results[0].fresh,4);
+  assert.equal(status.results[0].without_code,1);
+  const row = page.getByRole('row').filter({has: page.getByRole('button',{name:'拉取 Lake Editions',exact:true})}).first();
+  await row.getByText('3 条',{exact:true}).waitFor();
+  assert.equal(await button.isEnabled(),true);
+  await page.screenshot({path:join(artifacts,'feed-first.png')});
+  await page.goto(origin+'/settings/subscriptions');
+  const wrap=page.locator('#feedScheduleSetting');
+  const input=wrap.locator('input[aria-label="订阅源拉取间隔"]');
+  await input.waitFor();
+  const saved=post('/api/feeds/schedule');
+  await input.fill('480');
+  await input.press('Enter');
+  const interval=await(await saved).json();
+  assert.equal(interval.enabled,true);
+  assert.equal(interval.interval_minutes,480);
+  const fire=await page.request.post(origin+'/api/feeds/schedule/run',{headers:{Origin:origin},data:{}});
+  assert.equal(fire.status(),200);
+  assert.equal((await fire.json()).running,true);
+  const end=Date.now()+10000;
+  let schedule=await get('/api/feeds/schedule');
+  while(schedule.running&&Date.now()<end) {
+    await new Promise(resolve=>setTimeout(resolve,75));
+    schedule=await get('/api/feeds/schedule');
+  }
+  assert.equal(schedule.running,false);
+  const auto=await get('/api/feeds/check');
+  assert.equal(schedule.last_checked,2);
+  assert.deepEqual(auto.results.map((r:{source:number;codes:string[]})=>[r.source,r.codes]),[
+    [2,['092415_001','092415-001']], [3,['SSIS-950','MXDLP-343']]]);
+  const entries=await get('/api/feeds/discoveries');
+  assert.deepEqual(entries.items.map((x:{code:string})=>x.code).sort(),
+    ['SSIS-950C','ABP-123A','TEST-700','092415_001','092415-001','SSIS-950','MXDLP-343'].sort());
+  await wrap.evaluate(element=>element.scrollIntoView({block:'center',behavior:'instant'}));
+  const [disabled] = await Promise.all([
+    post('/api/feeds/schedule'), wrap.locator('[data-setting-switch]').click(),
+  ]);
+  const stop=await disabled.json();
+  assert.equal(stop.enabled,false);
+  assert.equal(stop.next_run_at,null);
+  await wrap.getByRole('switch',{checked:false}).waitFor();
+  await wrap.evaluate(element=>element.scrollIntoView({block:'center',behavior:'instant'}));
+  await page.screenshot({path:join(artifacts,'feed-interval.png')});
 }
 
 async function verifySavedLink() {

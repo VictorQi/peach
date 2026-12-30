@@ -9,6 +9,7 @@ pub mod directory;
 pub mod discovery;
 pub mod entity;
 pub mod facets;
+pub mod feeds;
 pub mod filters;
 pub mod folders;
 pub mod follow;

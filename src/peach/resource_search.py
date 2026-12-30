@@ -28,14 +28,13 @@ from torznab.exceptions import TorznabAPIError
 from torznab.parser import parse_capabilities, parse_torznab
 
 from .catalog_rules import (
-    DIGIT_LABEL_PATTERN, UNCENSORED_EDITIONS, is_jav_code, is_repost_site_label, jav_edition_badges, normalise_code_key,
-    release_code_from_product, same_release_code,
+    DIGIT_LABEL_PATTERN, UNCENSORED_EDITIONS, is_repost_site_label, jav_edition_badges, same_release_code,
 )
 from .coded_text import Said, coded, parallel
 from .catalog_vocabulary import CHINESE_SUBTITLES, RESOURCE_CHINESE_SUBTITLES
 from . import native_stream
 from .downloads import normalise_info_hash, parse_magnet
-from .release_codes import release_code_from_filename
+from .release_codes import release_code_from_filename, supplied_product
 from .jav_editions import bonus_pattern
 from .follow_secrets import CredentialError, CredentialStore
 from .feeds import scan_code
@@ -226,16 +225,8 @@ def resource_identity(title, code, *, source='', url='', bonus=None):
 
 def query_code(value: object) -> str:
     """资源检索只传完整番号，文件名解析留在本地。"""
-    raw = value.strip() if isinstance(value, str) else ''
-    if not re.fullmatch(r'[A-Za-z0-9_-]{2,80}', raw):
-        raise UserValueError('errors.resourceSearch.invalidCode')
-    if raw.upper().startswith('FC2'):
-        product = re.fullmatch(r'FC2[-_]?(?:PPV[-_]?)?([0-9]{5,})', raw, re.I)
-        if not product:
-            raise UserValueError('errors.resourceSearch.invalidCode')
-        return 'FC2-PPV-' + product[1]
-    code = normalise_code_key(raw)
-    if not is_jav_code(code) or not same_release_code(release_code_from_product(code), code):
+    code = supplied_product(value)
+    if not code:
         raise UserValueError('errors.resourceSearch.invalidCode')
     return code
 

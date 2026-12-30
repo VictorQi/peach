@@ -18,6 +18,8 @@ Peach 按 GNU Affero 通用公共许可证 3.0 或更新版本发布（[LICENSE]
 
 本地 DASH 时间轴使用 [roxmltree](https://crates.io/crates/roxmltree)（MIT 或 Apache-2.0）。
 
+订阅作品卡使用 [html5gum](https://crates.io/crates/html5gum)（MIT）读取 HTML。许可原文随原生组件提供。
+
 外部播放沿用 [hmac](https://crates.io/crates/hmac) 与 [sha2](https://crates.io/crates/sha2)（MIT 或 Apache-2.0）。
 
 ## Python 运行依赖

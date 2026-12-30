@@ -13,18 +13,23 @@ Feed 只回答一个问题——最近出了哪些番号。一次拉取的全部
 """
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
+from itertools import islice
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from . import native_stream
 from .catalog_rules import normalise_code_key, release_code_from_text
 from .coded_text import Said, coded, columns, restored
-from .content_words import COMPILATION_TITLE, DMM_HOURS, DMM_MINUTES, JAVDB_WORK_COUNT, VR_RELEASE_MARKER
+from .content_words import COMPILATION_TITLE, DMM_HOURS, DMM_MINUTES, VR_RELEASE_MARKER
 from .entities import normalize_entity_name
+from .release_codes import supplied_product
+from .source_page_words import JAVDB_COUNT
 from .user_messages import UserValueError
 
 #: JavDB 演员页当伪 Feed 抓。它按发行日排在前面，所以「还没发行的作品」会先出现。
@@ -65,18 +70,7 @@ MAX_NEW_PER_POLL = 20
 #: `release_code_from_text` 认不出来（2026-09-22 实测一份种子站标题 75 条里只认出 3 条）。
 _TOKEN = re.compile(r"[^\s\[\]()（）【】{}、,，/|_+]+")
 
-#: JavDB 演员页的一部作品：`/v/<id>` 是条目身份，`<strong>` 里是干净的番号，
-#: `.meta` 是发行日。固件照抓回来的那份 HTML 写，不按记忆重画。
-_JAVDB_BOX = re.compile(
-    r'<a href="(?P<href>/v/[A-Za-z0-9]+)" class="box"'
-    r'.*?<div class="video-title"><strong>(?P<code>[^<]*)</strong>(?P<title>.*?)</div>'
-    r'.*?<div class="meta">\s*(?P<date>\d{4}-\d{2}-\d{2})',
-    re.S)
-_TAGS = re.compile(r"<[^>]+>")
-#: 演员页标题栏：站上这一页挂在哪个名字下，和页面自报的作品数。一位女优常有两页，
-#: 本名一页、旧艺名一页（森日向子的另一页挂在「白石アイリ」下），名字是区分两行的唯一线索。
-_JAVDB_ACTOR_NAME = re.compile(r'<span class="actor-section-name">([^<]*)</span>')
-_JAVDB_WORK_COUNT = re.compile(JAVDB_WORK_COUNT)
+_JAVDB_WORK_COUNT = re.compile(JAVDB_COUNT)
 
 #: 合集的标题记号：精选、总集、连发。`BEST` 前后不许紧挨字母，`BESTIE` 那种词不算。
 _COMPILATION_TITLE = re.compile(COMPILATION_TITLE)
@@ -205,7 +199,7 @@ class FeedEntry:
     title: str
     link: str | None = None
     published_at: str | None = None
-    #: 来源明说的商品番号（DMM 的 `makerContentId`）。给了就只认它，空串表示来源没给出能认的番号，
+    #: JavDB 的作品编号栏或 DMM 的 `makerContentId`。给了就只认它，空串表示没有明确的番号，
     #: 不再回头从标题里找；为 None 时才按标题找。
     product_code: str | None = None
     #: 来源列表里就带着的出演名单（`、` 分隔）与厂牌。为 None 表示这个来源列表里没有。
@@ -215,7 +209,7 @@ class FeedEntry:
     @property
     def code(self) -> str | None:
         if self.product_code is not None:
-            return scan_code(self.product_code, product=True) or None
+            return supplied_product(self.product_code)
         return scan_code(self.title) or None
 
 
@@ -239,6 +233,102 @@ def _published(value: str) -> str | None:
         return None
 
 
+class _ActorPage(HTMLParser):
+    """未加载原生组件时，按同样的卡片边界读取作品。"""
+
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self.name = ''
+        self.labels = []
+        self.field = ''
+        self.item = None
+        self.steps = 0
+
+    def _step(self):
+        self.steps += 1
+        if self.steps > 100000 or len(self.rows) >= MAX_ENTRIES:
+            raise _ActorStop()
+
+    def handle_starttag(self, tag, attrs):
+        self._step()
+        attr = dict(reversed(attrs))
+        classes = (attr.get("class") or "").split()
+        if tag == 'a':
+            self.item = None
+            self.field = ''
+            href = attr.get("href") or ''
+            if "box" in classes and re.fullmatch('/v/[a-zA-Z0-9]{1,64}', href):
+                self.item = {'href': href}
+        elif self.item is not None:
+            self._open_field(tag, classes)
+        elif tag == 'span' and 'actor-section-name' in classes and not self.name:
+            self.field = 'name'
+        elif tag == 'span' and 'section-meta' in classes and len(self.labels) < 32:
+            self.labels.append('')
+            self.field = 'meta'
+
+    def _open_field(self, tag, classes):
+        if tag == 'div' and 'video-title' in classes:
+            self.field = 'title'
+        elif tag == 'strong' and self.field in ('title','code'):
+            self.field = 'code'
+        elif tag == 'div' and 'meta' in classes:
+            self.field = 'date'
+        else:
+            return
+        if self.field in self.item:
+            self.item['ambiguous'] = True
+        self.item[self.field] = ''
+
+    def handle_data(self, text):
+        self._step()
+        if self.field == 'name':
+            self.name += text
+        elif self.field == 'meta':
+            self.labels[-1] += text
+        elif self.item is not None and self.field:
+            self.item[self.field] += text
+
+    def _finish(self):
+        item = self.item
+        self.item = None
+        self.field = ''
+        if not item or item.get('ambiguous') or not {'title','code','date'}.issubset(item):
+            return
+        date = item['date'].strip()[:10]
+        if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', date):
+            self.rows.append((item['href'], item['code'], item['title'], date))
+
+    def handle_endtag(self, tag):
+        self._step()
+        if tag == 'a':
+            self._finish()
+        elif tag == 'strong' and self.field == 'code':
+            self.field = 'title'
+        elif tag == 'div' or (tag == 'span' and self.item is None):
+            self.field = ''
+
+
+class _ActorStop(Exception):
+    pass
+
+
+def _actor_cards(page):
+    if module := native_stream.extension():
+        return module.feed_cards(page, MAX_ENTRIES)
+    if len(page.encode('utf-8')) > 2 * 1024 * 1024:
+        return None
+    parser = _ActorPage()
+    try:
+        parser.feed(page)
+        parser.close()
+    except _ActorStop:
+        if len(parser.rows) < MAX_ENTRIES:
+            return None
+    return parser.name, parser.labels, parser.rows
+
+
 def parse_javdb_actor(html: str, base_url: str) -> ParsedFeed | None:
     """JavDB 演员页 → 条目，`title` 是这一页挂的名字。一条作品都解不出时返回 None。
 
@@ -253,19 +343,20 @@ def parse_javdb_actor(html: str, base_url: str) -> ParsedFeed | None:
     """
     if not html:
         return None
-    named = _JAVDB_ACTOR_NAME.search(html)
-    name = (named.group(1).strip() or None) if named else None
+    document = _actor_cards(html)
+    if document is None:
+        return None
+    actor, labels, cards = document
+    name = actor.strip() or None
     rows: list[FeedEntry] = []
-    for found in list(_JAVDB_BOX.finditer(html))[:MAX_ENTRIES]:
-        href = found.group("href")
-        code = found.group("code").strip()
-        tail = _TAGS.sub("", found.group("title")).strip()
-        title = f"{code} {tail}".strip() if code else tail
+    for href, product, body, published in cards:
+        code = product.strip()
+        title = f"{code} {body.strip()}".strip()
         rows.append(FeedEntry(href, title, urljoin(base_url, href),
-                              _published(found.group("date"))))
+                              _published(published), product_code=code))
     if not rows:
-        counted = _JAVDB_WORK_COUNT.search(html)
-        if name and counted and int(counted.group(1)) == 0:
+        counts = [text.strip() for text in labels if _JAVDB_WORK_COUNT.fullmatch(text.strip())]
+        if name and counts and all(re.match(r'0+(?!\d)', text) for text in counts):
             return ParsedFeed(name, ())
         return None
     return ParsedFeed(name, tuple(rows))
@@ -274,20 +365,20 @@ def parse_javdb_actor(html: str, base_url: str) -> ParsedFeed | None:
 def parse_dmm_actress(works) -> ParsedFeed:
     """DMM 片单（`sources.dmm.ActressWorks`）→ 条目。条目身份是 cid，番号只认官方 `makerContentId`。
 
-    `makerContentId` 先过 `catalog_rules.release_code_from_product`，和 JavDB 那一路落成同一种写法
+    `makerContentId` 先过 `release_codes.supplied_product`，和 JavDB 那一路落成同一种写法
     （`MXDLP-0343` → `MXDLP-343`），壳上的唯一番号才会把两个来源报的同一部并成一个。分卷
     `MCSR-640-02` 这种认不出番号的照样记一条、不建壳，和 JavDB 页上认不出的条目同一种待遇。
     片单为空就是零条：编号是从 DMM 自己的详情里取的，这位在 DMM 上没有配信作品（Prestige 专属）
     时接口如实答零。
     """
     rows: list[FeedEntry] = []
-    for work in list(works.works)[:MAX_ENTRIES]:
-        code = scan_code(work.maker_code, product=True) if work.maker_code else None
+    for work in islice(works.works, MAX_ENTRIES):
+        code = supplied_product(work.maker_code)
         title = f"{code} {work.title}".strip() if code else work.title
         rows.append(FeedEntry(
             work.cid, title, DMM_CONTENT_PAGE.format(cid=work.cid),
             _published(work.release_date) if work.release_date else None,
-            product_code=work.maker_code, performers="、".join(work.performers),
+            product_code=work.maker_code or "", performers="、".join(work.performers),
             studio=work.studio or None))
     return ParsedFeed(works.name or None, tuple(rows))
 
@@ -564,36 +655,73 @@ def defer(connection: sqlite3.Connection, source_id: int, until: datetime) -> No
 # -- 条目与壳 --------------------------------------------------------------
 
 
-def seen_keys(connection: sqlite3.Connection, source_id: int) -> set[str]:
+def seen_keys(connection: sqlite3.Connection, source_id: int, items: list[str]) -> set[str]:
+    """只查询本页的条目标识。"""
+    keys = json.dumps(items, ensure_ascii=False)
+    if module := native_stream.extension():
+        return module.feed_seen(connection, source_id, keys)
+    return _seen(connection, source_id, keys)
+
+
+def _seen(connection, source_id, keys):
     return {str(row[0]) for row in connection.execute(
-        "SELECT item_key FROM feed_item WHERE source_id=?", (int(source_id),))}
+        "SELECT item_key FROM feed_item WHERE source_id=? AND item_key IN (SELECT value FROM json_each(?))",
+        (source_id, keys))}
 
 
-_LIBRARY_VIDEOS = "FROM asset WHERE medium='video' AND code IS NOT NULL AND COALESCE(disposal,'')<>'vanished' "
+_LIBRARY_KEY = "normalise_code_key(coalesce(nullif(code,''),peach_release_filename(name)))"
+_LIBRARY_VIDEOS = "FROM asset WHERE medium='video' AND coalesce(disposal,'')<>'vanished' "
 
 
-def _library_code_keys(connection: sqlite3.Connection, codes) -> set[str]:
-    """返回入库番号的归一键。
-
-    比的是归一化之后的键：账本里写的是 `SSIS-950`，源里可能给 `ssis00950`，
-    按原文比会把同一部片当成两部。`normalise_code_key` 由 `LedgerDatabase.connect`
-    注册成 SQL 函数，两侧因此是同一份实现。标「已消失」的行文件已不在盘上，不算入库
-    （ADR-0087）；回收站里的仍算，那是用户看过之后丢的。只算视频：番号目录里的封面图、
-    广告图也带着番号，视频删掉后它们还在，不能让一张封面把这部片算成在库。
-    """
+def _library_code_keys(connection, codes, *, include_discoveries=False):
+    """优先采用账本番号，缺失时按原文件名判断。回收站仍算入库，已消失和图片不算。"""
     keys = {key for code in codes if (key := normalise_code_key(code))}
     if not keys:
         return set()
-    marks = ','.join('?' for _ in keys)
-    return {row[0] for row in connection.execute(
-        f"SELECT DISTINCT normalise_code_key(code) {_LIBRARY_VIDEOS}"
-        f"AND normalise_code_key(code) IN ({marks})", tuple(keys))}
+    selection = json.dumps(sorted(keys))
+    if module := native_stream.extension():
+        return module.feed_existing(connection, selection, include_discoveries)
+    known = {row[0] for row in connection.execute(
+        f"SELECT DISTINCT {_LIBRARY_KEY} {_LIBRARY_VIDEOS}"
+        f"AND {_LIBRARY_KEY} IN (SELECT value FROM json_each(?))", (selection,))}
+    if include_discoveries:
+        known.update(row[0] for row in connection.execute(
+            "SELECT DISTINCT normalise_code_key(code) FROM feed_discovery"
+            " WHERE normalise_code_key(code) IN (SELECT value FROM json_each(?))", (selection,)))
+    return known
 
 
 def in_library(connection: sqlite3.Connection, code: str) -> bool:
     key = normalise_code_key(code)
     return bool(key and connection.execute(
-        f"SELECT 1 {_LIBRARY_VIDEOS}AND normalise_code_key(code)=? LIMIT 1", (key,)).fetchone())
+        f"SELECT 1 {_LIBRARY_VIDEOS}AND {_LIBRARY_KEY}=? LIMIT 1", (key,)).fetchone())
+
+
+def _fresh_entries(connection, source_id, entries):
+    """同源同键最多一条，冲突的商品号暂不消费。以后来源改正后仍可接收。"""
+    if not entries:
+        return [], 0
+    codes = [(entry.item_key, entry.code) for entry in entries]
+    rows = [(key, normalise_code_key(code) if code else None) for key, code in codes]
+    keys = json.dumps(list(dict.fromkeys(key for key, _ in rows)), ensure_ascii=False)
+    if module := native_stream.extension():
+        chosen, conflicts = module.feed_fresh(connection, source_id, keys, rows)
+    else:
+        chosen, conflicts = _unique_positions(rows, _seen(connection, source_id, keys))
+    return [(entries[i], codes[i][1]) for i in chosen], conflicts
+
+
+def _unique_positions(rows, known):
+    selected, conflicts = {}, set()
+    for index, (key, code) in enumerate(rows):
+        if not key.strip() or key in known or key in conflicts:
+            continue
+        if key not in selected or (rows[selected[key]][1] is None and code):
+            selected[key] = index
+        elif code and rows[selected[key]][1] != code:
+            conflicts.add(key)
+            del selected[key]
+    return sorted(selected.values()), len(conflicts)
 
 
 def record_entry(connection: sqlite3.Connection, source_id: int, entry: FeedEntry,
@@ -684,14 +812,12 @@ def poll(connection: sqlite3.Connection, source: sqlite3.Row,
     """
     source_id = int(source["id"])
     entity_id = source["entity_id"]
-    already = seen_keys(connection, source_id)
-    fresh = [entry for entry in parsed.entries if entry.item_key not in already]
+    fresh, conflicts = _fresh_entries(connection, source_id, parsed.entries)
     moment = stamp()
     codes: list[tuple[FeedEntry, str | None]] = []
-    for entry in reversed(fresh):
-        code = entry.code
-        record_entry(connection, source_id, entry, code=code, now=moment)
-        codes.append((entry, code))
+    for entry, code in reversed(fresh):
+        if record_entry(connection, source_id, entry, code=code, now=moment):
+            codes.append((entry, code))
     created: list[tuple[int, str]] = []
     skipped = compilations = 0
     candidates = []
@@ -704,7 +830,7 @@ def poll(connection: sqlite3.Connection, source: sqlite3.Row,
             compilations += 1
             continue
         candidates.append((entry, code))
-    known_library_keys = _library_code_keys(connection, (code for _, code in candidates))
+    known_library_keys = _library_code_keys(connection, (code for _, code in candidates), include_discoveries=True)
     for entry, code in candidates:
         shell = create_shell(connection, code, source_id=source_id,
                              title=entry.title or None, link=entry.link,
@@ -714,5 +840,5 @@ def poll(connection: sqlite3.Connection, source: sqlite3.Row,
         # 全部新番号先建壳；仅限制这一轮派出的后继。未派的壳由存量队列继续处理。
         if shell is not None and len(created) < MAX_NEW_PER_POLL:
             created.append((shell, code))
-    return {"seen": len(parsed.entries), "fresh": len(fresh),
+    return {"seen": len(parsed.entries), "fresh": len(codes), "conflicts": conflicts,
             "without_code": skipped, "compilations": compilations, "created": created}

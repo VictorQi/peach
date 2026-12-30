@@ -55,6 +55,10 @@ def verify_native(app, architecture, ffmpeg, ffprobe, video):
     assert native_media.executable() == worker
     module = native_stream.extension()
     assert module is not None and Path(module.__file__) == library
+    page = ('<a href="/v/short" class="box"><div>incomplete</div></a>'
+            '<a class="box" href="/v/example"><div class="video-title"><strong>EXM-301C</strong> Lake</div>'
+            '<div class="meta">2026-03-02</div></a>')
+    assert module.feed_cards(page, 10) == ("", [], [("/v/example", "EXM-301C", " Lake", "2026-03-02")])
     source = native_stream.source(video, video.stat(), 1, video.parent)
     reader = source.open(None)
     try:
@@ -155,7 +159,7 @@ def smoke(app: Path, architecture: str) -> dict:
                 "hardware_available": [encoder.backend for encoder in encoders],
                 "hardware_checks": hardware_checks, "av1_transcode_attempts": labels,
                 "av1_frame_attempts": frame_receipt["attempts"],
-                "checks": ["native-reader", "native-probe", "native-sheet",
+                "checks": ["native-reader", "native-probe", "native-sheet", "native-subscription-card",
                            "bundled-resolvers", "manifest-hashes", "architecture", "system-libraries-only",
                            "ad-hoc-signatures", "h264-aac-probe", "jpeg-frame", "software-transcode",
                            "av1-software-decode", "av1-auto-transcode", "av1-auto-frame", "live-software-switch",

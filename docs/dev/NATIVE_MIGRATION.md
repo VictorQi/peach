@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:3889d3cf00e5 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:133e95b018d3 -->
 
 # Peach Native migration matrix
 
@@ -40,7 +40,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Original UI verified |
-| 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
+| 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Refresh and schedule verified in the original UI (5/11) |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
 | 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Pending analysis |
@@ -329,3 +329,11 @@ An explicit selection must be valid. The database returns only the selected sour
 The original feed and detail view send the displayed post identity to `POST /api/follow/save`. Rust checks the selected posts, source switches and existing assets in one query before attaching the selected assets. Saving again reuses the asset and preserves its path and manual edits. A stale selection rejects the batch. Saving, post status and want list changes share one transaction. A linked post without hidden attachments requires only an identity and link lookup. Older requests without post identity still check the source and asset, but cannot detect row number reuse by themselves.
 
 `test_native_follow_save` checks repeated requests, row reuse, rollback and restart using a temporary ledger. On macOS, the original page uses prebuilt fixtures with writes to the asset table blocked. New online asset paths still require Windows validation. Python handles permissions, new registrations, transactions and caches. Restoring the previous service, extension and UI keeps confirmed saves.
+
+## Refresh subscriptions and adjust the interval
+
+`GET` and `POST /api/feeds/check` show progress or start a check. `GET` and `POST /api/feeds/schedule` read or update the schedule. `POST /api/feeds/schedule/run` checks due sources now. A manual selection can include a paused subscription. Only new works in that selection get follow-up jobs. Scheduled checks can still retry older discoveries. Recovery intersects the original plan with the current request. Each write checks ownership and status again.
+
+Rust uses html5gum to read JavDB cards individually. The JavDB identifier field and DMM `makerContentId` are complete product identifiers. Meaningful trailing letters, publisher prefixes and date separators stay distinct. Empty fields and volume numbers cannot borrow a number from the title. After each DMM page, the service checks only the content IDs on that page and rechecks the subscription before requesting the product numbers for unseen IDs. For an existing video without a ledger code, subscriptions and the want list use the filename to establish ownership without rewriting the path or code. Conflicting numbers for one source key remain eligible for a corrected response. All new works are recorded, with up to 20 handed to follow-up collection per poll.
+
+`test_native_feeds` uses synthetic pages to check duplicates, repeated polls, incomplete cards, cancellation and restart. Python still handles requests, provider rules, transactions and follow-up collection. Restoring the previous service, UI and extension preserves recorded discoveries.

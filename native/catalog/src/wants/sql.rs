@@ -1,6 +1,7 @@
 //! Fixed statements on the caller's connection. No second writer or schema.
-pub const OWNED: &str = "SELECT 1 FROM asset WHERE medium='video' AND code IS NOT NULL
-    AND coalesce(disposal,'')<>'vanished' AND normalise_code_key(code)=? LIMIT 1";
+pub const OWNED: &str =
+    "SELECT 1 FROM asset WHERE medium='video' AND coalesce(disposal,'')<>'vanished'
+    AND normalise_code_key(coalesce(nullif(code,''),peach_release_filename(name)))=? LIMIT 1";
 pub const SHELL: &str =
     "SELECT id FROM feed_discovery WHERE normalise_code_key(code)=? ORDER BY id LIMIT 1";
 pub const CLEAR_IGNORE: &str =
@@ -56,8 +57,8 @@ pub const PENDING: &str = "SELECT w.id,w.code,w.code_key,w.title,w.release_date,
     w.follow_item_id,f.url AS follow_url,w.search_count,w.last_search_at,w.last_search_outcome,
     w.state,w.created_at,w.updated_at FROM want_item w LEFT JOIN follow_item f ON f.id=w.follow_item_id
     WHERE w.state='wanted' AND (w.code_key IS NULL OR w.code_key NOT IN (
-        SELECT coalesce(normalise_code_key(code),'') FROM asset WHERE medium='video'
-        AND code IS NOT NULL AND coalesce(disposal,'')<>'vanished'))
+        SELECT coalesce(normalise_code_key(coalesce(nullif(code,''),peach_release_filename(name))),'')
+        FROM asset WHERE medium='video' AND coalesce(disposal,'')<>'vanished'))
     ORDER BY w.created_at,w.id";
 
 pub const SEARCH: &str = "UPDATE want_item SET search_count=?1,state=?2,given_up_at=?3,

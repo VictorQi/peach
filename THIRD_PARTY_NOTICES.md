@@ -1,4 +1,4 @@
-<!-- translated-from: THIRD_PARTY_NOTICES.zh-CN.md sha256:812c4f56f071 -->
+<!-- translated-from: THIRD_PARTY_NOTICES.zh-CN.md sha256:472d6d0db820 -->
 
 # Third-party notices
 
@@ -19,6 +19,8 @@ The image extension uses [webpx](https://crates.io/crates/webpx) under MIT or Ap
 Subtitles use [encoding_rs](https://crates.io/crates/encoding_rs) under MIT or Apache-2.0 together with the BSD-3-Clause license for WHATWG data, and [regex-automata](https://crates.io/crates/regex-automata) under MIT or Apache-2.0. Their license files are included in `THIRD_PARTY_NATIVE.txt`.
 
 Local DASH previews use [roxmltree](https://crates.io/crates/roxmltree) under MIT or Apache-2.0.
+
+Subscription cards use [html5gum](https://crates.io/crates/html5gum) under MIT to read HTML. The native components ship with the license text.
 
 External playback uses [hmac](https://crates.io/crates/hmac) and [sha2](https://crates.io/crates/sha2) under MIT or Apache-2.0.
 

@@ -130,6 +130,85 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def install_news(_port):
+    from peach import web_feeds, web_wants
+    from peach.http import HttpResponse
+
+    def row(identity, code):
+        return (
+            '<a href="/v/' + identity + '" class="box" title="catalogue">'
+            '<div class="video-title"><strong>' + code + "</strong> TEST-999 reference</div>"
+            '<div class="meta">2023-08-22</div></a>'
+        )
+
+    def fetch(_transport, url, *, etag=None, last_modified=None):
+        if etag:
+            return HttpResponse(304, {}, b"", url)
+        if url.endswith("/actors/Lake1"):
+            html = '<a href="/v/incomplete" class="box"><div>missing</div></a>'
+            html += "".join(
+                row(key, number)
+                for key, number in [
+                    ("Alpha", "SSIS-950C"),
+                    ("Beta", "ABP-123A"),
+                    ("Gamma", "MCSR-640-02"),
+                    ("Single", "TEST-0700"),
+                    ("Single", "TEST-0700"),
+                    ("Mixed", "TEST-0100"),
+                    ("Mixed", "TEST-0101"),
+                ]
+            )
+        elif url.endswith("/actors/Hill2"):
+            html = row("Dated", "092415_001") + row("Other", "092415-001") + row("Duplicate", "SSIS-950C")
+        else:
+            raise AssertionError("unrequested subscription")
+        return HttpResponse(200, {"ETag": 'W/"client-fixture"'}, html.encode(), url)
+
+    def request(req, timeout, limit):
+        import json
+        import re
+        from peach.sources.dmm import ACTRESS_WORKS_QUERY
+
+        if req.method != "POST" or req.url != "https://api.video.dmm.co.jp/graphql":
+            raise AssertionError("unrequested provider")
+        body = json.loads(req.body)
+        query, values = body["query"], body["variables"]
+        products = {
+            "ssis00950c": "SSIS-950C",
+            "ssis00950": "SSIS-950",
+            "h_068mxdlp00343": "MXDLP-0343",
+            "mide00001": None,
+        }
+        if query == ACTRESS_WORKS_QUERY:
+            if values["filter"] != {"actressIds": {"ids": [{"id": "1061586"}]}} or values["offset"]:
+                raise AssertionError("wrong page or performer")
+            rows = [
+                {
+                    "id": cid,
+                    "title": "TEST-999 reference",
+                    "deliveryStartAt": "2023-07-12T00:00:00+09:00",
+                    "actresses": [{"id": "1061586", "name": "Creek Editions"}],
+                }
+                for cid in products
+            ]
+            info = {"totalCount": len(rows), "hasNext": False}
+            data = {"legacySearchPPV": {"result": {"pageInfo": info, "contents": rows}}}
+        elif "query PeachMakerCodes" in query:
+            ids = re.findall(r'ppvContent\(id: "([A-Za-z0-9_]+)"\)', query)
+            if ids != list(products):
+                raise AssertionError("unexpected content identifiers")
+            data = {f"a{i}": {"id": cid, "makerContentId": products[cid]} for i, cid in enumerate(ids)}
+        else:
+            raise AssertionError("unexpected operation")
+        return HttpResponse(200, {}, json.dumps({"data": data}).encode(), req.url)
+
+    web_feeds._transport = lambda _app: request
+    web_feeds.fetch = fetch
+    web_feeds._plan_followups = lambda *args, **kwargs: ([], False)
+    web_wants.start_scrape = lambda *args, **kwargs: None
+    web_wants.start_search = lambda *args, **kwargs: None
+
+
 def install_cycle(_port):
     from peach import web_follow
     from peach.follow_sources import SourceFetch

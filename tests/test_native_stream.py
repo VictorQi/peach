@@ -192,7 +192,7 @@ class NativeBoundary(unittest.TestCase):
                 shutil.copyfile(release / artifact, tools / artifact)
             self.assertTrue((tools / library).is_file())
             notices = (tools / 'THIRD_PARTY_NATIVE.txt').read_text('utf-8')
-            required = {'pyo3', 'pyo3-ffi', 'enough', 'webpx', 'libwebp-sys'}
+            required = {'pyo3', 'pyo3-ffi', 'enough', 'webpx', 'libwebp-sys', 'html5gum'}
             if os.name == 'nt':
                 required.add('winapi-util')
             else:
