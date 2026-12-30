@@ -28,12 +28,15 @@ from torznab.exceptions import TorznabAPIError
 from torznab.parser import parse_capabilities, parse_torznab
 
 from .catalog_rules import (
-    UNCENSORED_EDITIONS, jav_edition_badges, normalise_code_key, release_code_from_filename,
+    DIGIT_LABEL_PATTERN, UNCENSORED_EDITIONS, is_jav_code, is_repost_site_label, jav_edition_badges, normalise_code_key,
     release_code_from_product, same_release_code,
 )
 from .coded_text import Said, coded, parallel
 from .catalog_vocabulary import CHINESE_SUBTITLES, RESOURCE_CHINESE_SUBTITLES
-from .downloads import parse_magnet
+from . import native_stream
+from .downloads import normalise_info_hash, parse_magnet
+from .release_codes import release_code_from_filename
+from .jav_editions import bonus_pattern
 from .follow_secrets import CredentialError, CredentialStore
 from .feeds import scan_code
 from .user_messages import UserValueError, nested_message
@@ -139,6 +142,7 @@ class Filters:
     min_size: int = 0
     max_size: int = 1024 ** 4
     goal: str = "quality"
+    include_bonus: bool = False
 
     def __post_init__(self):
         if not 0 <= self.min_size <= self.max_size <= 1024 ** 4:
@@ -165,14 +169,119 @@ def qualities(title: str, tags: list[str], code: str) -> dict:
             "edition_badges": editions}
 
 
-def matches_resource_code(title: str, code: str) -> bool:
-    """核对资源番号，并识别带版本后缀的资源名。"""
-    ordinary = scan_code(title)
-    product = scan_code(title, product=True)
-    if same_release_code(ordinary, code) or same_release_code(product, code):
+_RESOURCE_PRODUCT = re.compile(
+    r"(?<![A-Z0-9])(?:FC2[-_]?(?:PPV[-_]?)?[0-9]{5,}|[0-9]{6}[-_][0-9]{2,4}|MKB?D-S[0-9]{2,4}|"
+    rf"(?:H_)?[0-9]{{0,4}}(?:{DIGIT_LABEL_PATTERN}|[A-Z]{{2,8}})[-_]?[0-9]{{2,5}}[A-Z]{{0,2}})(?![A-Z0-9])",
+    re.I | re.ASCII)
+_RESOURCE_MARK = re.compile(r"(?:CD|DISC|DISK|DVD|VOL|PART|PT|HD|FHD|UHD|SD|VR|HEVC|AVC|DTS|WEB|DL|FPS|AAC|PCM|XVID|GB|MB)[-_]?[0-9]{2,5}[A-Z]{0,2}", re.I | re.ASCII)
+
+
+def _resource_titles(text):
+    if module := native_stream.extension():
+        return module.resource_titles(text)
+    text = re.sub(r'(?<![A-Z0-9])FC2[-_ ]*(?:PPV[-_ ]*)?(\d{5,})(?![A-Z0-9])',
+                  r'FC2-PPV-\1', text, flags=re.I | re.ASCII)
+    text = re.sub(r'(\d{2,5}[A-Z]{0,2})(?:CD|DISC|DISK|PART|PT)\d{1,2}(?![A-Z0-9])', r'\1', text, flags=re.I | re.ASCII)
+    return list(dict.fromkeys(word.upper() for word in _RESOURCE_PRODUCT.findall(text)
+                              if not _RESOURCE_MARK.fullmatch(word)))
+
+
+def _verified_page(source, url, code):
+    if source != 'JavBus':
+        return False
+    try:
+        origin = urlsplit(url)
+        return (origin.scheme == 'https' and origin.hostname in {'javbus.com', 'www.javbus.com'}
+                and same_release_code(origin.path.strip('/'), code))
+    except ValueError:
+        return False
+
+
+def _matches_product(raw, code, page, bonus):
+    if same_release_code(raw, code) or (bonus and bonus.fullmatch(raw)):
         return True
-    return (not ordinary and not product and bool(jav_edition_badges(title, code))
-            and same_release_code(release_code_from_filename(title), code))
+    if page:
+        # JavBus 作品页上已核对过的论坛前缀和 J 尾标不代表新商品。
+        mark = re.fullmatch(r'(?:546)?([A-Z]{2,8}[-_]?\d{2,5})J?', raw)
+        if mark and (raw.startswith('546') or raw.endswith('J')) and same_release_code(mark[1], code):
+            return True
+    return False
+
+
+def resource_identity(title, code, *, source='', url='', bonus=None):
+    """显式番号必须全部一致。无番号的标题需要已核对的来源页才能自动选中。"""
+    if len(title) > 500:
+        return False
+    page = _verified_page(source, url, code)
+    if page:
+        title = title.replace('@SIS001@', ' ')
+    products = [raw for raw in _resource_titles(title) if not is_repost_site_label(raw)]
+    if products:
+        return all(_matches_product(raw, code, page, bonus) for raw in products)
+    found = scan_code(title, product=True) or release_code_from_filename(title)
+    if found:
+        return same_release_code(found, code) or bool(bonus and bonus.fullmatch(found))
+    return True if page else None
+
+
+def query_code(value: object) -> str:
+    """资源检索只传完整番号，文件名解析留在本地。"""
+    raw = value.strip() if isinstance(value, str) else ''
+    if not re.fullmatch(r'[A-Za-z0-9_-]{2,80}', raw):
+        raise UserValueError('errors.resourceSearch.invalidCode')
+    if raw.upper().startswith('FC2'):
+        product = re.fullmatch(r'FC2[-_]?(?:PPV[-_]?)?([0-9]{5,})', raw, re.I)
+        if not product:
+            raise UserValueError('errors.resourceSearch.invalidCode')
+        return 'FC2-PPV-' + product[1]
+    code = normalise_code_key(raw)
+    if not is_jav_code(code) or not same_release_code(release_code_from_product(code), code):
+        raise UserValueError('errors.resourceSearch.invalidCode')
+    return code
+
+
+def matches_resource_code(title: str, code: str) -> bool:
+    return resource_identity(title, code) is True
+
+
+def resource_compatible(item, code, *, automatic=False, bonus=None, parsed=None):
+    """合并或复用缓存前复核可见作品号、链接内名称及磁链身份。"""
+    options = {'source': item.get('source'), 'url': str(item.get('source_url') or ''), 'bonus': bonus}
+    verdict = resource_identity(str(item.get('name') or ''), code, **options)
+    if verdict is False or (automatic and verdict is None):
+        return False
+    if item.get('protocol', 'magnet') != 'magnet':
+        return True
+    try:
+        parsed = parsed or parse_magnet(str(item.get('uri') or ''))
+        if item.get('info_hash') and parsed.info_hash != normalise_info_hash(item['info_hash']):
+            return False
+        reference = str(item.get('id') or '')
+        if reference.startswith('magnet:') and parsed.info_hash != normalise_info_hash(reference[7:]):
+            return False
+    except ValueError:
+        return False
+    return not parsed.name or resource_identity(parsed.name, code, **options) is not False
+
+
+def _entry_hash(item, fetch, code, bonus):
+    hashes = set()
+    for raw in (item.magnet_url, item.link, item.guid, item.infohash):
+        if not raw:
+            continue
+        try:
+            parsed = parse_magnet(raw)
+            if parsed.name and resource_identity(parsed.name, code, bonus=bonus) is False:
+                return None
+            hashes.add(parsed.info_hash)
+        except ValueError:
+            if str(raw).strip().lower().startswith('magnet:') or raw == item.infohash:
+                return None
+    if len(hashes) == 1:
+        return hashes.pop()
+    if not hashes and fetch and item.link:
+        return fetch(item.link)
+    return None
 
 
 def torrent_info_hash(data: bytes) -> str:
@@ -203,23 +312,15 @@ def candidate(item, indexer: dict, code: str, filters: Filters,
         if rejected is not None:
             rejected[reason] += 1
 
-    title = str(item.title or "")[:500]
-    if not matches_resource_code(title, code):
+    title = str(item.title or "")
+    bonus = bonus_pattern(code) if filters.include_bonus else None
+    if resource_identity(title, code, bonus=bonus) is not True:
         return reject("code")
     if item.size is None or not filters.min_size <= item.size <= filters.max_size:
         return reject("size")
     if item.seeders is None or item.seeders <= 0:
         return reject("seeders")
-    info_hash = None
-    for raw in (item.magnet_url, item.link, item.guid, item.infohash):
-        if raw:
-            try:
-                info_hash = parse_magnet(raw).info_hash
-                break
-            except ValueError:
-                continue
-    if info_hash is None and fetch and item.link:
-        info_hash = fetch(item.link)
+    info_hash = _entry_hash(item, fetch, code, bonus)
     if info_hash is None:
         return reject("hash")
     # 候选只携带规范 hash，索引器返回的 tracker 与 URL 可能含私有 passkey。
@@ -308,9 +409,7 @@ class Search:
 
     def run(self, indexers: list[dict], code: str, filters: Filters, blocked=(), *,
             priority: Callable[[dict], int] | None = None, retry: bool = False) -> dict:
-        code = normalise_code_key(code)
-        if not code or len(code) > 80 or not same_release_code(release_code_from_product(code), code):
-            raise UserValueError("errors.resourceSearch.invalidCode")
+        code = query_code(code)
         active = [row for row in indexers if row.get("enabled")]
         if len(active) > MAX_INDEXERS:
             raise UserValueError("errors.resourceSearch.indexerLimitExceeded")

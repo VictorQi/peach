@@ -18,6 +18,7 @@ mod release;
 mod releases;
 mod repair;
 mod resource;
+mod resources;
 mod resume;
 mod review;
 mod roots;
@@ -660,6 +661,10 @@ mod _peach_native {
     use super::resource::resource_scan_valid;
     #[pymodule_export]
     use super::resource::resource_summary;
+    #[pymodule_export]
+    use super::resources::resource_order;
+    #[pymodule_export]
+    use super::resources::resource_titles;
     #[pymodule_export]
     use super::resume::MemoryPatch;
     #[pymodule_export]

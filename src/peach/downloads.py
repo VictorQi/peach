@@ -273,12 +273,14 @@ def parse_magnet(raw: str) -> Magnet:
         info_hash = normalise_info_hash(text)
         return Magnet(info_hash, f"magnet:?xt=urn:btih:{info_hash}")
     query = parse_qs(urlsplit(text).query)
-    for value in query.get("xt", []):
-        if value.casefold().startswith("urn:btih:"):
-            info_hash = normalise_info_hash(value[len("urn:btih:"):])
-            name = (query.get("dn") or [""])[0].strip()
-            return Magnet(info_hash, clean_magnet(text), name[:300])
-    raise UserValueError("errors.downloads.magnetNotBittorrent")
+    identities = [value[len('urn:btih:'):] for key, values in query.items() if key.casefold() == 'xt'
+                  for value in values if value.casefold().startswith('urn:btih:')]
+    if not identities:
+        raise UserValueError("errors.downloads.magnetNotBittorrent")
+    names = {value.strip() for key, values in query.items() if key.casefold() == 'dn' for value in values}
+    if len(identities) != 1 or len(names) > 1:
+        raise UserValueError("errors.downloads.infohashInvalid")
+    return Magnet(normalise_info_hash(identities[0]), clean_magnet(text), next(iter(names), "")[:300])
 
 
 def magnet_info_hash(uri: str) -> str:

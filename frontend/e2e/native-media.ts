@@ -16,6 +16,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'share-preview' ? '/performers/73'
   : action === 'resource-clean' ? '/data-cleanup/resource-sync'
+  : action === 'work-resources' ? '/works/259LUXU-891'
   : (action === 'jav-work' || action === 'work-clip') ? '/works/259LUXU-891'
   : action === 'dmm-catalog' ? '/jav?tab=online'
   : action === 'discoveries' ? '/jav?tab=discover'
@@ -74,6 +75,8 @@ try {
     await checkResources();
   } else if (action === 'work-clip') {
     await verifyClip();
+  } else if (action === 'work-resources') {
+    await verifyResources();
   } else if (action === 'jav-work') {
     await verifyDetail();
   } else if (action === 'dmm-catalog') {
@@ -291,6 +294,56 @@ async function verifyClip() {
   await page.screenshot({path:join(artifacts,'source-clip.png')});
   await page.locator('[data-jav-preview-toggle]').click();
   await el.waitFor({state:'detached'});
+}
+
+async function verifyResources() {
+  const heading = page.locator('[data-jav-info] h1');
+  await heading.waitFor();
+  await page.evaluate(() => {
+    const code = 'comment-resources:/api/jav/resources?code=259LUXU-891:259LUXU-891';
+    const item = {protocol:'magnet', name:'旧缓存 XYZ-999', size:'5 GB', attributes:[]};
+    const result = {state:'ready', items:[item], error:'', checked_at:null};
+    localStorage.setItem('peach.want-resources.v3', JSON.stringify([{code,saved:Date.now(),result}]));
+  });
+  await page.reload();
+  await heading.waitFor();
+  const toggle = page.locator('[data-jav-resources] summary');
+  const response = page.waitForResponse(r => new URL(r.url()).pathname==='/api/jav/resources');
+  await toggle.click();
+  const answer=await (await response).json();
+  const rows=page.locator('[data-jav-resources] [data-resource-protocol]');
+  await rows.first().waitFor();
+  assert.deepEqual(answer.items.map((x:{name:string})=>x.name), ['259LUXU-891-CH FHD','259LUXU-891-CD1.mp4']);
+  assert.deepEqual(answer.items[0].origins,['manko.fun','JavDB']);
+  assert.equal(await rows.count(), 2);
+  assert.equal(await page.getByText(/XYZ-999|LUXU-892/).count(), 0);
+  const titles = rows.locator('[data-resource-title]');
+  const visibleNames = ['259LUXU-891-CH FHD', '259LUXU-891-CD1.mp4'];
+  assert.deepEqual(await titles.allTextContents(), visibleNames);
+  const details = page.locator('[data-jav-resources] details[open] > .ui-fcollapse-settled').first();
+  await details.waitFor();
+  await details.evaluate(node => node.scrollIntoView({ block:'center', behavior:'instant' }));
+  assert.ok(await titles.last().isVisible());
+  assert.equal(await rows.getByRole('button', {name:'添加下载',exact:true}).filter({visible:true}).count(), 2);
+  assert.ok(await rows.getByRole('button', {name:'添加下载',exact:true}).first().isDisabled());
+  const hit = await rows.evaluateAll(entries => entries.map(row => {
+    const title = row.querySelector('[data-resource-title]')!;
+    const button = row.querySelector('[data-resource-actions] button')!;
+    return [title,button].every(node => {
+      const box = node.getBoundingClientRect();
+      const painted = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return painted !== null && node.contains(painted);
+    });
+  }));
+  assert.deepEqual(hit,[true,true]);
+  await page.screenshot({path:join(artifacts,'resources-list.png'),animations:'disabled'});
+  await page.reload();
+  await heading.waitFor();
+  await toggle.click();
+  await rows.first().waitFor();
+  assert.deepEqual(await titles.allTextContents(), visibleNames);
+  assert.equal(await rows.count(), 2);
+  assert.equal(await page.getByText(/XYZ-999|LUXU-892/).count(), 0);
 }
 
 async function verifyDetail() {

@@ -136,8 +136,9 @@ class MagnetChainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             earlier = resource('ed2k:previous', 'ed2k')
-            found = resource('magnet:new', 'magnet')
-            getter = Mock(side_effect=[result([earlier], failure=True), result([found])])
+            invalid = resource('magnet:new', 'magnet')
+            found = dict(resource('magnet:' + HASH_A, 'magnet'), uri='magnet:?xt=urn:btih:' + HASH_A)
+            getter = Mock(side_effect=[result([earlier], failure=True), result([invalid, found])])
             store = MagnetSearch(root, fetcher=getter, sleeper=lambda _delay: None)
             store.query('ABC-123')
             recovered = store.query('ABC-123', retry_source='javbus')

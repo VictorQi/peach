@@ -77,6 +77,31 @@ def install_discovery(port):
     meta.official_movie = unexpected
 
 
+def install_resources(port):
+    import json
+    from peach import magnet_chain
+    install_detail(port)
+
+    def read(source):
+        def collect(_self, code):
+            if code != '259LUXU-891':
+                raise AssertionError('unexpected public code')
+            address = f'http://127.0.0.1:{port}/public/{source.key}'
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(address, timeout=5) as response:
+                data = json.loads(response.read(65536))
+            values = []
+            for row in data:
+                item = magnet_chain._normalise(row, source, code)
+                if item:
+                    values.append(item)
+            return values
+        return collect
+
+    for source in magnet_chain.CHAIN[:4]:
+        setattr(magnet_chain.Fetcher, source.key, read(source))
+
+
 def install_detail(port):
     from peach import jav_official_preview as preview
     install_discovery(port)

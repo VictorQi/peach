@@ -2,7 +2,7 @@
 from .coded_text import parallel
 from .javdb_public import public_cache_scope
 from .magnet_chain import CHAIN, HIGH_QUALITY, edition_rank, rank_candidates, search as direct_search
-from .resource_search import Filters, Indexers, Search
+from .resource_search import Filters, Indexers, Search, query_code
 from .user_messages import UserValueError
 
 _SEARCH = Search()
@@ -18,7 +18,8 @@ def _merged_error(direct: dict, indexed: dict) -> dict:
 
 
 def auto_resource_search(contract, args) -> dict:
-    return q_resource_search(contract, args, edition_preferences=contract.downloads.config.edition_preferences)
+    return q_resource_search(contract, args, edition_preferences=contract.downloads.config.edition_preferences,
+                             include_bonus=args.get('edition') in ('bonus', 'regular'))
 
 
 def _retry_indexer(credentials, source: str, code: str, filters: Filters, excluded: set[str]) -> dict:
@@ -29,14 +30,14 @@ def _retry_indexer(credentials, source: str, code: str, filters: Filters, exclud
     return _SEARCH.run(indexers, code, filters, sorted(excluded), retry=True)
 
 
-def q_resource_search(contract, args, *, edition_preferences: tuple[str, ...] = ()) -> dict:
+def q_resource_search(contract, args, *, edition_preferences: tuple[str, ...] = (), include_bonus=False) -> dict:
     service = getattr(contract, "downloads", None)
     if service is None:
         raise UserValueError("api.resourceSearch.downloadsDisabled")
     try:
         filters = Filters(min_size=int(args.get("min_size") or 0),
                           max_size=int(args.get("max_size") or 1024 ** 4),
-                          goal=str(args.get("goal") or "quality"))
+                          goal=str(args.get("goal") or "quality"), include_bonus=include_bonus)
     except (TypeError, OverflowError):
         raise UserValueError("api.resourceSearch.invalidSizeRange") from None
     with contract.database.read_connection() as connection:
@@ -47,7 +48,7 @@ def q_resource_search(contract, args, *, edition_preferences: tuple[str, ...] = 
     raw_skip = args.get("skip")
     skip = list(map(str, raw_skip)) if isinstance(raw_skip, (list, tuple)) else []
     excluded = set(blocked) | set(skip)
-    code = str(args.get("code") or "")
+    code = query_code(args.get("code"))
     retry_source = str(args.get("retry_source") or "")
     if retry_source.startswith("indexer:"):
         return _retry_indexer(service.credentials, retry_source, code, filters, excluded)
@@ -55,6 +56,8 @@ def q_resource_search(contract, args, *, edition_preferences: tuple[str, ...] = 
         raise UserValueError("errors.resourceSearch.invalidRetrySource")
     with public_cache_scope(contract.cover_root.parent / 'jav-public'):
         options = {"retry_source": retry_source} if retry_source else {}
+        if include_bonus:
+            options["include_bonus"] = True
         direct = direct_search(
             contract.follow_secrets_root, code, min_size=filters.min_size,
             max_size=filters.max_size, goal=filters.goal, stop_on_preferred=not skip,

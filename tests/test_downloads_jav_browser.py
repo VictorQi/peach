@@ -590,7 +590,7 @@ class BrowserTests(unittest.TestCase):
         response = self.add("SORA-613A", source_url="https://video.dmm.co.jp/av/content/?id=sora00613a")
         self.assertEqual((response.status_code, response.json()["code"]), (200, "SORA-613"))
         self.assertNotIn("SORA-613A", self.service.rows)
-        self.service.search.return_value = {"items": [{"name": "SORA-613 1080p", "uri": MAGNET}]}
+        self.service.search.return_value = {"items": [{"name": "SORA-613 1080p", "uri": MAGNET.replace("ABC-123", "SORA-613")}]}
         self.service.process_one()
         self.service.search.assert_called_once_with(self.app.state.web_contract, {"code": "SORA-613", "goal": "quality"})
         self.assertEqual(self.service.rows["SORA-613"]["state"], "submitted")
@@ -1732,7 +1732,7 @@ class BrowserTests(unittest.TestCase):
         self.service.search.assert_not_called()
 
     def test_mgstage_store_prefix_searches_and_submits_the_plain_release(self):
-        self.service.search.return_value = {"items": [{"name": "STZY-019 1080p", "uri": MAGNET}]}
+        self.service.search.return_value = {"items": [{"name": "STZY-019 1080p", "uri": MAGNET.replace("ABC-123", "STZY-019")}]}
         self.assertEqual(self.add("107STZY-019").json()["code"], "STZY-019")
         self.service.process_one()
         self.assertEqual(self.service.rows["STZY-019"]["state"], "submitted")
@@ -1752,24 +1752,30 @@ class BrowserTests(unittest.TestCase):
     def test_explicit_product_suffix_is_preserved_through_the_download_submission(self):
         code = "104DANDY-851C"
         self.service.search.return_value = {"items": [
-            {"name": "104DANDY-851 1080p", "uri": MAGNET},
-            {"name": "104DANDY-851CH 1080p", "uri": MAGNET},
-            {"name": "104DANDY-851C 1080p", "uri": MAGNET}]}
+            {"name": "104DANDY-851 1080p", "uri": "magnet:?xt=urn:btih:" + "1" * 40 + "&dn=104DANDY-851"},
+            {"name": "104DANDY-851CH 1080p", "uri": "magnet:?xt=urn:btih:" + "2" * 40 + "&dn=104DANDY-851CH"},
+            {"name": "104DANDY-851C 1080p", "uri": MAGNET.replace("ABC-123", code)}]}
         self.assertEqual(self.add(code).status_code, 200)
         self.service.process_one()
         self.assertEqual(self.service.rows[code]["state"], "submitted")
         self.service.search.assert_called_once_with(self.app.state.web_contract, {"code": code, "goal": "quality"})
         self.assertEqual(self.downloads.store.get(self.service.rows[code]["task_id"]).code, code)
+        self.assertEqual(self.downloads.store.get(self.service.rows[code]["task_id"]).info_hash, HASH)
+
+    def test_a_mismatched_display_name_cannot_claim_a_different_product(self):
+        for name in ("104DANDY-851", "104DANDY-851C", "104DANDY-851CH", "SORA-613", "STZY-019"):
+            with self.subTest(name=name):
+                self.assertIsNone(_download_candidate([{"name": name + " 1080p", "uri": MAGNET}], name))
 
     def test_explicit_product_suffix_does_not_adopt_the_plain_release(self):
-        self.service.search.return_value = {"items": [{"name": "DANDY-851 1080p", "uri": MAGNET}]}
+        self.service.search.return_value = {"items": [{"name": "DANDY-851 1080p", "uri": MAGNET.replace("ABC-123", "DANDY-851")}]}
         self.add("DANDY-851C")
         self.service.process_one()
         self.assertEqual(self.service.rows["DANDY-851C"]["state"], "no_match")
         self.remote.submit.assert_not_called()
 
     def test_resource_identity_keeps_the_date_separator(self):
-        self.service.search.return_value = {"items": [{"name": "092415-001 1080p", "uri": MAGNET}]}
+        self.service.search.return_value = {"items": [{"name": "092415-001 1080p", "uri": MAGNET.replace("ABC-123", "092415-001")}]}
         self.add("092415_001")
         self.service.process_one()
         self.assertEqual(self.service.rows["092415_001"]["state"], "no_match")

@@ -34,6 +34,13 @@ TIMEOUT = 5.0
 _PART_CID = re.compile(r"((?:h_\d+|\d+)?[a-z]+\d+)[a-uw-z]")
 
 
+def bonus_pattern(code: str):
+    """`SDJS-304` 的特典版写法：`SDJS-304V`、`sdjs-304-v`；番号不是「字母-数字」时为 None。"""
+    parts = re.fullmatch(r"([A-Z]+)-(\d+)", code)
+    return re.compile(rf"(?<![A-Z0-9]){parts[1]}[-_ ]?0*{int(parts[2])}[-_ ]?V(?![A-Z0-9])",
+                      re.IGNORECASE) if parts else None
+
+
 def bonus_cid(cid: str) -> bool:
     return bool(_BONUS_CID.fullmatch(str(cid or "").lower()))
 

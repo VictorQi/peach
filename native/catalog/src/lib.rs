@@ -16,6 +16,7 @@ pub mod parts;
 pub mod preview;
 pub mod related;
 pub mod releases;
+pub mod resources;
 pub mod roots;
 pub mod search;
 pub mod stats;

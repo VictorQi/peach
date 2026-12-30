@@ -530,9 +530,10 @@ def q_jav_resources(contract, args) -> dict:
     与想要清单同一份查询（`wants_magnets.MagnetSearch`）：manko、JavDB、sukebei、JavBus 四个磁链来源，
     加 JavDB 评论里的 ed2k 与网页链接。JavDB 不可用时其余来源照给；同时只查一部，其余返回 busy 由界面稍后再取。
     """
+    from .resource_search import query_code
     from .wants_magnets import search_for
 
-    code = detail_code(args)
+    code = query_code(args.get("code"))
     retry_source = str(args.get("retry_source") or "")
     options = {"retry_source": retry_source} if retry_source else {}
     with public_cache_scope(contract.cover_root.parent / 'jav-public'), _jav_pages(contract) as pages, \

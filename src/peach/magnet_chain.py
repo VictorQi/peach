@@ -17,7 +17,8 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 
-from .catalog_rules import UNCENSORED_EDITIONS, jav_edition_badges, normalise_code_key, release_code_from_text, same_release_code
+from . import native_stream
+from .catalog_rules import UNCENSORED_EDITIONS, jav_edition_badges, normalise_code_key
 from .catalog_vocabulary import CENSORED, CHINESE_SUBTITLES
 from .coded_text import Said, coded, parallel
 from .content_words import PROMO_NAME, TRAILER_NAME
@@ -27,7 +28,8 @@ from .scripting import HostLimiter
 from .metadata import RELAYED, relay_args
 from .javdb_public import (_CACHE_ROOT, PUBLIC_API, PublicIdentityAmbiguous, PublicNotFound, PublicRequestBudget,
                            PublicSourceUnavailable, public_cache_scope)
-from .resource_search import qualities, request_failure
+from .jav_editions import bonus_pattern
+from .resource_search import qualities, query_code, request_failure, resource_compatible, resource_identity
 from .source_page_words import JAVBUS_SUBTITLES
 from .scraping_access import SourcePaused, SourceTransport, paused_until
 from .sources import FailureReason, Session, SourceFailure
@@ -111,16 +113,14 @@ def size_bytes(value: object) -> int:
     return int(float(match.group(1)) * 1024 ** exponent)
 
 
-def _normalise(item: dict, source: Source, code: str) -> dict | None:
+def _normalise(item: dict, source: Source, code: str, *, bonus=None) -> dict | None:
     uri = str(item.get("uri") or item.get("magnet") or "")
     try:
         magnet = parse_magnet(uri)
     except ValueError:
         return None
-    name = str(item.get("name") or magnet.name or magnet.info_hash)[:500]
-    # 站点搜索可以模糊命中，只有名字能确认番号时才收；manko 的搜索结果另在标题层核过。
-    shown = release_code_from_text(name)
-    if shown and not same_release_code(shown, code):
+    name = str(item.get("name") or magnet.name or magnet.info_hash)
+    if not resource_compatible({**item, 'name': name, 'source': source.label, 'uri': uri}, code, parsed=magnet, bonus=bonus):
         return None
     raw_files = item.get("file_list") or ()
     raw_files = (raw_files,) if isinstance(raw_files, str) else raw_files
@@ -182,7 +182,7 @@ def rank_candidates(items: list[dict], goal: str = "quality", *, code: str = "",
             item = {**item, "edition_badges": _candidate_editions(item, code)}
         prior = unique.get(item["info_hash"])
         if prior is None:
-            unique[item["info_hash"]] = item
+            unique[item["info_hash"]] = dict(item)
             continue
         prior["origins"] = list(dict.fromkeys(prior["origins"] + item["origins"]))
         prior["seeders"] = max(prior["seeders"], item["seeders"])
@@ -192,14 +192,22 @@ def rank_candidates(items: list[dict], goal: str = "quality", *, code: str = "",
             prior["file_list"] = item["file_list"]
             prior["file_count"] = item["file_count"]
             prior["promo_files"] = item["promo_files"]
-    def rank(row):
+    def quality(row):
         trailer = bool(re.search(TRAILER_NAME, row["name"]))
         preferred = bool(row.get(goal)) if goal in {"chinese", "uncensored"} else False
         priority = edition_rank(row, code, edition_preferences) if edition_preferences else 0
-        return (trailer, priority, -int(preferred),
-                -row["resolution"], -row["seeders"], row["promo_files"],
-                -row["size"], row["info_hash"])
-    return sorted(unique.values(), key=rank)[:MAX_RESULTS]
+        return (trailer, priority, preferred, row["resolution"], row["seeders"],
+                row["promo_files"], row["size"], row["info_hash"])
+    rows = list(unique.values())
+    scores = [quality(row) for row in rows]
+    if module := native_stream.extension():
+        order = module.resource_order(scores, MAX_RESULTS)
+    else:
+        def rank(index):
+            trailer, priority, preferred, resolution, seeds, promos, size, key = scores[index]
+            return trailer, priority, not preferred, -resolution, -seeds, promos, -size, key
+        order = sorted(range(len(rows)), key=rank)[:MAX_RESULTS]
+    return [rows[index] for index in order]
 
 
 #: 磁链来源的主机间隔，整个进程共用：浏览器添加、想要定时查找与查找资源弹层一个接一个地查番号时，
@@ -208,8 +216,9 @@ MAGNET_LIMITER = HostLimiter({}, default_interval=3.0)
 
 
 class Fetcher:
-    def __init__(self, root: Path, *, transport=None, deadline: float | None = None):
+    def __init__(self, root: Path, *, transport=None, deadline: float | None = None, bonus_code=""):
         self.root = Path(root)
+        self.bonus = bonus_pattern(bonus_code) if bonus_code else None
         self.resource_result = {}
         self.source_pages = []
         self.deadline = deadline or time.monotonic() + 45
@@ -241,7 +250,7 @@ class Fetcher:
                          source.key)
         wanted = normalise_code_key(code)
         rows = [row for row in body.get("data", ()) if isinstance(row, dict)
-                and normalise_code_key(str(row.get("title") or "")) == wanted]
+                and resource_identity(str(row.get("title") or ""), wanted, bonus=self.bonus) is True]
         found = []
         for row in rows[:4]:
             detail = self.json("https://healertanker.com/swx/movie/detail/" +
@@ -259,7 +268,7 @@ class Fetcher:
                         "peers": value.get("peers") if isinstance(value, dict) else 0,
                         "size": size,
                         "source_url": f"https://manko.fun/movie-info/{row.get('_id')}?series=false"}
-                candidate = _normalise(item, source, code)
+                candidate = _normalise(item, source, code, bonus=self.bonus)
                 if candidate:
                     found.append(candidate)
         return rank_candidates(found)
@@ -286,7 +295,8 @@ class Fetcher:
         if result.get('source_url'):
             self.source_pages.append({'source': source.key, 'label': source.label, 'url': result['source_url']})
         return rank_candidates([candidate for item in result["items"] if (candidate := _normalise(
-            {**item, "file_count": int(item["files"]) if item["files"].isdigit() else 0}, source, code))])
+            {**item, "file_count": int(item["files"]) if item["files"].isdigit() else 0}, source, code,
+            bonus=self.bonus))])
 
     def javbus(self, code: str) -> list[dict]:
         """JavBus 作品页带 `gid`／`img`／`uc`，磁链表由站内接口按它们返回（2026-11-16 实测 SSIS-001 有 43 条）。
@@ -322,7 +332,7 @@ class Fetcher:
                     "size": cells[1].get_text(" ", strip=True), "attributes": labels,
                     "chinese": JAVBUS_SUBTITLES in labels,
                     "date": cells[2].get_text(" ", strip=True) if len(cells) > 2 else "", "source_url": page.url}
-            candidate = _normalise(item, source, code)
+            candidate = _normalise(item, source, code, bonus=self.bonus)
             if candidate:
                 found.append(candidate)
         return rank_candidates(found)
@@ -339,7 +349,7 @@ class Fetcher:
         found = []
         for row in BeautifulSoup(page.text, "html.parser").select("table tbody tr"):
             text = row.get_text(" ", strip=True)
-            if normalise_code_key(code) not in normalise_code_key(text):
+            if resource_identity(text, code, bonus=self.bonus) is not True:
                 continue
             link = row.select_one('a[href^="magnet:"]')
             if link is None:
@@ -351,6 +361,8 @@ class Fetcher:
                     "seeders": cells[-3].get_text(strip=True) if len(cells) >= 3 else 0,
                     "peers": cells[-2].get_text(strip=True) if len(cells) >= 2 else 0,
                     "source_url": urllib.parse.urljoin(url, str((row.select_one('a[href^="/view/"]') or {}).get("href", "")))}
+            if not resource_compatible(item, code, bonus=self.bonus):
+                continue
             if item["source_url"]:
                 try:
                     detail = self.session.get(item["source_url"], config=config, referer=url)
@@ -362,7 +374,7 @@ class Fetcher:
                 except Exception:
                     # 文件清单是质量证据，不是磁力本身；详情页失败仍保留搜索命中。
                     pass
-            candidate = _normalise(item, source, code)
+            candidate = _normalise(item, source, code, bonus=self.bonus)
             if candidate:
                 found.append(candidate)
         return rank_candidates(found)
@@ -435,10 +447,14 @@ def _source_pages(fetcher, found):
     return list(pages.values())
 
 
+def _has_high_quality(items):
+    return any(item["resolution"] >= HIGH_QUALITY for item in items)
+
+
 def search(root: Path, code: str, *, transport=None, min_size: int = 0,
            max_size: int = 1024 ** 4, goal: str = "quality", stop_on_preferred: bool = True,
            skip_javdb_after_preferred: bool = False, edition_preferences: tuple[str, ...] = (),
-           retry_source: str = "") -> dict:
+           retry_source: str = "", include_bonus: bool = False) -> dict:
     """有界查询四个可直连来源（manko.fun、JavDB、sukebei、JavBus），结果按 infohash 去重合并。
 
     直接添加允许在 manko 高清命中时结束；`skip_javdb_after_preferred`（想要定时查找）在 manko 已有高清时
@@ -446,7 +462,8 @@ def search(root: Path, code: str, *, transport=None, min_size: int = 0,
 
     `unfetched_sources` 列出这一轮没给出答复的来源：站上没有这个番号、身份对不上属于答复，不算在内。
     来源在冷却时，`retry_after` 至少等到冷却结束。"""
-    fetcher = Fetcher(root, transport=transport)
+    code = query_code(code)
+    fetcher = Fetcher(root, transport=transport, bonus_code=code if include_bonus else "")
     trace, warnings, warning_sources, found, retry_delays, unfetched = [], [], [], [], [], []
     try:
         for source, collect in ((CHAIN[0], fetcher.manko), (CHAIN[1], fetcher.javdb),
@@ -454,7 +471,7 @@ def search(root: Path, code: str, *, transport=None, min_size: int = 0,
             if retry_source and source.key != retry_source:
                 continue
             if (skip_javdb_after_preferred and not edition_preferences and source.key == "javdb"
-                    and any(item["resolution"] >= HIGH_QUALITY for item in found)):
+                    and _has_high_quality(found)):
                 trace.append(f"{source.label}: skipped, manko.fun already had 1080p/2160p")
                 continue
             try:
@@ -473,7 +490,7 @@ def search(root: Path, code: str, *, transport=None, min_size: int = 0,
             items = [item for item in items if min_size <= item["size"] <= max_size]
             found.extend(items)
             if (stop_on_preferred and not edition_preferences and source.key == "manko"
-                    and any(item["resolution"] >= HIGH_QUALITY for item in items)):
+                    and _has_high_quality(items)):
                 trace.append(f"{source.label}: 1080p/2160p found, stopped early")
                 break
             trace.append(f"{source.label}: {len(items)} found" if items else f"{source.label}: no results")
