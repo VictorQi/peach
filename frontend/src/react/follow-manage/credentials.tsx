@@ -54,6 +54,7 @@ function StateChip({ row }: { row: CredentialRow }) {
 function CredentialForm({ row, readOnly, open, toast }:
 { row: CredentialRow; readOnly: boolean; open: boolean; toast(message: string): void }) {
   const [values, setValues] = useState<Record<string, string>>({});
+  const [editing, setEditing] = useState<string>();
   const [problem, setProblem] = useState('');
   const done = credentialDone(row);
   const supportsBrowserLogin = row.browser_login === true && !readOnly;
@@ -71,14 +72,16 @@ function CredentialForm({ row, readOnly, open, toast }:
   }, [open, available, row.browser_login, row.provider]);
 
   const write = useMutation({
-    mutationFn: (next: Record<string, string>) => saveCredential(row.provider, next),
-    onSuccess: (result, next) => {
+    mutationFn: ({ next, revision }: { next: Record<string, string>; revision?: string | undefined }) =>
+      saveCredential(row.provider, next, revision),
+    onSuccess: (result, { next }) => {
       /* 共享盘不在时后端只撤掉了本机那一份，必须让用户看见：他以为撤干净了，等盘回来
          key 又被同步回来。 */
-      if (result.note) { setProblem(serverLabel(result.note_code ?? '', result.note)); return }
-      setProblem('');
+      setEditing(undefined);
       setValues({});
       for (const queryKey of REFRESH_CREDENTIALS) void queryClient.invalidateQueries({ queryKey, exact: true });
+      if (result.note) { setProblem(serverLabel(result.note_code ?? '', result.note)); return }
+      setProblem('');
       toast(Object.keys(next).length ? t('follow:sourceCredentials.saved') : t('follow:sourceCredentials.cleared'));
     },
     onError: (cause) => setProblem(errorMessage(cause)),
@@ -89,7 +92,7 @@ function CredentialForm({ row, readOnly, open, toast }:
     const filled = Object.fromEntries(
       Object.entries(values).map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     if (!Object.keys(filled).length) { setProblem(t('follow:sourceCredentials.nothingEntered')); return }
-    write.mutate(filled);
+    write.mutate({ next: filled, revision: editing ?? row.revision });
   };
 
   return (
@@ -110,8 +113,12 @@ function CredentialForm({ row, readOnly, open, toast }:
       <div className="flex w-full flex-col gap-3">
         {(row.needs || []).map((name) => (
           <Input key={name} type="password" label={name} placeholder={fieldHint(row, name)}
-            autoComplete="off" spellCheck="false" isDisabled={readOnly || login.busy}
-            value={values[name] || ''} onChange={(value) => setValues({ ...values, [name]: value })}
+            autoComplete="off" spellCheck="false" isDisabled={readOnly || login.busy || write.isPending}
+            value={values[name] || ''} onChange={(value) => {
+              const next = { ...values, [name]: value };
+              setEditing(Object.values(next).some(text => text.trim()) ? editing ?? row.revision : undefined);
+              setValues(next);
+            }}
             className="w-full min-w-0" />
         ))}
       </div>
@@ -121,7 +128,7 @@ function CredentialForm({ row, readOnly, open, toast }:
             onClick={() => void confirmModal({
               title: t('follow:sourceCredentials.clearTitle'), body: CLEAR_BODY, confirmLabel: t('follow:sourceCredentials.clearTitle'), danger: true,
               holdToConfirm: true,
-              onConfirm: () => write.mutateAsync({}),
+              onConfirm: () => write.mutateAsync({ next: {}, revision: row.revision }),
             })}>{t('follow:shared.clear')}</Button>
         ) : null}
         <Button variant="primary" disabled={readOnly} {...busyProps(write.isPending || login.busy)}

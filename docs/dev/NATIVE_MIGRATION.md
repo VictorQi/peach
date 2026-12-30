@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:c4ada990355e -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:02ad48fd42af -->
 
 # Peach Native migration matrix
 
@@ -39,7 +39,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
-| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Followed posts, authors and source registration verified in the original UI (26/34) |
+| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Followed posts, authors and source settings verified in the original UI (28/34) |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
@@ -305,3 +305,15 @@ The original subscriptions page uses `POST /api/follow/author-alias`. Adding an 
 GET and HEAD requests to `/follow-manage` preserve the original query on the redirect to subscriptions. The UI posts to `/api/follow/resolve` and reads progress and current registration state with GET. Rust keeps the first occurrence of each provider and its canonical source identifier. Identifiers from different sites remain distinct. Only a user selection calls `POST /api/follow/source`. Repeated registration preserves existing metadata and disabled state.
 
 Enable, pause and remove actions on the original page carry the source identity and prior state. Stale actions return 409. Removing a source first detaches each wanted snapshot while retaining its title and link. Reused row IDs cannot claim old snapshots. `test_native_follow_source` covers recovery, cancellation, cross-site identity, repeated submissions, both foreign key settings, rollback and hold-to-confirm. Python retains provider parsing, remote access, tasks, transactions and access checks. Roll back the service, extension and UI together. Restore confirmed removals from backup.
+
+## Edit source settings on the subscriptions page
+
+`GET /api/follow/credentials` and `POST /api/follow/credential` share one field declaration. Rust receives field names, sharing rules and counts. It identifies effective local fields, shared fallback fields, missing fields and which fields to keep or update. Partial edits leave other fields in place. Changing accounts requires both fields. When the shared copy belongs to another account, a partial edit only updates this device. If a newer shared copy is detected after the local operation, Peach keeps it and displays a notice.
+
+The page submits the file revision with each operation. Stale edits and removals return 409. Only an explicit empty object clears settings. Invalid or blank fields cannot clear them. `test_native_follow_fields` uses dummy values to check edits, cancellation, hold to confirm, concurrent submissions and separate storage locations. Python still handles access control, file operations, account comparison and login tasks. Restore the previous service, extension and page together to roll back. Cleared settings must be entered again.
+
+## Close the player while probing a file
+
+Closing an item or leaving an immersive player cell aborts pending plan requests for that session. The original player still calls `POST /api/stream-cancel` to release media processes. Other sessions continue playing. `GET /api/stream-plan` returns 410 for cancellation during a probe and 503 for unavailable transcoding. A new session can probe the same source and play it again.
+
+`test_native_playback` waits for the original player to register a real probe in an isolated service, closes the player and checks cleanup and reopening. `test_fastapi_api` covers cancellation during each probe stage. Rust still executes local media jobs. Python owns registration, cancellation and HTTP status codes. The UI and service can be rolled back together without changes to media, ledger or job formats.

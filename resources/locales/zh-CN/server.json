@@ -1332,6 +1332,9 @@
       "resolveLineLimit": "一次最多解析 {{limit}} 行，收到 {{count}} 行",
       "credentialsNotAccepted": "{{provider}} 不接受凭据",
       "credentialsProviderMissing": "(空) 不接受凭据",
+      "invalidFieldValues": "请填写有效的来源配置。要移除配置，请使用清除按钮。",
+      "fieldsChanged": "来源配置已变化，请刷新后再操作。",
+      "fieldsTogether": "更换账号时，请同时填写账号和对应的密钥。",
       "unknownCredentialFields": "{{provider}} 不认识这些字段：{{fields}}"
     },
     "feeds": {
@@ -3484,6 +3487,9 @@
       "nameContainsEvidence": "规范化名称存在包含关系，仅供人工确认",
       "profileLinkEvidence": "{{provider}} 首楼的创作者主页链接指向 {{service}}/{{handle}}",
       "sharedOfflineNote": "共享盘不在，只撤掉了本机这份。等盘回来要再撤一次，否则会被同步回来。",
+      "sharedAccountNote": "已在本机保存。共享副本属于另一个账号，已保留原样。",
+      "sharedChangedNote": "已在本机保存。共享副本刚刚更新，已保留新版本。",
+      "sharedReplacedNote": "已清除本机配置。共享副本刚刚更新，新版本仍然生效。",
       "suggestArchive": "归档站的创作者",
       "suggestFollowed": "已关注",
       "suggestTag": "Rule34.xxx 标签",

@@ -52,8 +52,12 @@ export function mountImmersePlayer(video: HTMLVideoElement, options: ImmersePlay
   }, { once: true, signal: playback.signal });
   video.addEventListener('play', () => trackPlaybackPosition(key, video), { once: true, signal: playback.signal });
   let player: VjsPlayer | null = null, released = false;
-  void Promise.all([playableStreamSource(item, session), ensureVideojs().catch(() => null)]).then(([source, vjs]) => {
-    if (released) return;
+  const plan = playableStreamSource(item, session).catch((error: unknown) => {
+    if (error instanceof DOMException && error.name === 'AbortError') return null;
+    throw error;
+  });
+  void Promise.all([plan, ensureVideojs().catch(() => null)]).then(([source, vjs]) => {
+    if (released || !source) return;
     const direct = directStreamSource(item, session);
     const segmented = String(source.type || '').includes('mpegurl');
     const first = { ...source, fallback: source.fallback ?? (segmented ? direct : undefined) };

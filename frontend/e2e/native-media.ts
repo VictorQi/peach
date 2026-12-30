@@ -1,6 +1,6 @@
 /* 保存目录、查看并继续首扫、搜索播放都使用同一份隔离配置和账本。 */
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { access, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator } from 'playwright-core';
 import { CONFIGURATION_ROUTE, launch, requiredEnv, visit, VIEWPORTS } from './harness.ts';
@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'follow-fields' ? '/settings/subscriptions'
   : action === 'follow-register' ? '/follow-manage?tab=add'
   : action === 'follow-binding' ? '/subscriptions?tab=add'
   : action === 'follow-author' ? '/performers?scope=online'
@@ -33,6 +34,13 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
 const opened = await visit(browser, route, VIEWPORTS[0], async page => {
   const origin = requiredEnv('PEACH_E2E_ORIGIN');
   assert.equal((await page.request.get(origin + '/api/items')).status(), 401);
+  if (action === 'follow-fields') {
+    assert.equal((await page.request.get(origin + '/api/follow/credentials')).status(), 401);
+    const rejected = await page.request.post(origin + '/api/follow/credential', {
+      headers: { Origin: origin }, data: { provider: 'rule34xxx', values: {} },
+    });
+    assert.equal(rejected.status(), 401);
+  }
   if (action === 'follow-history') {
     assert.equal((await page.request.get(origin + '/api/follow')).status(), 401);
     const denied = await page.request.post(origin + '/api/follow/status', {
@@ -98,6 +106,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'follow-fields') {
+    await verifySourceFields();
   } else if (action === 'follow-register') {
     await verifyIntake();
   } else if (action === 'follow-binding') {
@@ -167,6 +177,8 @@ try {
     await portraits();
   } else if (action === 'editions') {
     await browseEditions();
+  } else if (action === 'cancel-plan') {
+    await closeWhilePlanning();
   } else if (action === 'catalog') {
     await catalogBrowse();
   } else if (action === 'external') {
@@ -497,6 +509,72 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifySourceFields() {
+  const origin=new URL(page.url()).origin;
+  const panel=page.locator('[data-credential-provider="rule34xxx"]');
+  await panel.waitFor();
+  const fields=panel.locator('input[type="password"]');
+  await fields.first().waitFor();
+  assert.equal(await fields.count(),2);
+  const review=async()=>{
+    const reply=await page.request.get(origin+'/api/follow/credentials');
+    assert.equal(reply.status(),200);
+    const result=await reply.json();
+    assert.equal(JSON.stringify(result).includes('NONFUNCTIONAL-UI'),false);
+    return result.providers.find((p:{provider:string})=>p.provider==='rule34xxx');
+  };
+  const write=()=>page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/follow/credential');
+  const send=async(revision: string)=>{
+    const wait=write();
+    await panel.getByRole('button',{name:'保存配置',exact:true}).click();
+    const reply=await wait;
+    assert.equal(reply.status(),200);
+    assert.equal(reply.request().postDataJSON().revision,revision);
+    assert.equal((await reply.text()).includes('NONFUNCTIONAL-UI'),false);
+    await page.waitForFunction(()=>Array.from(document.querySelectorAll<HTMLInputElement>('[data-credential-provider="rule34xxx"] input[type="password"]')).every(input=>!input.value));
+    return review();
+  };
+  const initial = await review();
+  assert.equal(initial.present,false);
+  assert.match(initial.revision,/^[0-9a-f]{64}$/);
+  await fields.nth(0).fill('NONFUNCTIONAL-UI-profile');
+  await fields.nth(1).fill('NONFUNCTIONAL-UI-placeholder');
+  const saved=await send(initial.revision);
+  assert.deepEqual(saved.fields,['api_key','user_id']);
+  assert.notEqual(saved.revision,initial.revision);
+  assert.deepEqual(saved.missing,[]);
+  await panel.getByRole('button',{name:'清除',exact:true}).waitFor();
+  await fields.nth(1).fill('NONFUNCTIONAL-UI-updated');
+  const ready=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/credentials'&&r.request().method()==='GET');
+  const partial=await send(saved.revision);
+  await ready;
+  assert.deepEqual(partial.fields,['api_key','user_id']);
+  assert.deepEqual(partial.missing,[]);
+  assert.notEqual(partial.revision,saved.revision);
+  const old=await page.request.post(origin+'/api/follow/credential',{headers:{Origin:origin},
+    data:{provider:'rule34xxx',values:{},revision:saved.revision}});
+  assert.equal(old.status(),409);
+  assert.equal((await review()).revision,partial.revision);
+  await page.screenshot({path:join(artifacts,'source-configured.png')});
+  await panel.getByRole('button',{name:'清除',exact:true}).click();
+  const ask=page.locator('[data-confirm-modal]');
+  const confirm=ask.locator('[data-hold-confirm]');
+  await confirm.waitFor();
+  await ask.locator('[data-modal-cancel]').click();
+  await ask.waitFor({state:'detached'});
+  assert.equal((await review()).present,true);
+  await panel.getByRole('button',{name:'清除',exact:true}).click();
+  await confirm.waitFor();
+  const clear=write();
+  await confirm.press('Enter',{delay:2100});
+  const cleared=await clear;
+  assert.equal(cleared.status(),200);
+  assert.deepEqual(cleared.request().postDataJSON(),{provider:'rule34xxx',values:{},revision:partial.revision});
+  await panel.getByRole('button',{name:'清除',exact:true}).waitFor({state:'detached'});
+  assert.equal((await review()).present,false);
+  await page.screenshot({path:join(artifacts,'source-revoked.png')});
 }
 
 async function verifyIntake() {
@@ -1508,6 +1586,47 @@ async function atPosition(seconds: number) {
     const player = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
     return player && !player.seeking && player.readyState >= 2 && Math.abs(player.currentTime - expected) < 0.1;
   }, seconds);
+}
+
+async function closeWhilePlanning() {
+  const card = page.locator('#grid [data-media-card]').filter({ hasText: /fourthmovie/i });
+  const open = () => card.locator('[data-media-title]').click();
+  const isPlan = (url: string) => new URL(url).pathname === '/api/stream-plan';
+  const request = page.waitForRequest(r => isPlan(r.url()));
+  await open();
+  const probing = await request;
+  const marker = join(requiredEnv('PEACH_E2E_IMPORT_ROOT'), '..', 'probe-registered');
+  const limit = Date.now() + 12000;
+  while (!await access(marker).then(() => true, () => false)) {
+    assert.ok(Date.now() < limit, 'the local probe did not register');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  const cancelled = page.waitForResponse(r => new URL(r.url()).pathname === '/api/stream-cancel');
+  const detached = page.waitForEvent('requestfailed', r => r === probing);
+  await page.screenshot({path: join(artifacts, 'plan-pending.png')});
+  await closePlayback();
+  assert.equal((await (await cancelled).json()).cancelled, 1);
+  assert.match((await detached).failure()?.errorText ?? '', /ERR_ABORTED/);
+  const old = await page.request.get(probing.url());
+  assert.equal(old.status(), 410);
+  assert.deepEqual(await old.json(), { error: 'stream cancelled' });
+
+  const next = page.waitForResponse(r => isPlan(r.url()));
+  await open();
+  const plan = await next;
+  assert.equal(plan.status(), 200);
+  assert.notEqual(new URL(plan.url()).searchParams.get('session'), new URL(probing.url()).searchParams.get('session'));
+  assert.equal((await plan.json()).protocol, 'range');
+  const video = page.locator('#stage video.vjs-tech');
+  await video.waitFor({state: 'attached'});
+  await video.evaluate((node: HTMLVideoElement) => { node.muted = true });
+  await page.locator('#stage media-play-button').click();
+  await page.waitForFunction(() => {
+    const node = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return node && node.videoWidth > 0 && node.currentTime > 0.15;
+  });
+  await page.screenshot({path: join(artifacts, 'plan-reopened.png')});
+  await closePlayback();
 }
 
 async function closePlayback() {

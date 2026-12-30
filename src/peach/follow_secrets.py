@@ -115,6 +115,15 @@ class CredentialStore:
         values = {**self._shared_values(provider), **self._local_values(provider)}
         return Credential(provider, values) if values else None
 
+    def field_names(self, provider: str) -> tuple[list[str], list[str], bool | None]:
+        """分别给出两处的字段名。优先级由调用方按声明判定。"""
+        path = self.path_for(provider)
+        local = self._local_values(provider)
+        shared = self._shared_values(provider)
+        if not (local or shared):
+            return [], [], False
+        return list(local), list(shared), self._world_readable(path) if path.is_file() else None
+
     def describe(self, provider: str) -> dict[str, object]:
         """只报告存在性与权限，绝不返回凭据值。
 
@@ -128,20 +137,14 @@ class CredentialStore:
         组/其他读位是 Python 合成出来的常量，恒为真——拿它当判据会在 Windows 上
         对每个凭据文件都报「权限过宽」。那里报 `None`（未知），不假装知道。
         """
-        path = self.path_for(provider)
-        local = self._local_values(provider)
-        shared = self._shared_values(provider)
-        values = {**shared, **local}
-        if not values:
-            return {"provider": provider, "present": False, "fields": [],
-                    "local_fields": [], "shared_fields": [], "world_readable": False}
+        local, shared, world = self.field_names(provider)
         return {
             "provider": provider,
-            "present": True,
-            "fields": sorted(values),
+            "present": bool(local or shared),
+            "fields": sorted({*local, *shared}),
             "local_fields": sorted(local),
             "shared_fields": sorted(name for name in shared if name not in local),
-            "world_readable": self._world_readable(path) if path.is_file() else None,
+            "world_readable": world,
         }
 
     def save(self, provider: str, values: dict[str, str]) -> None:
@@ -168,7 +171,37 @@ class CredentialStore:
             self.save(provider, values)
             return True
 
-    def clear(self, provider: str) -> dict[str, object]:
+    def shared_revision(self, provider: str) -> tuple[int, int, int] | str | None:
+        path = self.shared_path_for(provider) if self.syncable(provider) else None
+        if path is None:
+            return None
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return 'offline'
+        return info.st_ino, info.st_mtime_ns, info.st_size
+
+    def account_match(self, provider, supplied):
+        """只对照账号归属，不把已有字段值传到接口层。"""
+        shared = self._shared_values(provider)
+        active = {**shared, **self._local_values(provider)}
+        old = active.get('user_id')
+        new = supplied.get('user_id', old)
+        different = bool(old and old != new and active.get('api_key') and 'api_key' not in supplied)
+        return different, not shared.get('user_id') or shared['user_id'] == new
+
+    def merge_fields(self, provider, supplied, retained, *, shared=False):
+        """部分修改只在原目录保留其他已声明字段，不在本机和共享目录间搬运。"""
+        path = self.shared_path_for(provider) if shared else self.path_for(provider)
+        if not retained or path is None or not path.is_file():
+            return dict(supplied)
+        existing = self._read(path, provider)
+        kept = {key: existing[key] for key in retained if key in existing}
+        return {**kept, **supplied}
+
+    def clear(self, provider: str, *, expected_revision=..., expected_shared=...) -> dict[str, object]:
         """撤销一份凭据：本机和共享副本一起删。
 
         只删本机等于没撤。`load()` 会从共享副本重建，而共享副本还会跟着 peach-sync
@@ -180,6 +213,8 @@ class CredentialStore:
         """
         path = self.path_for(provider)
         with _WRITE_LOCK:
+            if expected_revision is not ... and self.revision(provider) != expected_revision:
+                return {"changed": True}
             local_removed = path.is_file()
             path.unlink(missing_ok=True)
         shared_path = self.shared_path_for(provider)
@@ -190,6 +225,8 @@ class CredentialStore:
         try:
             if not shared_path.is_file():
                 return {"local_removed": local_removed, "shared": "absent"}
+            if expected_shared is not ... and self.shared_revision(provider) != expected_shared:
+                return {"local_removed": local_removed, "shared": "changed"}
             shared_path.unlink()
         except OSError:
             return {"local_removed": local_removed, "shared": "offline"}

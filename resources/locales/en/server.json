@@ -1332,6 +1332,9 @@
       "resolveLineLimit": "Up to {{limit}} lines can be looked up at once; received {{count}}.",
       "credentialsNotAccepted": "{{provider}} doesn't accept credentials.",
       "credentialsProviderMissing": "(empty) doesn't accept credentials.",
+      "invalidFieldValues": "Enter valid source settings. Use Clear to remove the configuration.",
+      "fieldsChanged": "These source settings have changed. Refresh and try again.",
+      "fieldsTogether": "When changing accounts, enter both the account and its key.",
       "unknownCredentialFields": "{{provider}} doesn't recognize these fields: {{fields}}"
     },
     "feeds": {
@@ -3484,6 +3487,9 @@
       "nameContainsEvidence": "One normalized name contains the other; confirm manually",
       "profileLinkEvidence": "The first post on {{provider}} links the creator profile to {{service}}/{{handle}}",
       "sharedOfflineNote": "The shared drive is unavailable, so only the copy on this device was removed. Remove it again when the drive is back, or it will sync back.",
+      "sharedAccountNote": "Saved on this device. The shared copy belongs to another account and was left unchanged.",
+      "sharedChangedNote": "Saved on this device. The shared copy changed during the save. Its newer version was kept.",
+      "sharedReplacedNote": "Cleared on this device. The shared copy changed during removal. Its newer version is still in use.",
       "suggestArchive": "Creators on archive sites",
       "suggestFollowed": "Following",
       "suggestTag": "Rule34.xxx tags",

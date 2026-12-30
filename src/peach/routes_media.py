@@ -485,8 +485,19 @@ def stream(request: Request, id: int, session: str = "", decode: str = "", origi
 @router.get("/api/stream-plan")
 def stream_plan(request: Request, id: int, session: str = "", mode: str = "", decode: str = "",
                 args: dict[str, str] = Depends(require_auth)):
+    try:
+        return _prepare_stream_plan(request.app.state, id, session, mode, decode)
+    except (TranscodeCancelled, SegmentCancelled):
+        return JSONResponse({"error": "stream cancelled"}, status_code=410, headers={"Cache-Control": "no-store"})
+    except TranscodeUnavailable:
+        return JSONResponse({"error": "transcode unavailable"}, status_code=503)
+    except SegmentUnavailable:
+        return JSONResponse({"error": "hls unavailable"}, status_code=503)
+
+
+def _prepare_stream_plan(state, id: int, session: str, mode: str, decode: str):
+    """从探测片源到分片计划都使用同一条可取消的播放会话。"""
     started = time.monotonic()
-    state = request.app.state
     if session and len(session) > 128:
         return JSONResponse({"error": "invalid session"}, status_code=400)
     if session and state.stream_sessions.is_cancelled(session):
@@ -526,12 +537,7 @@ def stream_plan(request: Request, id: int, session: str = "", mode: str = "", de
     resolved = None
     if session and reason != "remux" and (conversion or plan.protocol == "hls"):
         load = partial(_hls_plan, state, id, session, conversion, located=(asset, source_path, source_stat, local))
-        try:
-            resolved = state.hls_session_plans.resolve(session, id, "", state.stream_sessions, load)
-        except SegmentCancelled:
-            return JSONResponse({"error": "stream cancelled"}, status_code=410)
-        except SegmentUnavailable:
-            return JSONResponse({"error": "hls unavailable"}, status_code=503)
+        resolved = state.hls_session_plans.resolve(session, id, "", state.stream_sessions, load)
     if resolved:
         result = _playlist_plan(id, session, plan, resolved, original_mime if original_trial else None)
     else:
