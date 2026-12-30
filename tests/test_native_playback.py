@@ -595,6 +595,21 @@ class GeneratedSegments(unittest.IsolatedAsyncioTestCase):
 
 class OriginalHlsPlayer(unittest.TestCase):
     @desktop_playback
+    def test_original_player_closes_during_probe_and_plays_again_in_a_new_session(self):
+        from support.native_release import catalog_server, install_held_probe
+        from tests.test_web_e2e import offline_attempts
+
+        server, movie = playback_sample(self)
+        with catalog_server({}, installer=install_held_probe) as paths:
+            server.visit('cancel-plan', released=movie)
+        self.assertFalse(paths)
+        self.assertEqual((server.root / 'probe-registered').read_text('utf-8'), '_NativeProcess')
+        log = (server.root / 'serve.log').read_text('utf8')
+        self.assertFalse(offline_attempts(log, server.proxy))
+        self.assertNotIn('TranscodeCancelled', log)
+        self.assertNotIn('500 Internal Server Error', log)
+
+    @desktop_playback
     def test_incompatible_movie_transcodes_seeks_and_resumes_then_releases_the_session(self):
         server, movie = playback_sample(self, transcode=True)
         server.visit('hls', released=movie)

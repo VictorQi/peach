@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:7c01c3393952 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:02ad48fd42af -->
 
 # Peach Native migration matrix
 
@@ -311,3 +311,9 @@ Enable, pause and remove actions on the original page carry the source identity 
 `GET /api/follow/credentials` and `POST /api/follow/credential` share one field declaration. Rust receives field names, sharing rules and counts. It identifies effective local fields, shared fallback fields, missing fields and which fields to keep or update. Partial edits leave other fields in place. Changing accounts requires both fields. When the shared copy belongs to another account, a partial edit only updates this device. If a newer shared copy is detected after the local operation, Peach keeps it and displays a notice.
 
 The page submits the file revision with each operation. Stale edits and removals return 409. Only an explicit empty object clears settings. Invalid or blank fields cannot clear them. `test_native_follow_fields` uses dummy values to check edits, cancellation, hold to confirm, concurrent submissions and separate storage locations. Python still handles access control, file operations, account comparison and login tasks. Restore the previous service, extension and page together to roll back. Cleared settings must be entered again.
+
+## Close the player while probing a file
+
+Closing an item or leaving an immersive player cell aborts pending plan requests for that session. The original player still calls `POST /api/stream-cancel` to release media processes. Other sessions continue playing. `GET /api/stream-plan` returns 410 for cancellation during a probe and 503 for unavailable transcoding. A new session can probe the same source and play it again.
+
+`test_native_playback` waits for the original player to register a real probe in an isolated service, closes the player and checks cleanup and reopening. `test_fastapi_api` covers cancellation during each probe stage. Rust still executes local media jobs. Python owns registration, cancellation and HTTP status codes. The UI and service can be rolled back together without changes to media, ledger or job formats.

@@ -66,6 +66,8 @@ function followStreamSource(item: PlayerItem): PlayerSource | null {
     ? { src: `/follow-stream?id=${item.follow_item_id}`, type: 'video/mp4' } : null;
 }
 
+const sessions = { detail: '', plans: new Map<string, Set<AbortController>>() };
+
 /** 起播片源只有这一个判据，详情和沉浸模式共用：服务端说要转码分片就给分片，否则直读。
  *  编码兼容性转码附带原画试播地址，让当前浏览器自己做最终判断；缺 ctts 的文件不走试播，
  *  先等文件头修复或兼容分片。
@@ -77,13 +79,20 @@ export async function playableStreamSource(
 ): Promise<PlayerSource> {
   const proxied = followStreamSource(item);
   if (proxied) return proxied;
-  const decode = await decodeParam(hevc).catch(() => '');
-  const started = performance.now();
+  const request = new AbortController();
+  const plans = sessions.plans.get(session) ?? new Set<AbortController>();
+  plans.add(request);
+  sessions.plans.set(session, plans);
+  let started: number | undefined;
   try {
+    const decode = await decodeParam(hevc).catch(() => '');
+    request.signal.throwIfAborted();
+    started = performance.now();
     const plan = await api(`/api/stream-plan?id=${item.id}&session=${encodeURIComponent(session)}`
-      + (decode ? `&decode=${decode}` : '')) as
+      + (decode ? `&decode=${decode}` : ''), { signal: request.signal }) as
       { protocol?: string; src?: string; mime_type?: string; original_src?: string; original_mime_type?: string;
         fallback_src?: string; fallback_mime_type?: string } | null;
+    request.signal.throwIfAborted();
     if (plan?.src) {
       const hls = plan.protocol === 'hls';
       const original = !hls && plan.src.includes('original=1');
@@ -97,9 +106,13 @@ export async function playableStreamSource(
       }
       return planned;
     }
-  } catch { /* 取不到计划就直读 */ }
-  finally {
-    reportSlowLoad('playback-plan', performance.now() - started, { asset_id: item.id });
+  } catch {
+    // 已关闭的播放会话停止取数。仍在播放时保留原来的直读回退。
+    request.signal.throwIfAborted();
+  } finally {
+    plans.delete(request);
+    if (!plans.size && sessions.plans.get(session) === plans) sessions.plans.delete(session);
+    if (started !== undefined) reportSlowLoad('playback-plan', performance.now() - started, { asset_id: item.id });
   }
   return directStreamSource(item, session);
 }
@@ -113,6 +126,9 @@ export function fallbackStreamSource(item: PlayerItem, session: string): Promise
 /** 通知服务端放掉这一路读取。结果写到 `<html data-peach-stream-cancel>` 上，e2e 据此核对。 */
 export function cancelStreamSession(session: string): void {
   if (!session) return;
+  const plans = sessions.plans.get(session);
+  sessions.plans.delete(session);
+  plans?.forEach(request => request.abort());
   fetch(`/api/stream-cancel?session=${encodeURIComponent(session)}`, {
     method: 'POST', credentials: 'same-origin', keepalive: true,
   }).then((response) => response.json()).then((result: unknown) => {
@@ -123,13 +139,11 @@ export function cancelStreamSession(session: string): void {
 /* ── 详情这一路 ──
    舞台与小窗同一时刻只放一条，共用一个会话：从详情进小窗时读取接着用，小窗里换片或关掉时
    才取消。 */
-let detailSession = '';
-
-export function detailStreamSession(): string { return detailSession }
+export function detailStreamSession(): string { return sessions.detail }
 
 function ensureDetailSession(): string {
-  if (!detailSession) detailSession = newStreamSession();
-  return detailSession;
+  if (!sessions.detail) sessions.detail = newStreamSession();
+  return sessions.detail;
 }
 
 export const directDetailSource = (item: PlayerItem): PlayerSource => directStreamSource(item, ensureDetailSession());
@@ -137,8 +151,8 @@ export const detailStreamSource = (item: PlayerItem): Promise<PlayerSource> => p
 export const detailFallbackSource = (item: PlayerItem): Promise<PlayerSource> => fallbackStreamSource(item, ensureDetailSession());
 
 export function cancelDetailStream(): void {
-  const session = detailSession;
+  const session = sessions.detail;
   if (!session) return;
-  detailSession = '';
+  sessions.detail = '';
   cancelStreamSession(session);
 }

@@ -4163,6 +4163,31 @@ class FastApiContractTests(unittest.IsolatedAsyncioTestCase):
                 headers={'X-Token': 'secret', 'Origin': origin})
             self.assertIn(denied.status_code, (400, 403))
 
+    async def test_closing_while_probing_returns_gone_for_every_probe_stage(self):
+        from peach.transcodes import TranscodeCancelled, TranscodeUnavailable
+
+        service = self.app.state.transcode_service
+        for stage in ('requires_conversion', 'decode_order_timestamps', 'remuxes', 'original_playable'):
+            with self.subTest(stage=stage), patch.object(
+                service, 'requires_conversion', return_value=True
+            ), patch.object(service, 'has_cached_remux', return_value=True), patch.object(
+                service, 'decode_order_timestamps', return_value=False
+            ), patch.object(service, 'remuxes', return_value=False), patch.object(
+                service, stage, side_effect=TranscodeCancelled('gone')
+            ) as probe:
+                response = await self.client.get('/api/stream-plan?id=1&session=closing', headers={'X-Token': 'secret'})
+                probe.assert_called_once()
+                self.assertEqual(response.status_code, 410)
+                self.assertEqual(response.json(), {'error': 'stream cancelled'})
+        with patch.object(service, 'requires_conversion', side_effect=TranscodeUnavailable('unavailable')):
+            unavailable = await self.client.get('/api/stream-plan?id=1&session=waiting', headers={'X-Token': 'secret'})
+        self.assertEqual(unavailable.status_code, 503)
+        self.assertEqual(unavailable.json(), {'error': 'transcode unavailable'})
+        with patch.object(service, 'requires_conversion', return_value=False):
+            reopened = await self.client.get('/api/stream-plan?id=1&session=next', headers={'X-Token': 'secret'})
+        self.assertEqual(reopened.status_code, 200)
+        self.assertEqual(reopened.json()['protocol'], 'range')
+
     async def test_stream_session_cancel_is_authenticated_and_tombstoned(self):
         denied = await self.client.post("/api/stream-cancel?session=detail-1")
         self.assertEqual(denied.status_code, 401)

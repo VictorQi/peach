@@ -214,6 +214,44 @@ describe('片源判据', () => {
     dispose();
   });
 
+  it('关闭详情会取消同一会话所有未完成的计划，另一会话仍然能起播', async () => {
+    const signals: AbortSignal[] = [];
+    const cancel = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+      if (url.includes('/api/stream-cancel')) {
+        cancel();
+        return new Response(JSON.stringify({cancelled: 2}));
+      }
+      if (url.includes('session=another')) return new Response(JSON.stringify({protocol: 'range', src: '/new'}));
+      const signal = options?.signal;
+      if (!signal) return new Response('{}');
+      signals.push(signal);
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+      });
+    }));
+    const first = detailStreamSource({id: 1});
+    const second = detailStreamSource({id: 1});
+    const settled = Promise.allSettled([first, second]);
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    const active = playableStreamSource({id: 2}, 'another');
+    cancelDetailStream();
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    const results = await settled;
+    expect(results.map(result => result.status === 'rejected' && result.reason.name)).toEqual(['AbortError','AbortError']);
+    expect((await active).src).toBe('/new');
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('解码能力判定期间关闭详情，不再发过期的播放计划', async () => {
+    const calls = stubFetch(() => ({}));
+    const probing = detailStreamSource({id: 4});
+    cancelDetailStream();
+    await expect(probing).rejects.toMatchObject({name: 'AbortError'});
+    expect(calls.filter(call => call.url.includes('/api/stream-plan'))).toHaveLength(0);
+    expect(calls.filter(call => call.url.includes('/api/stream-cancel'))).toHaveLength(1);
+  });
+
   it('详情这一路共用一个会话，取消时按会话通知服务端并清空', async () => {
     const calls = stubFetch(() => ({ cancelled: 1 }));
     await detailStreamSource({ id: 5 });
@@ -318,6 +356,40 @@ describe('沉浸模式的每一格', () => {
     vi.spyOn(videojsLoader, 'ensureVideojs').mockResolvedValue(factory);
     return { factory, made };
   }
+
+  it('关闭尚在准备的沉浸格会放弃迟到的计划，另一格只挂自己的片源', async () => {
+    const { made } = fakeVideojs();
+    let deliver!: (response: Response) => void;
+    const delayed = new Promise<Response>(resolve => { deliver = resolve });
+    const requests: AbortSignal[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (url.includes('/api/stream-plan')) {
+        requests.push(init!.signal!);
+        if (url.includes('session=imm-pending')) return delayed;
+        return Promise.resolve(new Response(JSON.stringify({protocol: 'range', src: '/kept'})));
+      }
+      return Promise.resolve(new Response(JSON.stringify({cancelled: 1, selected: null, tracks: []})));
+    }));
+    const waiting = document.createElement('video');
+    waiting.pause = vi.fn();
+    waiting.load = vi.fn();
+    const released = mountPlayer(waiting, { kind: 'immerse', item: {id: 6}, session: 'imm-pending' });
+    const active = mountPlayer(document.createElement('video'), { kind: 'immerse', item: {id: 7}, session: 'imm-kept' });
+    try {
+      await vi.waitFor(() => expect(requests).toHaveLength(2));
+      released();
+      deliver(new Response(JSON.stringify({protocol: 'range', src: '/stale'})));
+      await flush(); await flush();
+      expect(requests.filter(signal => signal.aborted)).toHaveLength(1);
+      expect(made).toHaveLength(1);
+      expect(made[0]!.sources).toEqual([expect.objectContaining({src: '/kept'})]);
+      expect(made[0]!.disposed).toBe(false);
+      expect(waiting.hasAttribute('src')).toBe(false);
+    } finally {
+      released();
+      active();
+    }
+  });
 
   it('片源按 stream-plan 交给裸播放器，分片出错退回直读；拆这一格时按会话取消并拆播放器', async () => {
     const calls = stubFetch((url) => url.startsWith('/api/player/memory') ? { selected: null, tracks: [] }

@@ -9,6 +9,26 @@ from urllib.parse import urlsplit
 import urllib.request
 
 
+def install_held_probe(_port):
+    """让第一个播放计划停在真实子进程已登记、尚未取回结果的时刻。"""
+    import time
+    from peach.streaming import StreamSessionRegistry
+
+    marker = Path(os.environ['PEACH_DATA_ROOT']).parent / 'probe-registered'
+    register = StreamSessionRegistry.register_process
+
+    def held(self, session, process):
+        accepted = register(self, session, process)
+        if accepted and session and not marker.exists():
+            marker.write_text(type(process).__name__, encoding='utf-8')
+            deadline = time.monotonic() + 20
+            while not self.is_cancelled(session) and time.monotonic() < deadline:
+                time.sleep(0.01)
+        return accepted
+
+    StreamSessionRegistry.register_process = held
+
+
 def install_dmm(port):
     import json
     import re

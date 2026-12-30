@@ -1,6 +1,6 @@
 /* 保存目录、查看并继续首扫、搜索播放都使用同一份隔离配置和账本。 */
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { access, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator } from 'playwright-core';
 import { CONFIGURATION_ROUTE, launch, requiredEnv, visit, VIEWPORTS } from './harness.ts';
@@ -177,6 +177,8 @@ try {
     await portraits();
   } else if (action === 'editions') {
     await browseEditions();
+  } else if (action === 'cancel-plan') {
+    await closeWhilePlanning();
   } else if (action === 'catalog') {
     await catalogBrowse();
   } else if (action === 'external') {
@@ -1584,6 +1586,47 @@ async function atPosition(seconds: number) {
     const player = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
     return player && !player.seeking && player.readyState >= 2 && Math.abs(player.currentTime - expected) < 0.1;
   }, seconds);
+}
+
+async function closeWhilePlanning() {
+  const card = page.locator('#grid [data-media-card]').filter({ hasText: /fourthmovie/i });
+  const open = () => card.locator('[data-media-title]').click();
+  const isPlan = (url: string) => new URL(url).pathname === '/api/stream-plan';
+  const request = page.waitForRequest(r => isPlan(r.url()));
+  await open();
+  const probing = await request;
+  const marker = join(requiredEnv('PEACH_E2E_IMPORT_ROOT'), '..', 'probe-registered');
+  const limit = Date.now() + 12000;
+  while (!await access(marker).then(() => true, () => false)) {
+    assert.ok(Date.now() < limit, 'the local probe did not register');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  const cancelled = page.waitForResponse(r => new URL(r.url()).pathname === '/api/stream-cancel');
+  const detached = page.waitForEvent('requestfailed', r => r === probing);
+  await page.screenshot({path: join(artifacts, 'plan-pending.png')});
+  await closePlayback();
+  assert.equal((await (await cancelled).json()).cancelled, 1);
+  assert.match((await detached).failure()?.errorText ?? '', /ERR_ABORTED/);
+  const old = await page.request.get(probing.url());
+  assert.equal(old.status(), 410);
+  assert.deepEqual(await old.json(), { error: 'stream cancelled' });
+
+  const next = page.waitForResponse(r => isPlan(r.url()));
+  await open();
+  const plan = await next;
+  assert.equal(plan.status(), 200);
+  assert.notEqual(new URL(plan.url()).searchParams.get('session'), new URL(probing.url()).searchParams.get('session'));
+  assert.equal((await plan.json()).protocol, 'range');
+  const video = page.locator('#stage video.vjs-tech');
+  await video.waitFor({state: 'attached'});
+  await video.evaluate((node: HTMLVideoElement) => { node.muted = true });
+  await page.locator('#stage media-play-button').click();
+  await page.waitForFunction(() => {
+    const node = document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return node && node.videoWidth > 0 && node.currentTime > 0.15;
+  });
+  await page.screenshot({path: join(artifacts, 'plan-reopened.png')});
+  await closePlayback();
 }
 
 async function closePlayback() {
