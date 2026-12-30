@@ -49,7 +49,7 @@ from .follow_sources import (
     is_history_end_error, media_content_hash, parse_source_url, resource_links,
 )
 from .follow_store import (
-    FollowStore, ReleaseGroup, normalized_author_name,
+    FollowStore, ReleaseGroup, media_revision, normalized_author_name,
 )
 from .source_browser_login import FOLLOW_BROWSER_LOGIN_SOURCES, cancel_source_browser_login
 from .entities import canonicalize_entity_name, normalize_entity_name, prefer_entity_name
@@ -759,6 +759,12 @@ def _media_key(media: dict) -> str:
     return str(media.get("id") or media.get("url") or "")
 
 
+def _media_flags(rows, hidden):
+    keys = [_media_key(row) if isinstance(row, dict) else '' for row in rows]
+    if module := native_stream.extension():
+        return module.post_media_hidden(keys, tuple(hidden))
+    return [key in hidden for key in keys]
+
 def _raw_media_items(item) -> list:
     raw = item.metadata.get("media_items")
     if not isinstance(raw, list) or not raw:
@@ -788,7 +794,9 @@ def _media_projection(item) -> tuple[list[dict], list[dict]]:
     visible, concealed = [], []
     skip_poll_chart = _skips_poll_chart(item)
     covered = fanbox_video_indexes(item) if item.provider == "fanbox" else []
-    for index, media in enumerate(_raw_media_items(item)):
+    rows = _raw_media_items(item)
+    flags = _media_flags(rows, hidden)
+    for index, media in enumerate(rows):
         if not isinstance(media, dict):
             continue
         if item.provider == "f95zone" and f95_discussion_image(media.get("url") or media.get("thumb_url")):
@@ -807,6 +815,7 @@ def _media_projection(item) -> tuple[list[dict], list[dict]]:
                      else f"/follow-cover?id={item.id}&media={index}")
         projected = {
             "index": index,
+            "revision": media_revision(item, media),
             "name": str(media.get("name") or f"{kind} {index + 1}"),
             "media_kind": kind,
             "media_type": _video_media_type(media.get("name") or media.get("url"))
@@ -821,7 +830,7 @@ def _media_projection(item) -> tuple[list[dict], list[dict]]:
             "resource_group": str(media.get("resource_group") or "") or None,
             "resource_group_label": str(media.get("resource_group_label") or "") or None,
         }
-        (concealed if _media_key(media) in hidden else visible).append(projected)
+        (concealed if flags[index] else visible).append(projected)
     return visible, concealed
 
 
@@ -851,10 +860,7 @@ def item_thumbs(contract, connection, item_ids) -> dict[int, str | None]:
 
 def attach_recent_follow_fields(contract, connection, rows: list[dict]) -> None:
     """为最近观看的在线作品补关注列表同源的封面与作者身份。"""
-    ids = [row["id"] for row in rows]
-    records = connection.execute(
-        FollowStore._SELECT + f" WHERE i.id IN ({','.join('?' for _ in ids)})", ids)
-    items = {record["id"]: FollowStore._row(record) for record in records}
+    items = _store(contract, connection).items_by_id(row['id'] for row in rows)
     if not items:
         return
     source_ids = tuple({item.source_id for item in items.values()})
@@ -884,7 +890,7 @@ def _cached_thumb_url(item, thumb, media=None):
         return thumb
     if media is None:
         media = next((index for index, row in enumerate(_raw_media_items(item))
-                      if (row.get("thumb_url") or row.get("url")) == thumb), None)
+                      if isinstance(row, dict) and (row.get("thumb_url") or row.get("url")) == thumb), None)
     version = hashlib.sha256(thumb.encode()).hexdigest()[:16]
     return f"/follow-image?id={item.id}{f'&media={media}' if media is not None else ''}&v={version}"
 
@@ -1072,6 +1078,7 @@ def _item_payload(item, credential_providers: frozenset[str] = frozenset(), tag_
         "source_label": item.source_label,
         "external_id": item.external_id,
         "entry_key": _entry_key(item.provider, item.ref, item.external_id),
+        "image_revision": media_revision(item),
         # 旧 rule34xxx 行的标题由带实体的标签拼成（`barnabas&#039; mother`）；
         # 出口统一反转义，与 _item_tags 同一处理，unescape 幂等。
         "title": html.unescape(item.title) if item.title else item.title,
@@ -2317,12 +2324,15 @@ def w_follow_status(contract, body) -> dict:
 def w_follow_media_hide(contract, body) -> dict:
     """隐藏或恢复一张媒体。
 
-    界面只报它在投影里看到的 `media` 序号；这里换算成跨抓取稳定的媒体键再落库，
-    作者中途增删图片也不会让隐藏错位到别的图上。
+    保留原序号，刷新后核对附件版本，再按稳定媒体键记录隐藏状态。
     """
-    item_id = int(body["item"])
-    index = int(body["media"])
-    hidden = bool(body.get("hidden", True))
+    item_id = _post_id(body.get('item'))
+    index = body.get('media')
+    if type(index) is not int:
+        raise UserValueError('api.follow.itemUnavailable')
+    hidden = body.get('hidden', True)
+    if not isinstance(hidden, bool):
+        raise UserValueError('api.follow.itemUnavailable')
     with contract.database.write_transaction() as connection:
         store = _store(contract, connection)
         item = store.item(item_id)
@@ -2331,6 +2341,8 @@ def w_follow_media_hide(contract, body) -> dict:
         raw = _raw_media_items(item)
         if not 0 <= index < len(raw) or not isinstance(raw[index], dict):
             raise ValueError(f"media index out of range: {index}")
+        if 'revision' in body and body['revision'] != media_revision(item, raw[index]):
+            raise UserValueError('api.follow.mediaChanged', status_code=409)
         key = _media_key(raw[index])
         if not key:
             raise ValueError("this media has no stable identity to hide by")
@@ -2342,6 +2354,17 @@ def w_follow_media_hide(contract, body) -> dict:
 #: 一次回写最多带多少张图。一屏图片墙几十张，翻两屏也远不到这个数；再多就是
 #: 请求体不对劲，直接拒。
 IMAGE_DIMS_BATCH_LIMIT = 200
+
+
+def _current_image(item, revision, index):
+    if item is None:
+        return False
+    if index is None:
+        return media_revision(item) == revision
+    rows = _raw_media_items(item)
+    if not 0 <= index < len(rows) or not isinstance(rows[index], dict):
+        return False
+    return media_revision(item, rows[index]) == revision
 
 
 def w_follow_image_dims(contract, body) -> dict:
@@ -2357,30 +2380,54 @@ def w_follow_image_dims(contract, body) -> dict:
         raise UserValueError("api.follow.entriesNotList")
     if len(entries) > IMAGE_DIMS_BATCH_LIMIT:
         raise UserValueError("api.follow.imageDimsBatchLimit", {"limit": IMAGE_DIMS_BATCH_LIMIT})
+    if any(not isinstance(entry, dict) for entry in entries):
+        raise UserValueError("api.follow.entryNotObject")
     learned = 0
     with contract.database.write_transaction() as connection:
         store = _store(contract, connection)
+        owners = store.items_by_id(_post_id(e.get('item')) for e in entries if 'revision' in e)
         for entry in entries:
-            if not isinstance(entry, dict):
-                raise UserValueError("api.follow.entryNotObject")
             dims = positive_dims(entry.get("width"), entry.get("height"))
             if dims is None:
                 raise UserValueError("api.follow.invalidImageDims")
             media = entry.get("media")
-            index = int(media) if media is not None else None
-            if store.set_image_dims(int(entry["item"]), *dims, media_index=index):
+            if media is not None and type(media) is not int:
+                raise UserValueError('api.follow.itemUnavailable')
+            item_id = _post_id(entry.get('item'))
+            if 'revision' in entry and not _current_image(owners.get(item_id), entry['revision'], media):
+                continue
+            if store.set_image_dims(item_id, *dims, media_index=media):
                 learned += 1
     if learned:
         contract.cache_bust()
     return {"ok": True, "learned": learned}
 
 
+def _post_id(value):
+    if type(value) is not int or not 0 < value < 2**63:
+        raise UserValueError('api.follow.itemUnavailable')
+    return value
+
+
+def _playback_owner(connection, body):
+    item_id = _post_id(body.get('item'))
+    if 'entry_key' in body:
+        row = connection.execute(
+            "SELECT s.provider,s.ref,i.external_id FROM follow_item i"
+            " JOIN follow_source s ON s.id=i.source_id WHERE i.id=?", (item_id,)).fetchone()
+        if row is None:
+            raise UserValueError('api.follow.itemMissing')
+        if _entry_key(*row) != body['entry_key']:
+            raise UserValueError('api.follow.mediaChanged', status_code=409)
+    return item_id
+
+
 def w_follow_play(contract, body) -> dict:
     """记录一次关注页直接播放；候选无需先保存成 asset。"""
-    item_id = int(body["item"])
-    contract.cache_bust()
     with contract.database.write_transaction() as connection:
+        item_id = _playback_owner(connection, body)
         status = _store(contract, connection).record_playback(item_id)
+    contract.cache_bust()
     from .capacity_history import record_playback
     record_playback(contract)
     return {"ok": True, "item": item_id, "status": status}
@@ -2388,13 +2435,16 @@ def w_follow_play(contract, body) -> dict:
 
 def w_follow_activity(contract, body) -> dict:
     """累计关注页在线播放的真实时长与最远到达位置。"""
-    item_id = int(body["item"])
-    contract.cache_bust()
+    ended = body.get('ended', False)
+    if not isinstance(ended, bool):
+        raise UserValueError('api.follow.itemUnavailable')
     with contract.database.write_transaction() as connection:
+        item_id = _playback_owner(connection, body)
         result = _store(contract, connection).record_playback_activity(
             item_id,
             position=body.get("position", 0), duration=body.get("duration", 0),
-            delta=body.get("delta", 0), ended=bool(body.get("ended")))
+            delta=body.get("delta", 0), ended=ended)
+    contract.cache_bust()
     return {"ok": True, "item": item_id, **result}
 
 

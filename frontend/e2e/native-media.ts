@@ -12,6 +12,7 @@ const action = process.argv[2];
 const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
+  : action.startsWith('post-') ? '/posts/1'
   : action === 'follow-history' ? '/follow'
   : action === 'review-later' ? '/review?category=creator_tags'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
@@ -49,6 +50,11 @@ const opened = await visit(browser, route, VIEWPORTS[0], async page => {
   });
   assert.equal(response.status(), 200);
   assert.equal((await page.request.get(origin + '/api/items')).status(), 200);
+  if (action === 'post-video') {
+    const saved = await page.request.get(origin + '/follow-stream?id=1&media=0');
+    assert.equal(saved.status(), 200);
+    assert.ok((await saved.body()).length > 1024);
+  }
   if (action === 'new-releases') {
     const rejected = await page.request.post(origin + '/api/jav/releases/metadata', {
       headers: { Origin: 'https://other.invalid' }, data: { action: 'start' },
@@ -85,6 +91,10 @@ try {
     await verifyClip();
   } else if (action === 'work-resources') {
     await verifyResources();
+  } else if (action === 'post-video') {
+    await verifyPostVideo();
+  } else if (action === 'post-gallery' || action === 'post-reorder') {
+    await verifyPost();
   } else if (action === 'follow-history') {
     await verifyHistory();
   } else if (action === 'jav-work') {
@@ -354,6 +364,130 @@ async function verifyResources() {
   assert.deepEqual(await titles.allTextContents(), visibleNames);
   assert.equal(await rows.count(), 2);
   assert.equal(await page.getByText(/XYZ-999|LUXU-892/).count(), 0);
+}
+
+async function verifyPost() {
+  const changed=action==='1'||action==='post-reorder';
+  const width=changed?720:480;
+  const frame=page.locator('#stage [data-follow-detail-media="image"] [data-follow-detail-poster]').first();
+  await frame.waitFor();
+  await frame.evaluate(node=>(node as HTMLImageElement).decode());
+  const data=await( await page.request.get(new URL('/api/follow?item=1',page.url()).href)).json();
+  const media=data.groups[0].primary.media_items;
+  assert.equal(media[0].name,changed?'hill.jpg':'lake.jpg');
+  const origin=new URL(page.url()).origin;
+  const bytes=await page.request.get(origin+'/follow-stream?id=1&media=0');
+  const picture=await page.request.get(origin+'/follow-image?id=1&media=0');
+  const head=await page.request.head(origin+'/follow-image?id=1&media=0');
+  assert.equal(head.status(),200);
+  assert.equal(picture.status(),200);
+  assert.equal(bytes.status(),200);
+  assert.equal(Number(head.headers()['content-length']),(await picture.body()).length);
+  assert.deepEqual(await bytes.body(),await picture.body());
+  const natural=await frame.evaluate(node=>(node as HTMLImageElement).naturalWidth);
+  assert.equal(natural,width);
+  await page.screenshot({path:join(artifacts,changed?'post-after-swap.png':'post-before-swap.png')});
+  const hide = page.locator('#stage [data-follow-media-hide="0"]');
+  const send = () => page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/media/hide'&&r.request().method()==='POST');
+  const hiding=send();
+  await hide.click();
+  const hidden=await hiding;
+  assert.equal(hidden.status(),200);
+  assert.equal(hidden.request().postDataJSON().revision,media[0].revision);
+  assert.match(media[0].revision,/^[a-f0-9]{64}$/);
+  const restore = page.locator('#stage [data-follow-media-restore="0"]');
+  await restore.waitFor();
+  const restoring=send();
+  await restore.click();
+  await restore.waitFor({state:'detached'});
+  assert.equal((await restoring).request().postDataJSON().revision,media[0].revision);
+  const late=await page.request.post(origin+'/api/follow/media/hide',{headers:{Origin:origin},
+    data:{item:1,media:0,hidden:true,revision:media[1].revision}});
+  assert.equal(late.status(),409);
+  const learned=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/image-dims'&&r.request().method()==='POST');
+  await page.goto(origin+'/follow?media=images');
+  await page.locator('[data-follow-list] [data-follow-item="1"]').first().waitFor();
+  const written = await learned;
+  const sample = written.request().postDataJSON().entries;
+  assert.equal(written.status(),200);
+  assert.deepEqual(sample,[{item:1,media:0,revision:media[0].revision,width,height:changed ? 405 : 320}]);
+  assert.equal((await written.json()).learned,1);
+  const after=await (await page.request.get(origin+'/api/follow?item=1')).json();
+  const first=after.groups[0].primary.media_items[0];
+  assert.equal(first.width,width);
+  assert.equal(first.height,changed ? 405 : 320);
+  assert.equal(first.revision,media[0].revision);
+  await page.screenshot({path:join(artifacts,changed?'post-list-second.png':'post-list-first.png')});
+}
+
+async function verifyPostVideo() {
+  const player=page.locator('#stage [data-follow-detail-media="video"]');
+  const video=player.locator('.video-js video.vjs-tech');
+  await video.waitFor({state:'attached'});
+  await page.waitForFunction(()=>Number(document.querySelector<HTMLVideoElement>('#stage video.vjs-tech')?.duration)>11);
+  await video.evaluate(node=>{(node as HTMLVideoElement).muted=true});
+  const origin=new URL(page.url()).origin;
+  const cover = await page.request.get(origin+'/follow-cover?id=1');
+  const detailCover = await page.request.get(origin+'/follow-cover?id=1&media=0');
+  const coverHead = await page.request.head(origin+'/follow-cover?id=1');
+  assert.equal(cover.status(),200);
+  assert.equal(cover.headers()['content-type'],'image/jpeg');
+  assert.equal(coverHead.status(),200);
+  assert.deepEqual(await detailCover.body(),await cover.body());
+  assert.equal(Number(coverHead.headers()['content-length']),(await cover.body()).length);
+  const pixel = await page.evaluate(async () => {
+    const image = new Image();
+    image.src='/follow-cover?id=1';
+    await image.decode();
+    const surface=document.createElement('canvas');
+    surface.width=16; surface.height=12;
+    const context=surface.getContext('2d')!;
+    context.drawImage(image,0,0,16,12);
+    const rgba=context.getImageData(0,0,16,12).data;
+    return [image.naturalWidth,image.naturalHeight,rgba.some((v,i)=>i%4!==3 && v>64)];
+  });
+  assert.ok(Number(pixel[0])>400 && Number(pixel[1])>300 && pixel[2]);
+  const qual = await page.request.get(origin+'/follow-qualities?id=1');
+  assert.equal(qual.status(),200);
+  const url=origin+'/follow-stream?id=1&media=0';
+  const movie=await page.request.get(url);
+  const bytes=await movie.body();
+  const head=await page.request.head(url);
+  const seek=await page.request.get(url,{headers:{Range:'bytes=100-380'}});
+  assert.equal(movie.status(),200);
+  assert.equal(head.status(),200);
+  assert.equal(seek.status(),206);
+  assert.deepEqual(await seek.body(),bytes.subarray(100,381));
+  assert.equal((await qual.json()).size,bytes.length);
+  const started=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/play');
+  const activity=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/activity');
+  await player.getByRole('button',{name:'播放',exact:true}).click();
+  const startResponse = await started;
+  const entryKey = startResponse.request().postDataJSON().entry_key;
+  assert.match(entryKey, /^[0-9a-f]{64}$/);
+  const status=await startResponse.json();
+  assert.equal(status.status,'seen');
+  await page.waitForFunction(()=>(document.querySelector<HTMLVideoElement>('#stage video.vjs-tech')?.currentTime||0)>1.1);
+  await player.hover();
+  await player.getByRole('button',{name:'暂停',exact:true}).click();
+  const ping = await activity;
+  assert.equal(ping.request().postDataJSON().entry_key,entryKey);
+  const receipt=await ping.json();
+  assert.ok(receipt.play_seconds>0 && receipt.max_reached>0);
+  const slider=player.locator('.vjs-progress-control');
+  const rect=await slider.boundingBox();
+  assert.ok(rect && rect.width>40);
+  await page.mouse.move(rect.x+rect.width*.10,rect.y+3);
+  await page.mouse.down();
+  await page.mouse.move(rect.x+rect.width*.6,rect.y+3,{steps:8});
+  await page.mouse.up();
+  await page.waitForFunction(()=>{
+    const v=document.querySelector<HTMLVideoElement>('#stage video.vjs-tech');
+    return v && v.paused && !v.seeking && v.currentTime>6 && v.currentTime<8;
+  });
+  await page.screenshot({path:join(artifacts,'post-video.png')});
+  await player.getByRole('button',{name:'关闭',exact:true}).click();
+  await video.waitFor({state:'detached'});
 }
 
 async function verifyHistory() {

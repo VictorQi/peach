@@ -26,6 +26,16 @@ pub fn follow_post<'py>(db: Db<'_, 'py>, id: i64) -> PyResult<Bound<'py, PyAny>>
 }
 
 #[pyfunction]
+pub fn follow_selection<'py>(db: Db<'_, 'py>, ids: Vec<i64>) -> PyResult<Bound<'py, PyAny>> {
+    let sql = format!(
+        "{} WHERE i.id IN (SELECT value FROM json_each(?))",
+        follow::ROWS
+    );
+    db.call_method1("execute", (sql, (selection(&ids),)))?
+        .call_method0("fetchall")
+}
+
+#[pyfunction]
 pub fn follow_order(
     py: Python<'_>,
     rows: Vec<(i64, f64)>,

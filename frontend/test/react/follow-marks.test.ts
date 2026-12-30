@@ -179,6 +179,24 @@ describe('标题前后的字样', () => {
 });
 
 describe('回写图片尺寸', () => {
+  it('同一个序号更换附件后，新的尺寸可以上报并带上新的版本', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    learnFollowDims(9003, 0, 480, 320, 'lake');
+    learnFollowDims(9003, 0, 480, 320, 'lake');
+    learnFollowDims(9003, 0, 720, 405, 'hill');
+    learnFollowDims(9004, null, 640, 400, 'cover');
+    await vi.advanceTimersByTimeAsync(800);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ entries: [
+      { item: 9003, media: 0, width: 480, height: 320, revision: 'lake' },
+      { item: 9003, media: 0, width: 720, height: 405, revision: 'hill' },
+      { item: 9004, width: 640, height: 400, revision: 'cover' },
+    ] });
+  });
+
   it('同一张图一次会话只报一次，攒 800ms 一批发出去，失败不出声', async () => {
     vi.useFakeTimers();
     const fetch = vi.fn(async () => new Response('{}', { status: 409 }));

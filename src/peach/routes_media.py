@@ -581,8 +581,23 @@ def _range_plan(id, session, plan, asset, reason, capabilities, original_mime):
     return result
 
 
-def _follow_cache_key(item_id: int, media: int | None = None, quality: int | None = None) -> str:
-    return f"follow:{item_id}:media:{media}:quality:{quality}"
+def _follow_cache_key(item, media: int | None = None, quality: int | None = None) -> str:
+    rows = web_follow._raw_media_items(item)
+    index = 0 if media is None else media
+    slot = rows[index] if 0 <= index < len(rows) and isinstance(rows[index], dict) else None
+    version = web_follow.media_revision(item, slot)
+    return f"follow:{item.id}:media:{media}:quality:{quality}:version:{version}"
+
+
+def cached_follow_video(contract, item, media):
+    cache = cache_for(contract)
+    found = cached_video(cache, _follow_cache_key(item, media))
+    if found is None and media == 0:
+        found = cached_video(cache, _follow_cache_key(item))
+    if found is None:
+        return None
+    path, stamp = found
+    return native_stream.source(path, stamp, item.id, cache.root)
 
 
 @router.get("/api/playback-loudness", name="read_playback_loudness")
@@ -596,9 +611,10 @@ def playback_loudness(request: Request, response: Response, id: int, source: Lit
     identity: str | int = id
     if source == "follow":
         with state.database.read_connection() as connection:
-            if FollowStore(lambda: connection).item(id) is None:
+            item = FollowStore(lambda: connection).item(id)
+            if item is None:
                 return unavailable
-        identity = _follow_cache_key(id, media, quality)
+        identity = _follow_cache_key(item, media, quality)
         located = cached_video(cache_for(state.web_contract), identity)
     else:
         located = local_video(state.media_engine, id)
@@ -1365,7 +1381,7 @@ def follow_qualities(request: Request, id: int, args: dict[str, str] = Depends(r
         item = FollowStore(lambda: connection).item(id)
     if item is None:
         return JSONResponse({"error": "no such follow item"}, status_code=404)
-    cached = cache_for(state.web_contract).stored(_follow_cache_key(item.id))
+    cached = cache_for(state.web_contract).stored(_follow_cache_key(item))
     size = cached[1]['size'] if cached is not None and cached[1]['status'] == 200 else None
     try:
         resolved = state.follow_media_resolver.resolve(item)
@@ -1395,7 +1411,7 @@ def follow_stream(request: Request, id: int, media: int | None = None,
         state.playback_loudness.note_activity()
     phase = "resolve"
     try:
-        key = _follow_cache_key(item.id, media, quality)
+        key = _follow_cache_key(item, media, quality)
         cache = cache_for(state.web_contract)
         extra = {"content-disposition": _attachment_disposition(item.title, item.media_url or item.url)} if download else None
         cached = cache.response(key, request, headers=extra)
@@ -1437,7 +1453,7 @@ def follow_image(request: Request, id: int, media: int | None = None,
             url = web_follow._remote_thumb_url(item)
         else:
             rows = web_follow._raw_media_items(item)
-            if media < 0 or media >= len(rows):
+            if media < 0 or media >= len(rows) or not isinstance(rows[media], dict):
                 raise UserValueError("api.media.mediaIndexMissing")
             url = rows[media].get("thumb_url") or rows[media].get("url")
         from .http import public_https_url
@@ -1617,7 +1633,8 @@ def follow_cover(request: Request, id: int, media: int | None = None,
     except FollowCoverUnavailable:
         # 失败响应不包含可解码图像，图片组件以 error 状态显示占位并允许重试。
         return Response(status_code=404, headers={"cache-control": "no-store"})
-    return _image_response(request, path, media_type="image/jpeg")
+    return _image_response(request, path, media_type="image/jpeg",
+                           root=getattr(state.follow_cover_service, 'root', None))
 
 
 @router.api_route("/logo", methods=["GET", "HEAD"])

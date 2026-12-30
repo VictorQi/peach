@@ -995,7 +995,8 @@ def attach_saved_follow_cards(contract: WebContract, rows):
     by_asset = {}
     for record in linked:
         item = FollowStore._row(record)
-        by_asset.setdefault(item.asset_id, item)
+        if item is not None:
+            by_asset.setdefault(item.asset_id, item)
     for row in rows:
         item = by_asset.get(row["id"])
         if item is None or row.get("location") != "online":

@@ -121,9 +121,12 @@ function FollowCardView(props: FollowCardProps) {
   const sized = imageView
     ? [cardMedia, itemOwnsCard ? item : null].find((owner) => Number(owner?.width) > 0 && Number(owner?.height) > 0)
     : null;
-  const learn = imageView && !sized && thumbUrl
-    ? (width: number, height: number) => learnFollowDims(item.id, cardMedia ? cardMedia.index : null, width, height)
-    : undefined;
+  const learn = imageView && !sized && thumbUrl ? (width: number, height: number) => {
+    const slot = cardMedia?.index ?? null;
+    const revision = cardMedia ? cardMedia.revision : item.image_revision;
+    if (revision) learnFollowDims(item.id, slot, width, height, revision);
+    else learnFollowDims(item.id, slot, width, height);
+  } : undefined;
   const videos = media === 'videos' ? videoItems(group) : [];
   const embedded = item.media_items || [];
   const mixTarget = embedded.length > 1 ? item.id : (videos[0]?.id || item.id);

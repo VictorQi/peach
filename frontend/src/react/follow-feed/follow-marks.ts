@@ -172,7 +172,7 @@ export function followCompactWhen(item: FollowItem, now = Date.now()): string {
 
 /* 这次会话里已经回写过的图，`条目:媒体序号`。回写只补空缺，服务端本来就会忽略已有尺寸的
    条目，但每次重渲染都把同一批再发一遍是白跑。攒 800ms 一批、一批至多 200 条。 */
-interface DimsEntry { item: number; width: number; height: number; media?: number }
+interface DimsEntry { item: number; width: number; height: number; media?: number; revision?: string }
 const reported = new Set<string>();
 let queue: DimsEntry[] = [];
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -188,10 +188,10 @@ function flushDims() {
 }
 
 /** 图片视图里没有尺寸的卡面图加载完，把固有尺寸回写给它的主人（`/api/follow/image-dims`）。 */
-export function learnFollowDims(item: number, media: number | null, width: number, height: number): void {
-  const key = `${item}:${media ?? ''}`;
+export function learnFollowDims(item: number, media: number | null, width: number, height: number, revision?: string): void {
+  const key = `${item}:${media ?? ''}:${revision || ''}`;
   if (reported.has(key)) return;
   reported.add(key);
-  queue.push(media === null ? { item, width, height } : { item, width, height, media });
+  queue.push({ item, width, height, ...(media === null ? {} : { media }), ...(revision ? { revision } : {}) });
   if (!timer) timer = setTimeout(flushDims, 800);
 }

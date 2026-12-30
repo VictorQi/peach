@@ -19,7 +19,7 @@ from . import follow_providers
 from .follow_sources import USER_AGENT, IwaraConnector, archive_file_url, fallback_media_items
 from .follow import FollowSourceError
 from .follow_secrets import Credential
-from .follow_store import FollowItemRow
+from .follow_store import FollowItemRow, media_revision
 from .http import HttpRequest, HttpResponse, HttpTransport, HttpxTransport, public_https_url, resolves_publicly
 from .fsutil import atomic_write_text
 from .user_messages import UserFacingError
@@ -153,8 +153,8 @@ class FollowMediaResolver:
         self.max_cache_entries = (self.MAX_CACHE_ENTRIES if max_cache_entries is None
                                   else max_cache_entries)
         self.clock = clock
-        self._cache: dict[int, tuple[float, ResolvedFollowMedia]] = {}
-        self._misses: dict[int, float] = {}
+        self._cache: dict[str, tuple[float, ResolvedFollowMedia]] = {}
+        self._misses: dict[str, float] = {}
         self._cooldowns: dict[str, float] = {}
         self._item_locks: dict[int, threading.Lock] = {}
         self._lock = threading.Lock()
@@ -241,20 +241,20 @@ class FollowMediaResolver:
                 lock = self._item_locks[item_id] = threading.Lock()
             return lock
 
-    def _cached(self, item_id: int) -> ResolvedFollowMedia | None:
+    def _cached(self, identity: str) -> ResolvedFollowMedia | None:
         """缓存命中返回结果；近期失败过直接抛出，不再回源。调用方持有 `_lock`。"""
         now = self.clock()
-        cached = self._cache.get(item_id)
+        cached = self._cache.get(identity)
         if cached and cached[0] > now:
             return cached[1]
-        missed = self._misses.get(item_id)
+        missed = self._misses.get(identity)
         if missed is not None:
             if missed > now:
                 raise FollowMediaUnavailable("errors.followStream.recentMiss")
-            del self._misses[item_id]
+            del self._misses[identity]
         return None
 
-    def _remember_miss(self, item_id: int) -> None:
+    def _remember_miss(self, identity: str) -> None:
         with self._lock:
             now = self.clock()
             for key, expiry in list(self._misses.items()):
@@ -262,18 +262,18 @@ class FollowMediaResolver:
                     del self._misses[key]
             while self._misses and len(self._misses) >= self.max_cache_entries:
                 self._misses.pop(next(iter(self._misses)))
-            self._misses[item_id] = now + self.MISS_TTL
+            self._misses[identity] = now + self.MISS_TTL
 
-    def _remember(self, item_id: int, resolved: ResolvedFollowMedia) -> None:
+    def _remember(self, identity: str, resolved: ResolvedFollowMedia) -> None:
         """写入缓存并保持有界。调用方持有 `_lock`。"""
         now = self.clock()
         for key, (expiry, _) in list(self._cache.items()):
             if expiry <= now:
                 del self._cache[key]
-        self._cache.pop(item_id, None)
+        self._cache.pop(identity, None)
         while self._cache and len(self._cache) >= self.max_cache_entries:
             self._cache.pop(next(iter(self._cache)))
-        self._cache[item_id] = (now + self.ttl, resolved)
+        self._cache[identity] = (now + self.ttl, resolved)
 
     def with_credential_loader(
             self, loader: Callable[[str], Credential | None]) -> "FollowMediaResolver":
@@ -341,7 +341,7 @@ class FollowMediaResolver:
         if item.provider == "iwara":
             with self._item_lock(item.id):
                 with self._lock:
-                    cached = self._cached(item.id)
+                    cached = self._cached(media_revision(item))
                 if cached:
                     return _pick_quality(cached, height)
                 return _pick_quality(self._fetch_iwara(item), height)
@@ -364,7 +364,7 @@ class FollowMediaResolver:
                 public_hosts=item.provider in _PUBLIC_MEDIA_PROVIDERS)
 
         with self._lock:
-            cached = self._cached(item.id)
+            cached = self._cached(media_revision(item))
         if cached:
             return _pick_quality(cached, height)
         if not item.url or not _allowed(item.provider, item.url):
@@ -372,7 +372,7 @@ class FollowMediaResolver:
         with self._item_lock(item.id):
             # 排队期间前一个请求可能已经写好缓存或记下失败，先看一眼再决定回不回源。
             with self._lock:
-                cached = self._cached(item.id)
+                cached = self._cached(media_revision(item))
             if cached:
                 return _pick_quality(cached, height)
             return _pick_quality(self._fetch_rule34video(item), height)
@@ -393,12 +393,12 @@ class FollowMediaResolver:
         try:
             qualities = connector.playback_formats(item.external_id)
         except FollowSourceError as exc:
-            self._remember_miss(item.id)
+            self._remember_miss(media_revision(item))
             raise FollowMediaUnavailable("errors.followStream.sourceFailed", {"reason": str(exc)}) from exc
         resolved = ResolvedFollowMedia(qualities[0][1], item.url, qualities=qualities,
                                        allowed_hosts=("iwara.tv",))
         with self._lock:
-            self._remember(item.id, resolved)
+            self._remember(media_revision(item), resolved)
         return resolved
 
     def _fetch_rule34video(self, item: FollowItemRow) -> ResolvedFollowMedia:
@@ -412,7 +412,7 @@ class FollowMediaResolver:
         if response.status != 200 or len(response.body) > self.max_bytes:
             LOGGER.warning("rule34video detail page for follow item %s unavailable: HTTP %s",
                            item.id, response.status)
-            self._remember_miss(item.id)
+            self._remember_miss(media_revision(item))
             raise FollowMediaUnavailable("errors.followStream.rule34videoDetailNotFetched",
                                          status_code=response.status)
         text = response.body.decode("utf-8", errors="replace")
@@ -423,7 +423,7 @@ class FollowMediaResolver:
                 found.append(candidate)
         if not found:
             LOGGER.warning("rule34video detail page for follow item %s has no video url", item.id)
-            self._remember_miss(item.id)
+            self._remember_miss(media_revision(item))
             raise FollowMediaUnavailable("errors.followStream.rule34videoVideoUrlNotFetched")
         # 高清优先：默认播最高一档，其余作为可选清晰度交给播放器。认不出分辨率的
         # 排在最后但不丢——签名 URL 每次都变，丢了就没有回退。
@@ -433,7 +433,7 @@ class FollowMediaResolver:
             qualities=tuple((_video_height(url), url) for url in ordered),
             allowed_hosts=tuple(_PROVIDER_HOSTS.get(item.provider, ())))
         with self._lock:
-            self._remember(item.id, resolved)
+            self._remember(media_revision(item), resolved)
         return resolved
 
 

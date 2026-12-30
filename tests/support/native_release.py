@@ -110,6 +110,45 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def install_post(port):
+    import io
+    import httpx
+    from PIL import Image
+    import subprocess
+    from types import SimpleNamespace
+    from peach import routes_media, follow_assets, follow_covers
+    def forbidden(*_args, **_kwargs):
+        raise OSError('remote ffmpeg input disabled')
+    follow_covers.subprocess=SimpleNamespace(run=forbidden,TimeoutExpired=subprocess.TimeoutExpired,
+                                            CREATE_NO_WINDOW=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    from peach.config import GENERATED_DIR
+    source = follow_assets.cache_path(GENERATED_DIR / follow_assets.ROOT_NAME, 'icons', 'fanbox')
+    source.parent.mkdir(parents=True,exist_ok=True)
+    if not source.exists():
+        Image.new('RGB',(48,48),(246,145,60)).save(source,format='PNG')
+
+    def transport(_client, method, target, **kwargs):
+        if method not in ('GET','HEAD'):
+            raise AssertionError('unexpected method')
+        if target.url == 'https://downloads.fanbox.cc/videos/post/9001/clip.mp4':
+            clip = Path(os.environ['PEACH_DATA_ROOT']).resolve().parent / 'Fourth/fourthmovie.mp4'
+            body = clip.read_bytes()
+            content = 'video/mp4'
+        else:
+            choices={'lake':((480,320),(52,129,183)), 'hill':((720,405),(92,164,81))}
+            name=next((key for key in choices if target.url==f'https://downloads.fanbox.cc/images/post/9001/{key}.jpg'),None)
+            if not name:
+                raise AssertionError('unexpected image')
+            buffer=io.BytesIO()
+            Image.new('RGB', *choices[name]).save(buffer,format='JPEG')
+            body=buffer.getvalue()
+            content='image/jpeg'
+        return httpx.Response(200, headers={'content-length':str(len(body)), 'content-type':content,
+                              'accept-ranges':'bytes'},stream=httpx.ByteStream(body if method=='GET' else b''),
+                              request=httpx.Request(method,target.url))
+    routes_media.open_upstream = transport
+
+
 def install_clip(port):
     import io
     import httpx

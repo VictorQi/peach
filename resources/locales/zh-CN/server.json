@@ -1314,6 +1314,7 @@
     "follow": {
       "itemMissing": "关注内容不存在",
       "itemChanged": "关注状态已变化，请刷新后重试",
+      "mediaChanged": "附件已变化，请重新选择",
       "itemUnavailable": "关注内容已不可用",
       "entriesNotList": "entries 必须是列表",
       "imageDimsBatchLimit": "一次最多回写 {{limit}} 张",
