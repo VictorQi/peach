@@ -2980,6 +2980,7 @@ def entity_follow(contract, connection, entity_id: int) -> dict | None:
         "avatar_fallback": urls[1] if len(urls) > 1 else '',
         "held": [{
             "key": landing.key, "name": landing.name,
+            "revision": landing.revision,
             "providers": [PROVIDER_LABELS.get(provider, provider)
                           for provider in landing.providers],
             "n": _author_updates(store, [by_id[source_id] for source_id in landing.source_ids]),
@@ -2991,10 +2992,12 @@ def entity_follow(contract, connection, entity_id: int) -> dict | None:
 def w_follow_creator(contract, body) -> dict:
     """资料页上「是同一个人」：把同名等确认的那组关注作者绑到这位创作者名下。"""
     entity_id, key = body.get("entity_id"), str(body.get("key") or "")
-    if type(entity_id) is not int or not key.startswith("name:"):
+    if type(entity_id) is not int or not 0 < entity_id < 2**63 or not key.startswith("name:"):
         raise UserValueError("api.follow.creatorBindingIncomplete")
+    if 'revision' in body and not isinstance(body['revision'], str):
+        raise UserValueError("errors.followCreators.holdGone", status_code=409)
     with contract.database.write_transaction() as connection:
-        written = follow_creators.confirm(connection, entity_id, key)
+        written = follow_creators.confirm(connection, entity_id, key, revision=body.get('revision'))
     contract.cache_bust()
     return {"ok": True, **written}
 

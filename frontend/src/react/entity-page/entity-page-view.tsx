@@ -249,8 +249,8 @@ function EntityLoaded(props: EntityPageProps & { entity: EntityPageData }) {
   });
 
   const bindFollow = useMutation({
-    mutationFn: (key: string) => api('/api/follow/creator',
-      { method: 'POST', body: JSON.stringify({ entity_id: entityId, key }) }),
+    mutationFn: ({ key, revision }: { key: string; revision?: string | undefined }) =>
+      api('/api/follow/creator', { method: 'POST', body: JSON.stringify({ entity_id: entityId, key, revision }) }),
   });
 
   const [merging, setMerging] = useState(false);
@@ -321,8 +321,10 @@ function EntityLoaded(props: EntityPageProps & { entity: EntityPageData }) {
     /* 认过之后那组来源的更新都记到这位名下：资料重取，读数与提示跟着换。 */
     confirmFollowAuthor: async (key, author) => {
       try {
-        await bindFollow.mutateAsync(key);
+        const revision = entity.follow?.held?.find(group => group.key === key)?.revision;
+        await bindFollow.mutateAsync({ key, revision });
       } catch (error) {
+        void refreshEntity();
         helpers.failure(t('catalog:entityPage.linkFollowedCreator'), error);
         throw error;
       }

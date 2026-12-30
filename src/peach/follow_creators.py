@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -31,7 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from . import interface_text
+from . import interface_text, native_stream
 from .coded_text import Said, parallel
 from .entities import canonicalize_entity_name, normalize_entity_name
 from .follow_identity import author_display_name, author_name, name_key, trusted_profile_links
@@ -107,6 +108,7 @@ class Landing:
     #: `hold`、`skip` 的原因：`labels.followCreators.hold.*` 的 code。
     reason: str = ""
     providers: tuple[str, ...] = ()
+    revision: str = ""
 
 
 def _evidence(code: str, **params) -> dict:
@@ -159,13 +161,95 @@ def _group_links(rows) -> tuple[dict, ...]:
                  if not ("user?u=" in link["url"] and link["service"] in by_handle))
 
 
-def _name_held(connection: sqlite3.Connection, normalized: str) -> int | None:
-    """账本里已经叫这个名字（正名或别名）的创作者。"""
-    row = connection.execute(
-        "SELECT id FROM entity WHERE kind='creator' AND (normalized_name=? OR id IN"
-        " (SELECT entity_id FROM entity_alias WHERE normalized_alias=?)) ORDER BY id LIMIT 1",
-        (normalized, normalized)).fetchone()
-    return int(row[0]) if row else None
+def _spelling_owners(connection, spellings):
+    terms = sorted(set(spellings) - {''})
+    if not terms:
+        return {}
+    selection = json.dumps(terms, ensure_ascii=False)
+    if module := native_stream.extension():
+        return module.creator_owners(connection, selection)
+    known = {}
+    for key, identity in connection.execute(
+            "SELECT normalized_name,id FROM entity WHERE kind='creator'"
+            " AND normalized_name IN (SELECT value FROM json_each(?1))"
+            " UNION ALL SELECT a.normalized_alias,e.id FROM entity_alias a JOIN entity e ON e.id=a.entity_id"
+            " WHERE e.kind='creator' AND a.normalized_alias IN (SELECT value FROM json_each(?1))", (selection,)):
+        known.setdefault(key, set()).add(int(identity))
+    return {key: sorted(ids) for key, ids in known.items()}
+
+
+def _creator_decision(owners, registered, name):
+    if module := native_stream.extension():
+        return module.creator_decision(owners, registered, bool(name))
+    if len(owners) == 1 and (not registered or registered == owners):
+        return 'join', owners[0]
+    if owners or len(registered) > 1:
+        return 'conflict', None
+    if not name:
+        return 'skip', None
+    if registered:
+        return 'hold', registered[0]
+    return 'create', None
+
+
+def _creator_names(pending, canonical, alias_names):
+    for key, group in sorted(pending.items()):
+        display = author_name(group, key, canonical)
+        name = canonicalize_entity_name('creator', display)
+        spellings = [author_display_name(row) for row in group] + alias_names.get(key, [])
+        terms = {value: normalize_entity_name(value) for value in spellings if value}
+        yield key, display, name, normalize_entity_name(name) if name else '', terms
+
+
+def _bind(connection, entity_id, stamp, source_ids):
+    selected = json.dumps(source_ids)
+    if module := native_stream.extension():
+        return module.creator_bind(connection, entity_id, stamp, selected)
+    return connection.execute(
+        "UPDATE follow_source SET entity_id=?,updated_at=? WHERE entity_id IS NULL"
+        " AND id IN (SELECT value FROM json_each(?))", (entity_id, stamp, selected)).rowcount
+
+
+def _group_revision(item, group):
+    """确认只适用于展示过的来源组，换号、重命名或新增来源都需要重新核对。"""
+    rows = [(r['id'], r['provider'], r['ref'], r['created_at'], r['label']) for r in group]
+    fields = [item.entity_id, item.key, item.name, item.links, item.aliases, rows]
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+
+
+def _resolve_collisions(landings, pending):
+    """同一轮待建档的同名组留给用户，有争议的别名不自动写入。"""
+    owners, names = {}, {}
+    for item in landings:
+        if item.action == 'create':
+            names.setdefault(normalize_entity_name(item.name), set()).add(item.key)
+            for alias in item.aliases:
+                owners.setdefault(normalize_entity_name(alias), set()).add(item.key)
+    for item in landings:
+        if item.action == 'create':
+            if len(names[normalize_entity_name(item.name)]) > 1:
+                item.action, item.links, item.aliases = 'hold', (), ()
+                item.reason = 'labels.followCreators.hold.namesCollide'
+            else:
+                item.aliases = tuple(word for word in item.aliases
+                                     if normalize_entity_name(word) not in names
+                                     and len(owners[normalize_entity_name(word)]) == 1)
+        item.revision = _group_revision(item, pending[item.key])
+
+
+def _current_landings(connection, requested, source):
+    """整批在写事务内重新核对一次，不使用已被同名新来源占用的行号。"""
+    proposed = {item.key: item for item in requested if item.action in ('create', 'join')}
+    if not proposed:
+        return
+    for item in plan(connection):
+        original = proposed.get(item.key)
+        if not original or item.revision != original.revision or item.entity_id != original.entity_id:
+            continue
+        if source == CONFIRM_SOURCE and item.action == 'hold' and item.entity_id is not None:
+            item.action = 'join'
+        if item.action == original.action:
+            yield item
 
 
 def plan(connection: sqlite3.Connection) -> list[Landing]:
@@ -185,50 +269,33 @@ def plan(connection: sqlite3.Connection) -> list[Landing]:
             joined.setdefault(key, set()).add(int(row["entity_id"]))
         elif key.startswith("name:"):
             pending.setdefault(key, []).append(row)
+    names = list(_creator_names(pending, canonical, alias_names))
+    known = _spelling_owners(connection, (term for _, _, _, norm, variants in names
+                                          for term in (norm, *variants.values())))
     landings: list[Landing] = []
-    for key, group in sorted(pending.items()):
-        ids = tuple(int(row["id"]) for row in group)
-        providers = tuple(dict.fromkeys(str(row["provider"]) for row in group))
-        links = _group_links(group)
-        owners = joined.get(key, set())
-        if len(owners) == 1:
-            entity_id = next(iter(owners))
-            landings.append(Landing(key, "", "join", ids, links, entity_id=entity_id,
-                                    providers=providers,
-                                    reason="labels.followCreators.hold.sameKeyFiled"))
-            continue
-        name = canonicalize_entity_name("creator", author_name(group, key, canonical))
-        if len(owners) > 1:
-            landings.append(Landing(key, name, "hold", ids, providers=providers,
-                                    reason="labels.followCreators.hold.sameKeySplit"))
-            continue
-        if not name:
-            landings.append(Landing(key, author_name(group, key, canonical), "skip", ids,
-                                    providers=providers, reason="labels.followCreators.hold.notAName"))
-            continue
-        held = _name_held(connection, normalize_entity_name(name))
-        if held is not None:
-            landings.append(Landing(key, name, "hold", ids, links, entity_id=held,
-                                    providers=providers, reason="labels.followCreators.hold.nameTaken"))
-            continue
-        normalized = normalize_entity_name(name)
-        spellings = [author_display_name(row) for row in group] + alias_names.get(key, [])
-        aliases = tuple(dict.fromkeys(
-            spelling for spelling in spellings
-            if spelling and normalize_entity_name(spelling) not in ("", normalized)
-            and _name_held(connection, normalize_entity_name(spelling)) is None))
-        landings.append(Landing(key, name, "create", ids, links, aliases,
-                                providers=providers))
-    # 两组归一成同一个名字：谁先谁后都是猜，两组都留给人。
-    counts: dict[str, int] = {}
-    for landing in landings:
-        if landing.action == "create":
-            counts[normalize_entity_name(landing.name)] = counts.get(
-                normalize_entity_name(landing.name), 0) + 1
-    for landing in landings:
-        if landing.action == "create" and counts[normalize_entity_name(landing.name)] > 1:
-            landing.action, landing.links, landing.aliases = "hold", (), ()
-            landing.reason = "labels.followCreators.hold.namesCollide"
+    for key, display, name, normalized, variations in names:
+        group = pending[key]
+        ids = tuple(int(row['id']) for row in group)
+        providers = tuple(dict.fromkeys(str(row['provider']) for row in group))
+        owners = sorted(joined.get(key, ()))
+        action, entity_id = _creator_decision(owners, known.get(normalized, []), name)
+        if action == 'conflict':
+            reason = 'labels.followCreators.hold.sameKeySplit' if owners else 'labels.followCreators.hold.nameTaken'
+            landings.append(Landing(key, name, 'hold', ids, providers=providers, reason=reason))
+        elif action == 'skip':
+            landings.append(Landing(key, display, 'skip', ids, providers=providers,
+                                    reason='labels.followCreators.hold.notAName'))
+        elif action == 'hold':
+            landings.append(Landing(key, name, 'hold', ids, _group_links(group), entity_id=entity_id, providers=providers,
+                                    reason='labels.followCreators.hold.nameTaken'))
+        elif action == 'join':
+            landings.append(Landing(key, '', 'join', ids, _group_links(group), entity_id=entity_id, providers=providers,
+                                    reason='labels.followCreators.hold.sameKeyFiled'))
+        else:
+            aliases = tuple(spelling for spelling, term in variations.items()
+                            if term and term != normalized and term not in known)
+            landings.append(Landing(key, name, 'create', ids, _group_links(group), aliases, providers=providers))
+    _resolve_collisions(landings, pending)
     return landings
 
 
@@ -237,14 +304,10 @@ def apply(connection: sqlite3.Connection, landings: list[Landing], *, batch: str
     """把 `create` 与 `join` 两类写进账本。调用方给写事务；重跑不会多出行。"""
     stamp = now or datetime.now(timezone.utc).isoformat()
     created = bound = linked = aliased = 0
-    for landing in landings:
-        if landing.action not in ("create", "join"):
-            continue
+    for landing in _current_landings(connection, landings, source):
         entity_id = landing.entity_id
         if landing.action == "create":
             normalized = normalize_entity_name(landing.name)
-            if _name_held(connection, normalized) is not None:
-                continue
             entity_id = int(connection.execute(
                 "INSERT INTO entity(kind,canonical_name,normalized_name,metadata_json,"
                 "created_at,updated_at) VALUES('creator',?,?,?,?,?)",
@@ -252,10 +315,10 @@ def apply(connection: sqlite3.Connection, landings: list[Landing], *, batch: str
                  json.dumps({"source": source, "batch": batch, "author_key": landing.key},
                             ensure_ascii=False), stamp, stamp)).lastrowid)
             created += 1
-        bound += connection.execute(
-            f"UPDATE follow_source SET entity_id=?,updated_at=? WHERE entity_id IS NULL"
-            f" AND id IN ({','.join('?' * len(landing.source_ids))})",
-            (entity_id, stamp, *landing.source_ids)).rowcount
+        changed = _bind(connection, entity_id, stamp, landing.source_ids)
+        if changed != len(landing.source_ids):
+            raise UserValueError("errors.followCreators.holdGone", status_code=409)
+        bound += changed
         for link in landing.links:
             kind, label = CHANNELS[link["service"]]
             metadata = {"source": source, "batch": batch, "verdict": "follow-source",
@@ -283,12 +346,14 @@ def held_for(connection: sqlite3.Connection, entity_id: int) -> list[Landing]:
             if landing.action == "hold" and landing.entity_id == int(entity_id)]
 
 
-def confirm(connection: sqlite3.Connection, entity_id: int, key: str) -> dict:
+def confirm(connection: sqlite3.Connection, entity_id: int, key: str, *, revision=None) -> dict:
     """人确认「关注里那位就是这位创作者」：绑上那一组来源，补上它们证明的账号。
 
     只认此刻仍在等这位的那一组：页面停在旧状态时点下去，那组可能已经绑走或改了名。
     """
     landing = next((item for item in held_for(connection, entity_id) if item.key == key), None)
+    if revision is not None and (landing is None or revision != landing.revision):
+        raise UserValueError("errors.followCreators.holdGone", status_code=409)
     if landing is None:
         raise UserValueError("errors.followCreators.holdGone")
     landing.action = "join"

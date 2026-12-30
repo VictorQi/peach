@@ -77,7 +77,7 @@ export interface HeroFollow {
   providers: string[];
   avatar: string;
   avatar_fallback: string;
-  held: { key: string; name: string; providers: string[]; n: number; links: string[] }[];
+  held: { key: string; name: string; revision?: string; providers: string[]; n: number; links: string[] }[];
 }
 
 /** `/api/entity` 里资料卡读到的那些字段。 */

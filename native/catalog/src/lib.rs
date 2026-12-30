@@ -2,6 +2,7 @@
 //! Catalog statements for the existing Peach ledger. Only trusted column expressions
 //! enter SQL. Search terms and user-selected values always travel as bindings.
 
+pub mod bindings;
 pub mod clusters;
 pub mod detail;
 pub mod directory;

@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:98cd69b6b3a2 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:0c8deba7f751 -->
 
 # Peach Native migration matrix
 
@@ -39,7 +39,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
-| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Feed, media, author index and labels verified in the original UI (19/34) |
+| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Followed media, author index, labels and creator confirmation verified in the original UI (21/34) |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
@@ -293,3 +293,9 @@ The artist and tag pages use `GET /api/follow/authors` and `GET /api/follow/tags
 The `/follow-avatar` GET and HEAD routes retain the existing cache keys. Ambiguous identities are rejected. Each URL is fetched once during selection and an invalid image allows the next size to be tried. The original detail page sends the post identity to `POST /api/follow/tag`. Stale edits return 409. Rust applies tag additions, hiding and restoration. Python commits user settings in the existing transaction without modifying source metadata.
 
 `test_native_follow_index` compares two isolated ledgers for full-width spellings, renames, ambiguous identities, disabled sources, index refresh, avatar caching and tag changes. Python retains HTTP handling, permissions, entity and alias resolution, network access, image decoding, storage and compatibility. Roll back the service, extension and UI together.
+
+## Confirming a creator and maintaining aliases across sources
+
+The original subscriptions page uses `POST /api/follow/author-alias`. Adding an alias through another alias preserves the group's chosen name. Rust looks up all owners of names and aliases in one query and leaves multiple matches unresolved. The creator page sends the displayed group revision with `POST /api/follow/creator`. Changes to membership or source identities invalidate old confirmations with 409. Automatic creation rechecks the group in the write transaction before binding any source.
+
+`test_native_follow_bindings` compares ambiguous ownership, repeated submissions, source replacement and batch creation. The original UI confirms two sources together. Python retains name normalization, evidence gathering, entity and channel link writes, transactions and compatibility. Roll back the service, extension and UI together. Manual confirmations persist. Automatic writes retain the existing batch rollback.
