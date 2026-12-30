@@ -13,6 +13,7 @@ Feed 只回答一个问题——最近出了哪些番号。一次拉取的全部
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -495,19 +496,24 @@ def follow_entity(connection: sqlite3.Connection, entity_id: int, urls) -> list[
     地址已经登记过的（之前关掉过，或者登记时还没挂上人物）原地启用并补上人物，不另建一条：
     `feed_item` 的去重记忆挂在那条源上，重建一条等于让整页历史再被当成新作一遍。
     """
+    addresses = dict.fromkeys(normalize_url(url) for url in urls)
     ids: list[int] = []
-    for url in urls:
-        address = normalize_url(url)
-        row = connection.execute(
-            "SELECT id FROM feed_source WHERE url=?", (address,)).fetchone()
-        if row is None:
-            ids.append(add_source(connection, url=address,
-                                  entity_id=int(entity_id)))
-            continue
-        connection.execute(
-            "UPDATE feed_source SET enabled=1, entity_id=coalesce(entity_id, ?) WHERE id=?",
-            (int(entity_id), int(row["id"])))
-        ids.append(int(row["id"]))
+    module = native_stream.extension()
+    for address in addresses:
+        params = (kind_of(address), address, int(entity_id), DEFAULT_INTERVAL_MINUTES, stamp())
+        if module:
+            key = module.feed_link_source(connection, *params)
+        else:
+            result = connection.execute(
+                "INSERT INTO feed_source(kind,name,url,entity_id,enabled,interval_minutes,created_at)"
+                " VALUES(?, '', ?, ?, 1, ?, ?) ON CONFLICT(url) DO UPDATE SET enabled=1,"
+                " entity_id=coalesce(feed_source.entity_id,excluded.entity_id)"
+                " WHERE feed_source.entity_id IS NULL OR feed_source.entity_id=excluded.entity_id RETURNING id",
+                params).fetchone()
+            key = int(result[0]) if result else None
+        if key is None:
+            raise UserValueError('api.feeds.pageLinkedElsewhere')
+        ids.append(key)
     return ids
 
 
@@ -539,6 +545,37 @@ def set_enabled(connection: sqlite3.Connection, source_id: int, enabled: bool) -
                        (1 if enabled else 0, int(source_id)))
 
 
+def source_key(row, *, include_enabled=False):
+    """订阅行号可以重用，页面还需要核对来源和绑定的人物。"""
+    fields = [row[key] for key in ('kind', 'url', 'entity_id', 'created_at')]
+    if include_enabled:
+        fields.append(row["enabled"])
+    return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
+
+
+def change_source(connection, source_id, enabled, guard):
+    row = connection.execute("SELECT * FROM feed_source WHERE id=?", (source_id,)).fetchone()
+    if row is None or guard is not None and guard != (source_key(row), bool(row["enabled"])):
+        raise UserValueError("api.feeds.selectionChanged", status_code=409)
+    if module := native_stream.extension():
+        module.feed_change_source(connection, source_id, enabled)
+    elif enabled is None:
+        remove_source(connection, source_id)
+    else:
+        set_enabled(connection, source_id, enabled)
+
+
+def _list_sources(connection):
+    if module := native_stream.extension():
+        return module.feed_sources(connection, KIND_JAVDB_ACTOR)
+    return connection.execute(
+        "SELECT s.*, e.canonical_name AS entity_name,"
+        " (SELECT count(*) FROM feed_item i WHERE i.source_id=s.id) AS seen"
+        " FROM feed_source s LEFT JOIN entity e ON e.id=s.entity_id"
+        " ORDER BY coalesce(e.canonical_name, s.name), s.kind<>?, s.id",
+        (KIND_JAVDB_ACTOR,)).fetchall()
+
+
 def sources(connection: sqlite3.Connection) -> list[dict]:
     """订阅源清单。挂着人物的源，名字就是她在账本里的统称：用户在资料页定的那个写法，
     不是登记时从站上抄下来的。没挂人物的才用存下的名字。
@@ -546,15 +583,11 @@ def sources(connection: sqlite3.Connection) -> list[dict]:
     `page_name` 是上次拉取时这一页在站上挂的名字（`settle` 写进 `feed_source.name`）。
     同一个人的两页在表里名字一样，只有它说得出哪一行是旧艺名那页。排序按人物走，
     同一个人的几页挨在一起，不被页名或类型拆开；同一个人里 JavDB 演员页在前、DMM 片单在后。"""
-    rows = connection.execute(
-        "SELECT s.*, e.canonical_name AS entity_name,"
-        " (SELECT count(*) FROM feed_item i WHERE i.source_id=s.id) AS seen"
-        " FROM feed_source s LEFT JOIN entity e ON e.id=s.entity_id"
-        " ORDER BY coalesce(e.canonical_name, s.name), s.kind<>?, s.id",
-        (KIND_JAVDB_ACTOR,)).fetchall()
+    rows = _list_sources(connection)
     return [{
         "id": int(row["id"]),
         "kind": row["kind"],
+        "source_key": source_key(row),
         **coded("kind_label", Said(KIND_LABELS[row["kind"]]) if row["kind"] in KIND_LABELS else row["kind"]),
         "name": row["entity_name"] or row["name"] or "",
         "page_name": row["name"] or "",

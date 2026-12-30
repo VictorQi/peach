@@ -589,6 +589,7 @@ export async function unmarkItems(ids: readonly number[], expected: 'seen' | 'ig
 /** 一条订阅源。字段以 `feeds.sources`（`src/peach/feeds.py`）为准。 */
 export interface FeedSource {
   id: number;
+  source_key?: string;
   kind: string;
   kind_label: string;
   kind_label_code?: string;
@@ -627,17 +628,27 @@ export async function fetchFeeds(signal?: AbortSignal): Promise<FeedsData> {
   return payload;
 }
 
-export const setFeedEnabled = (id: number, enabled: boolean, signal?: AbortSignal) =>
-  apiSend(FEED_SOURCE_URL, { action: 'enabled', id, enabled }, 'POST', signal);
+export const setFeedEnabled = (row: FeedSource, enabled: boolean, signal?: AbortSignal) =>
+  apiSend(FEED_SOURCE_URL, {
+    action: 'enabled', id: row.id, enabled,
+    ...(row.source_key ? { source_key: row.source_key, expected: row.enabled } : {}),
+  }, 'POST', signal);
 
-export const removeFeed = (id: number, signal?: AbortSignal) =>
-  apiSend(FEED_SOURCE_URL, { action: 'remove', id }, 'POST', signal);
+export const removeFeed = (row: FeedSource, signal?: AbortSignal) =>
+  apiSend(FEED_SOURCE_URL, {
+    action: 'remove', id: row.id, ...(row.source_key ? { source_key: row.source_key, expected: row.enabled } : {}),
+  }, 'POST', signal);
 
 /** 拉取走的是和定时同一条路：不点名就是「全部启用的源」，点名几条就只拉那几条，停用的也拉。
  *  在后台发起、再按进度读到这一轮结束：请求不占着服务端线程等，这一轮被暂停也只是页面这边停在忙态。 */
-export async function checkFeeds(signal?: AbortSignal, ids?: number[]): Promise<void> {
+export async function checkFeeds(signal?: AbortSignal, sources?: FeedSource[]): Promise<void> {
+  const scope = sources !== undefined ? {
+    sources: sources.map(row => row.id),
+    source_keys: sources.some(row => row.source_key)
+      ? Object.fromEntries(sources.map(row => [row.id, row.source_key])) : undefined,
+  } : { all: true };
   const started = await apiSend<{ status?: string }>(FEEDS_CHECK_URL,
-    { ...(ids?.length ? { sources: ids } : { all: true }), background: true }, 'POST', signal);
+    { ...scope, background: true }, 'POST', signal);
   if (started?.status !== 'running') return;
   await pollUntil<{ status?: string }>({
     signal: signal ?? new AbortController().signal, everyMs: FEED_CHECK_POLL_MS,
@@ -668,6 +679,7 @@ export interface FeedCandidate {
 }
 
 export interface FeedLookup {
+  page_versions?: Record<string, string>;
   q: string;
   url: string;
   candidates: FeedCandidate[];
@@ -705,9 +717,11 @@ export interface FeedFollowed {
 }
 
 /** 来源地址由服务端按勾选的演员编号拼出。 */
-export const followFeedPages = (name: string, ids: string[], dmmIds: string[], dmmSelection?: string, signal?: AbortSignal) =>
+export const followFeedPages = (name: string, ids: string[], dmmIds: string[], dmmSelection?: string, signal?: AbortSignal,
+  versions?: Record<string, string>) =>
   apiSend<FeedFollowed>(FEED_SOURCE_URL, {
     action: 'follow-pages', name, ids, dmm_ids: dmmIds, dmm_selection: dmmSelection,
+    page_versions: versions,
   }, 'POST', signal);
 
 /** 列表的首屏顺序同时取决于关注和订阅；添加页则需要关注和凭据。 */

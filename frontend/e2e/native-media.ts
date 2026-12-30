@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'feed-subscribe' ? '/subscriptions?tab=add'
   : action === 'feed-check' ? '/subscriptions?tab=list'
   : action === 'follow-save' ? '/posts/1'
   : action === 'follow-cycle' ? '/subscriptions?tab=list'
@@ -109,6 +110,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'feed-subscribe') {
+    await verifySubscriptionSources();
   } else if (action === 'feed-check') {
     await verifySubscriptions();
   } else if (action === 'follow-save') {
@@ -520,6 +523,91 @@ async function verifyPostVideo() {
   await video.waitFor({state:'detached'});
 }
 
+async function verifySubscriptionSources() {
+  const origin=new URL(page.url()).origin;
+  const wait=(path:string,verb='GET')=>page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()===verb);
+  const post=()=>wait('/api/feeds/source','POST');
+  const panel=page.locator('#add-jav-subscription');
+  const input=panel.locator('input').first();
+  await input.waitFor();
+  const suggestion=wait('/api/feeds/suggest');
+  await input.fill('Lake Studio');
+  const options=await (await suggestion).json();
+  assert.deepEqual(options.items.map((r:{name:string})=>r.name),['Lake Studio']);
+  const request=wait('/api/feeds/lookup');
+  await input.press('Enter');
+  const result=await(await request).json();
+  assert.deepEqual(result.candidates.map((c:{id:string})=>c.id),['Lake1','Land8']);
+  assert.deepEqual(result.suggested,['Lake1']);
+  assert.deepEqual(result.dmm_candidates.map((row:{id:string})=>row.id),['71001']);
+  const first=panel.locator('a[href="https://javdb.com/actors/Lake1"]').first();
+  await first.waitFor();
+  const dmm=panel.getByRole('row').filter({hasText:'71001'}).first();
+  await dmm.waitFor();
+  const jav=first.locator('xpath=ancestor::*[@role="row"]').first().locator('input[type="checkbox"]');
+  assert.equal(await jav.isChecked(),true);
+  const change=async (box: ReturnType<typeof panel.locator>)=>{
+    const label=box.locator('xpath=ancestor::label').first();
+    const target=await label.count()?label:box;
+    await target.click();
+    assert.equal(await box.isChecked(),true);
+  };
+  await change(dmm.locator('input[type="checkbox"]'));
+  await page.screenshot({path:join(artifacts,'feed-selected.png')});
+  const picked=await panel.getByRole('button',{name:/添加订阅/}).innerText();
+  assert.equal(picked,'添加订阅（2）');
+  const add=post();
+  await panel.getByRole('button',{name:picked,exact:true}).click();
+  const reply=await add;
+  const sent=reply.request().postDataJSON();
+  assert.deepEqual(sent.ids,['Lake1']);
+  assert.deepEqual(sent.dmm_ids,['71001']);
+  assert.deepEqual(sent.page_versions,{'javdb:Lake1':result.page_versions['javdb:Lake1'],
+    'dmm:71001':result.page_versions['dmm:71001']});
+  assert.equal(reply.status(),200);
+  const profile=await reply.json();
+  assert.equal(profile.created,true);
+  assert.equal(profile.sources.length,2);
+  const list=async()=> (await(await page.request.get(origin+'/api/feeds')).json()).sources;
+  const before=await list();
+  assert.equal(before.length,2);
+  const toggle=page.getByRole('switch',{name:'启用 Lake Studio',exact:true}).first();
+  await toggle.waitFor();
+  const saved=post();
+  const sw=toggle.locator('xpath=ancestor::label').first();
+  await (await sw.count()?sw:toggle).click();
+  const paused=await saved;
+  assert.equal(paused.status(),200);
+  const body=paused.request().postDataJSON();
+  const after=await list();
+  const held=after.find((row:{id:number})=>row.id===body.id);
+  assert.equal(held.enabled,false);
+  assert.equal(body.source_key,held.source_key);
+  assert.equal(body.expected,true);
+  const past=await page.request.post(origin+'/api/feeds/source',{headers:{Origin:origin},data:{
+    action:'remove',id:held.id,source_key:held.source_key,expected:true,
+  }});
+  assert.equal(past.status(),409);
+  await page.reload();
+  await toggle.waitFor();
+  await page.screenshot({path:join(artifacts,'feed-stopped.png')});
+  const remove=page.getByRole('button',{name:'移除 Lake Studio',exact:true}).first();
+  await remove.click();
+  const dialog=page.locator('[data-confirm-modal]');
+  await dialog.locator('[data-modal-cancel]').click();
+  await dialog.waitFor({state:'detached'});
+  assert.equal((await list()).length,2);
+  await remove.click();
+  const confirmed=post();
+  await dialog.locator('[data-hold-confirm]').press('Enter',{delay:2100});
+  const cleared=await confirmed;
+  assert.equal(cleared.status(),200);
+  const actual=cleared.request().postDataJSON();
+  assert.equal(actual.source_key,held.source_key);
+  assert.equal(actual.expected,false);
+  assert.equal((await list()).length,1);
+}
+
 async function verifySubscriptions() {
   const origin = new URL(page.url()).origin;
   const post=(path:string)=>page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()==='POST');
@@ -533,7 +621,10 @@ async function verifySubscriptions() {
   const manual=post('/api/feeds/check');
   await button.click();
   const response=await manual;
-  assert.deepEqual(response.request().postDataJSON(),{sources:[1],background:true});
+  const listed=await get('/api/feeds');
+  const key=listed.sources.find((row:{id:number})=>row.id===1).source_key;
+  assert.match(key,/^[0-9a-f]{64}$/);
+  assert.deepEqual(response.request().postDataJSON(),{sources:[1],source_keys:{'1':key},background:true});
   const id=(await response.json()).job_id;
   const deadline=Date.now()+10000;
   let status=await get('/api/feeds/check');

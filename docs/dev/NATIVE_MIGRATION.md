@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:133e95b018d3 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:4e023d535c69 -->
 
 # Peach Native migration matrix
 
@@ -40,7 +40,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Original UI verified |
-| 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Refresh and schedule verified in the original UI (5/11) |
+| 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Performer subscriptions, refresh and schedule verified in the original UI (9/11) |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
 | 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Pending analysis |
@@ -337,3 +337,9 @@ The original feed and detail view send the displayed post identity to `POST /api
 Rust uses html5gum to read JavDB cards individually. The JavDB identifier field and DMM `makerContentId` are complete product identifiers. Meaningful trailing letters, publisher prefixes and date separators stay distinct. Empty fields and volume numbers cannot borrow a number from the title. After each DMM page, the service checks only the content IDs on that page and rechecks the subscription before requesting the product numbers for unseen IDs. For an existing video without a ledger code, subscriptions and the want list use the filename to establish ownership without rewriting the path or code. Conflicting numbers for one source key remain eligible for a corrected response. All new works are recorded, with up to 20 handed to follow-up collection per poll.
 
 `test_native_feeds` uses synthetic pages to check duplicates, repeated polls, incomplete cards, cancellation and restart. Python still handles requests, provider rules, transactions and follow-up collection. Restoring the previous service, UI and extension preserves recorded discoveries.
+
+## Find and manage performer subscriptions
+
+The follow management page uses `GET /api/feeds/suggest` and `GET /api/feeds/lookup` to show matching JavDB and DMM pages. `GET /api/feeds` lists registered sources and `POST /api/feeds/source` updates the selection. The site and its identifier together identify each page. Equal digits on different sites have independent owners. Repeated cards count once. Ambiguous names require manual selection. A portrait can carry across sites only when both pages link to the same performer.
+
+Rust looks up performers, aliases and page ownership in batches on the original connection. Adding a page preserves existing manual evidence. Pausing or removing it checks the displayed page and switch state again. Stale confirmations return 409. Removing a subscription keeps the source evidence. `test_native_subscriptions` covers search, selection, cancelled confirmation, pausing and restart using isolated data and the original UI. Python handles access control, provider requests, user confirmation and transactions. Restoring the previous UI, service and extension preserves confirmed subscriptions.
