@@ -130,6 +130,36 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def install_indexer(_port):
+    import httpx
+    from peach import web_resource_search as resources, resource_search as api
+
+    def local_results(*args,**kwargs):
+        return dict(ok=True, complete=True, items=[], warnings=[], trace=[], next_sources=[],
+                    reference_only=[], unfetched_sources=[], connection_checks=[])
+
+    def answer(request):
+        if request.url.host!='fixture.test' or request.url.path!='/api':
+            raise AssertionError('unexpected index request')
+        if request.url.params['t']=='caps':
+            return httpx.Response(200,text='<caps><limits max="25"/><searching><search available="yes" supportedParams="q"/></searching></caps>')
+        query=request.url.params['q']
+        if query=='SSIS-950C':
+            labels=['SSIS-950C Full 1080p','SSIS-950 4K','TEST-917 SSIS-950C']
+        elif query=='1234567':
+            labels=['FC2-PPV-1234567 Full 720p','FC2-PPV-1234568']
+        else:
+            raise AssertionError('unexpected query')
+        parts=[]
+        for index,title in enumerate(labels):
+            parts.append(f'<item><title>{title}</title><size>2820864123</size>'
+                         f'<torznab:attr name="magneturl" value="magnet:?xt=urn:btih:{index+1:040x}"/>'
+                         '<torznab:attr name="seeders" value="12"/><torznab:attr name="peers" value="15"/></item>')
+        return httpx.Response(200,text='<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>'+''.join(parts)+'</channel></rss>')
+    resources.direct_search=local_results
+    resources._SEARCH=api.Search(transport=httpx.MockTransport(answer))
+
+
 def install_new_titles(_port):
     from peach import web_wants, web_feeds
     web_wants.start_scrape=lambda *_a,**_kw:None

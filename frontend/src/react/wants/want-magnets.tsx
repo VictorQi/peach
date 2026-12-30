@@ -202,7 +202,7 @@ export function WantMagnets({ want, readOnly, downloads, provider, toast, onSour
                 <p data-resource-title="" title={candidate.name} className="min-w-0 flex-1 text-body-2-medium text-text-primary">{candidate.name}</p>
               </div>
               <div data-resource-facts="" className="flex flex-wrap gap-x-2 gap-y-1 text-caption-1-regular text-text-secondary">
-                <ScrapeSourceLabel source={resourceSourceKey(candidate.source)} label={serverLabel(candidate.source_code ?? '', candidate.source)} />
+                <ScrapeSourceLabel source={resourceSourceKey(candidate.source, true)} label={serverLabel(candidate.source_code ?? '', candidate.source)} />
                 <ResourceFact icon={RiHardDrive2Line} title={candidate.size ? t('catalog:wantMagnets.sourceSize', { size: candidate.size }) : undefined}>{resourceSize(candidate.size)}</ResourceFact>
                 {/* i18n-exempt: 来源给的文件数是内容，只把繁体量词规范成简体 */}
                 {candidate.files ? <ResourceFact icon={RiFileList2Line}>{candidate.files.replaceAll('個', '个')}</ResourceFact> : null}

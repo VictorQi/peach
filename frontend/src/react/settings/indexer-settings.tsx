@@ -21,10 +21,11 @@ interface Indexer {
   key: string; name: string; url: string; enabled: boolean; api_key_set: boolean;
   api_key?: string;
 }
-interface State { indexers: Indexer[]; max_indexers: number }
+interface State { indexers: Indexer[]; max_indexers: number; revision?: string }
 type IndexerField = 'name' | 'url' | 'api_key';
 const INDEXER_FIELDS: IndexerField[] = ['name', 'url', 'api_key'];
 const fieldKey = (row: Indexer, field: IndexerField) => `${row.key}-${field}`;
+const savedAddresses = (rows: Indexer[]) => new Map(rows.filter(row => row.api_key_set).map(row => [row.key, row.url]));
 
 function indexerError(field: IndexerField, raw: string) {
   const value = raw.trim();
@@ -66,6 +67,8 @@ function IndexerSummary({ row, index }: { row: Indexer; index: number }) {
 
 function IndexerForm({ initial, receipt }: { initial: State; receipt(message: string): void }) {
   const [rows, setRows] = useState(initial.indexers);
+  const [revision, setRevision] = useState(initial.revision);
+  const [addresses, setAddresses] = useState(() => savedAddresses(initial.indexers));
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const validation = useFieldValidation<string>();
   const action = useAction();
@@ -82,7 +85,15 @@ function IndexerForm({ initial, receipt }: { initial: State; receipt(message: st
       isInvalid: Boolean(validation.errors[key]),
       validationBehavior: 'aria' as const,
       hint: validation.errors[key],
-      onChange: (next: string) => { update(row.key, { [field]: next }); validation.update(key); },
+      onChange: (next: string) => {
+        if (field === 'url' && row.url.trim() !== next.trim()) {
+          update(row.key, { url: next, api_key: '', api_key_set: addresses.get(row.key) === next.trim() });
+          validation.update(fieldKey(row, 'api_key'));
+        } else {
+          update(row.key, { [field]: next });
+        }
+        validation.update(key);
+      },
       onBlur: () => { if (value) validation.update(key, indexerError(field, value)); },
     };
   };
@@ -102,7 +113,9 @@ function IndexerForm({ initial, receipt }: { initial: State; receipt(message: st
       setExpanded(current => ({ ...current, ...toOpen }));
       return;
     }
-    void action.run('save', (signal) => apiSend<State>(URL, { indexers: rows }, 'POST', signal), (result) => {
+    void action.run('save', (signal) => apiSend<State>(URL, { indexers: rows, revision }, 'POST', signal), (result) => {
+      setRevision(result.revision);
+      setAddresses(savedAddresses(result.indexers));
       setRows(result.indexers);
       receipt(t('settings:indexers.saved'));
     });
@@ -132,8 +145,13 @@ function IndexerForm({ initial, receipt }: { initial: State; receipt(message: st
                     isDisabled={Boolean(action.busy)} {...input(row, 'api_key')} />
                   {row.api_key_set ? <Button className="self-start" type="button" variant="secondary" size="small"
                     disabled={Boolean(action.busy)} onClick={() => void action.run('removeKey',
-                      signal => apiSend(URL, { action:'remove_api_key', key:row.key }, 'POST', signal),
-                      () => { update(row.key, { api_key_set:false }); receipt(t('settings:indexers.keyRemoved')); })}>
+                      signal => apiSend<State>(URL, { action: 'remove_api_key', key: row.key, revision }, 'POST', signal),
+                      result => {
+                        setRevision(result.revision);
+                        setAddresses(savedAddresses(result.indexers));
+                        update(row.key, { api_key_set: false, api_key: '' });
+                        receipt(t('settings:indexers.keyRemoved'));
+                      })}>
                     {t('settings:indexers.clearApiKey')}
                   </Button> : null}
                 </div>

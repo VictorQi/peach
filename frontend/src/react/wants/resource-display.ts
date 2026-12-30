@@ -1,8 +1,10 @@
 import { fmtSize } from '@peach/legacy/core';
 import { t } from '../../i18n';
 
-export const resourceSourceKey = (source: string) =>
-  source === 'manko.fun' ? 'manko' : source === 'javdb-comments' ? 'javdb' : source.toLowerCase();
+export const resourceSourceKey = (source: string, iconOnly = false) => {
+  const key = source === 'manko.fun' ? 'manko' : source === 'javdb-comments' ? 'javdb' : source.toLowerCase();
+  return iconOnly && !['manko', 'javdb', 'javbus', 'sukebei'].includes(key) ? '' : key;
+};
 
 export const sourceDisplayName = (source: string) =>
   ({ manko: 'manko.fun', javdb: 'JavDB', javbus: 'JavBus' } as Record<string, string>)[source] || source;

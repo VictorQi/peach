@@ -15,6 +15,7 @@ pub mod filters;
 pub mod folders;
 pub mod follow;
 pub mod gallery;
+pub mod indexers;
 pub mod intake;
 pub mod lists;
 pub mod parts;

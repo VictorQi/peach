@@ -1966,6 +1966,7 @@
       "tooManyIndexers": "You can configure at most {{max}} indexers",
       "indexerNotObject": "Each indexer setting must be an object",
       "invalidIndexerKey": "Indexer ID is empty or duplicated",
+      "invalidIndexerOptions": "Check the indexer address and switch settings.",
       "invalidRetrySource": "This search source is no longer available",
       "invalidIndexerName": "Indexer names can contain up to 80 characters",
       "invalidApiKey": "API key is not valid",
