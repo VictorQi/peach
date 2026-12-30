@@ -76,6 +76,7 @@ export interface PlayerItem {
   height?: number | null;
   size?: number | null;
   follow_item_id?: number | null;
+  entry_key?: string;
   media_type?: string;
   thumb_url?: string;
   [field: string]: unknown;

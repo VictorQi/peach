@@ -23,6 +23,10 @@ pub enum Video {
 
 pub enum Request {
     Segment(Slice),
+    Still {
+        input: Source,
+        seconds: u64,
+    },
     Profile(Source),
     Audio(Source),
     Loudness(Source),
@@ -167,10 +171,49 @@ fn split(input: &Source, boundaries: &[f64]) -> io::Result<Command> {
     Ok(cmd)
 }
 
+fn still(input: &Source) -> io::Result<Command> {
+    let mut cmd = input.command()?;
+    cmd.stdout(Stdio::piped()).args([
+        "-nostdin",
+        "-threads",
+        "2",
+        "-filter_threads",
+        "1",
+        "-t",
+        "30",
+        "-i",
+        "fd:",
+        "-map",
+        "0:v:0",
+        "-an",
+        "-sn",
+        "-dn",
+        "-frames:v",
+        "1",
+        "-threads",
+        "2",
+        "-vf",
+        concat!(
+            "blackframe=amount=0:threshold=32,",
+            "metadata=select:key=lavfi.blackframe.pblack:value=98:function=less,",
+            "scale='min(1280,iw)':-2"
+        ),
+        "-q:v",
+        "4",
+        "-c:v",
+        "mjpeg",
+        "-f",
+        "image2pipe",
+        "pipe:1",
+    ]);
+    Ok(cmd)
+}
+
 impl Request {
     fn execute(&self, mut cancel: oneshot::Receiver<()>) -> io::Result<Outcome> {
         let (mut command, seconds) = match self {
             Self::Segment(slice) => (slice.command()?, 120),
+            Self::Still { input, seconds } => (still(input)?, (*seconds).clamp(1, 30)),
             Self::Split { input, boundaries } => (split(input, boundaries)?, 120),
             Self::Audio(input) => {
                 let mut cmd = input.command()?;

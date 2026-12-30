@@ -321,6 +321,26 @@ class Rule34VideoUpstreamDedupeTests(unittest.TestCase):
         self.assertEqual(len({result.url for result in results}), 1)
         self.assertEqual(len(results), 3)
 
+    def test_positive_and_negative_caches_are_bound_to_the_media_not_just_the_numeric_row(self):
+        for missing in (False, True):
+            with self.subTest(missing=missing):
+                old, new = self._item(), self._item()
+                old.external_id, new.external_id = 'before', 'after'
+                new.url = "https://rule34video.com/video/8/x/"
+                first = HttpResponse(404, {}, b"") if missing else HttpResponse(200, {}, self.PAGE)
+                second = HttpResponse(200, {}, self.PAGE.replace(b"1_720p", b"2_720p"))
+                fetch = mock.Mock(side_effect=[first, second])
+                resolver = FollowMediaResolver(fetch)
+                self.addCleanup(resolver.close)
+                if missing:
+                    with self.assertRaises(FollowMediaUnavailable):
+                        resolver.resolve(old)
+                else:
+                    self.assertIn("1_720p", resolver.resolve(old).url)
+                self.assertIn("2_720p", resolver.resolve(new).url)
+                self.assertIn("2_720p", resolver.resolve(new).url)
+                self.assertEqual(fetch.call_count, 2)
+
     def test_a_missing_detail_page_is_not_refetched_within_the_ttl(self):
         clock = [1000.0]
         transport = mock.Mock(return_value=HttpResponse(404, {}, b""))

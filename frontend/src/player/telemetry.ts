@@ -96,12 +96,13 @@ export function wireTelemetry(item: PlayerItem, video: HTMLVideoElement | null, 
 
 /** 关注条目的观看上报；第一次开播另记一次播放，状态随回执改写在条目上。 */
 export function wireFollowTelemetry(item: PlayerItem & { status?: string | undefined }, video: HTMLVideoElement): void {
+  const owner = { item: item.id, entry_key: item.entry_key };
   let last = 0, acc = 0, started = false, timer: ReturnType<typeof setInterval> | null = null;
   const flush = (ended: boolean) => {
     const duration = realDuration(item.duration) || realDuration(video.duration);
     if (!acc && !ended) return;
     (api('/api/follow/activity', { method: 'POST', keepalive: true, body: JSON.stringify({
-      item: item.id, position: video.currentTime, duration, delta: acc, ended: !!ended,
+      ...owner, position: video.currentTime, duration, delta: acc, ended: !!ended,
     }) }) as Promise<unknown>).catch(() => {});
     acc = 0;
   };
@@ -109,7 +110,7 @@ export function wireFollowTelemetry(item: PlayerItem & { status?: string | undef
   video.onplay = () => {
     if (!started) {
       started = true;
-      (api('/api/follow/play', { method: 'POST', body: JSON.stringify({ item: item.id }) }) as Promise<{ status?: string } | null>)
+      (api('/api/follow/play', { method: 'POST', body: JSON.stringify(owner) }) as Promise<{ status?: string } | null>)
         .then((result) => { item.status = result?.status || item.status }).catch(() => {});
     }
     last = video.currentTime;

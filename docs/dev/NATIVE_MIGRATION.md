@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:0acf428e119b -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:11d67488c7f6 -->
 
 # Peach Native migration matrix
 
@@ -39,7 +39,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
-| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | List and status verified in the original UI (2/34) |
+| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Feed, status and media verified in the original UI (13/34) |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
@@ -277,3 +277,11 @@ Open the original resource list to review provider, indexer and comment results.
 The original feed uses `GET /api/follow` for the list, groups, counts and individual posts. Rust reads the current ledger and orders equal publication times by ID. Duration, score and seeded order retain the existing rules. Cached groups need no extra sort. The list, detail and bulk controls send the prior state and an identity derived from the provider, source and external post ID to `POST /api/follow/status`. Rust checks the full batch before writing by destination state. Any mismatch leaves that batch unchanged.
 
 `test_native_follow_history` compares two isolated ledgers across page boundaries, repeated marks, late undo, post replacement, concurrent writes and rollback. Python retains request handling, grouping, filters, transactions, want list updates and compatibility without the extension. Roll back the service, extension and UI together.
+
+## Opening images and playing followed videos
+
+Followed posts retain the original attachment indices. Rust builds cache identities from the source, external ID, version and attachment data, and separates visible and hidden media using the saved keys. The detail page checks the revision before hiding or restoring an attachment. A stale action returns 409. The image feed fills missing dimensions only for the current revision. An unreadable visibility list stays intact and its post stays hidden without blocking other posts.
+
+The existing player and feed use `/follow-stream`, `/follow-image`, `/follow-cover` and `/follow-qualities`. For complete cached videos, Rust uses verified file handles for playback and extracts the first non-black frame. The original UI calls `/api/follow/media/hide`, `/api/follow/image-dims`, `/api/follow/play` and `/api/follow/activity` to update visibility, dimensions, play counts and progress. Manually ignored posts stay ignored.
+
+`test_native_post_media` covers reordering, restart, image and cover reads, seeking, progress, stale updates and closing the player. Python retains source access checks, remote requests, uncached frame extraction, transactions and publication. Roll back the service, extension and UI together. Existing cache cleanup rules remain in effect.

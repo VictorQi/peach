@@ -802,7 +802,8 @@ def create_app(
     # 检查更新、浏览与画面签名的取图共用这一份按站冷却：同一个站被限流，几处都得停。
     contract.follow_media_resolver = follow_media_resolver
     follow_cover_service = FollowCoverService(
-        resolver, follow_media_resolver, settings.poster_root / "follow")
+        resolver, follow_media_resolver, settings.poster_root / "follow",
+        cached_video=lambda item, media: routes_media.cached_follow_video(contract, item, media))
     contract.follow_faces = FollowFaceIndex(
         settings.poster_root / "follow-faces", http_transport,
         cover_root=settings.poster_root / "follow", gate=follow_media_resolver)

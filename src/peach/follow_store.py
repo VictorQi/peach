@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -347,6 +349,36 @@ class RecordOutcome:
     #: 证据没存下来的原因。发现本身仍然成立，所以这不是失败，但必须说出来。
     evidence_error: str | None = None
 
+
+def media_revision(item, media=None):
+    """同一序号可能已换图。更新与缓存共用当前作品、附件和来源版本。"""
+    fields = [getattr(item, name, None) for name in (
+        'id', 'source_id', 'provider', 'ref', 'external_id', 'version', 'url', 'media_url',
+    )]
+    fields.append(bool(item.metadata.get('media_needs_credential')))
+    if media is None:
+        fields.append(getattr(item, 'thumb_url', None))
+    else:
+        fields.extend(media.get(key) for key in ('id', 'media_kind', 'url', 'thumb_url', 'resource_provider'))
+    identity = json.dumps(fields, ensure_ascii=True, separators=(',', ':'))
+    if module := native_stream.extension():
+        return module.post_media_key(identity)
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
+def _hidden_keys(raw):
+    """仅数据库空值代表从未隐藏。损坏时保留原值，不能把隐藏的图片重新显示。"""
+    if raw is None:
+        return ()
+    if not isinstance(raw, str):
+        return None
+    try:
+        values = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(values, list) or any(not isinstance(key, str) or not key for key in values):
+        return None
+    return tuple(values)
 
 class FollowStore:
     def __init__(self, connect, *, sources_root: Path | None = None):
@@ -785,7 +817,7 @@ class FollowStore:
         if module := native_stream.extension():
             filters = json.dumps(statuses) if statuses else None
             rows = module.follow_posts(self._connect(), filters, source_id, int(limit), max(0, int(offset)))
-            return tuple(self._row(row) for row in rows)
+            return tuple(item for row in rows if (item := self._row(row)) is not None)
         clauses, params = [], []
         if statuses:
             clauses.append(f"i.status IN ({','.join('?' * len(statuses))})")
@@ -800,7 +832,19 @@ class FollowStore:
             " ORDER BY COALESCE(i.published_at, i.first_seen_at) DESC, i.id DESC"
             " LIMIT ? OFFSET ?",
             params).fetchall()
-        return tuple(self._row(row) for row in rows)
+        return tuple(item for row in rows if (item := self._row(row)) is not None)
+
+    def items_by_id(self, ids: Iterable[int]) -> dict[int, FollowItemRow]:
+        """最近观看与尺寸回写共用一次读取。同一条动态的多张附件只解码一次。"""
+        selected = list(dict.fromkeys(ids))
+        if not selected:
+            return {}
+        if module := native_stream.extension():
+            rows = module.follow_selection(self._connect(), selected)
+        else:
+            rows = self._connect().execute(
+                self._SELECT + " WHERE i.id IN (SELECT value FROM json_each(?))", (json.dumps(selected),))
+        return {item.id: item for row in rows if (item := self._row(row)) is not None}
 
     def item(self, item_id: int) -> FollowItemRow | None:
         if module := native_stream.extension():
@@ -810,15 +854,14 @@ class FollowStore:
         return self._row(row) if row is not None else None
 
     @staticmethod
-    def _row(row) -> FollowItemRow:
+    def _row(row) -> FollowItemRow | None:
         try:
             metadata = json.loads(row["metadata_json"] or "{}")
         except (TypeError, ValueError):
             metadata = {}
-        try:
-            hidden = json.loads(row["hidden_media_json"] or "[]")
-        except (TypeError, ValueError, IndexError):
-            hidden = []
+        hidden = _hidden_keys(row['hidden_media_json'] if 'hidden_media_json' in row.keys() else None)
+        if hidden is None:
+            return None
         return FollowItemRow(
             id=row["id"], source_id=row["source_id"], provider=row["provider"],
             ref=row["ref"], source_label=row["source_label"], entity_id=row["entity_id"],
@@ -831,7 +874,7 @@ class FollowStore:
             variant_kind=row["variant_kind"], variant_label=row["variant_label"],
             group_hint=row["group_hint"], status=row["status"], asset_id=row["asset_id"],
             first_seen_at=row["first_seen_at"], last_seen_at=row["last_seen_at"],
-            hidden_media=tuple(key for key in hidden if isinstance(key, str) and key),
+            hidden_media=hidden,
             metadata=metadata if isinstance(metadata, dict) else {},
         )
 
@@ -913,11 +956,12 @@ class FollowStore:
         ).fetchone()
         if row is None:
             raise FollowSourceError("errors.followStore.itemMissing", {"id": item_id})
-        try:
-            current = [key for key in json.loads(row[0] or "[]")
-                       if isinstance(key, str) and key]
-        except ValueError:
-            current = []
+        values = _hidden_keys(row[0])
+        if values is None:
+            raise FollowSourceError("errors.followStore.itemMissing", {"id": item_id})
+        if module := native_stream.extension():
+            return tuple(module.post_set_hidden(self._connect(), item_id, values, key, hidden))
+        current = list(values)
         if hidden and key not in current:
             current.append(key)
         if not hidden:
@@ -939,6 +983,10 @@ class FollowStore:
         dims = positive_dims(width, height)
         if dims is None:
             raise internal_error(f"image dimensions must be positive integers: {width}x{height}")
+        if media_index is not None and not 0 <= media_index < 2**31:
+            return False
+        if module := native_stream.extension():
+            return module.post_dimensions(self._connect(), int(item_id), *dims, media_index)
         if media_index is None:
             prefix = "$"
             guard = ""
@@ -1134,6 +1182,8 @@ class FollowStore:
         status = self._item_status(item_id)
         connection = self._connect()
         stamp = (moment or datetime.now(timezone.utc)).timestamp()
+        if module := native_stream.extension():
+            return module.post_play(connection, item_id, stamp, status)
         connection.execute(
             "INSERT INTO follow_playback"
             "(follow_item_id,profile_id,play_count,last_played) "
@@ -1154,11 +1204,15 @@ class FollowStore:
                                  moment: datetime | None = None) -> dict:
         """累计在线播放的真实时长与最远到达位置。"""
         self._item_status(item_id)
-        position, duration, delta = (max(float(position), 0), max(float(duration), 0),
-                                     max(float(delta), 0))
-        ratio = 1.0 if ended else (min(position / duration, 1.0) if duration > 0 else 0.0)
+        position, duration, delta = float(position), float(duration), float(delta)
         connection = self._connect()
         stamp = (moment or datetime.now(timezone.utc)).timestamp()
+        if module := native_stream.extension():
+            return dict(module.post_activity(connection, item_id, stamp, position, duration, delta, ended))
+        if not all(map(math.isfinite, (position, duration, delta))):
+            raise ValueError('invalid progress')
+        delta = max(delta, 0)
+        ratio = 1.0 if ended else (min(max(position, 0) / duration, 1.0) if duration > 0 else 0.0)
         connection.execute(
             "INSERT INTO follow_playback(follow_item_id,profile_id,play_count,"
             "play_seconds,max_reached,last_played) "
@@ -1189,6 +1243,8 @@ class FollowStore:
         if row is None:
             raise FollowSourceError("errors.followStore.itemNotFound", {"id": item_id})
         item = self._row(row)
+        if item is None:
+            raise FollowSourceError("errors.followStore.itemNotFound", {"id": item_id})
         if item.asset_id:
             return item.asset_id
         if not item.url:

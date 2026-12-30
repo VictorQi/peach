@@ -99,6 +99,7 @@ export function followPageUrl(view: FollowView, offset: number): string {
 /** 条目里嵌着的一份媒体：多附件帖的每张图、每段视频。 */
 export interface FollowMediaItem {
   index: number;
+  revision?: string;
   media_kind?: string;
   thumb_url?: string;
   width?: number;
@@ -111,6 +112,7 @@ export interface FollowMediaItem {
 export interface FollowItem {
   id: number;
   entry_key?: string;
+  image_revision?: string;
   title: string;
   status: string;
   provider: string;

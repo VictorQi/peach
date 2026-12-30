@@ -14,6 +14,7 @@ pub mod follow;
 pub mod gallery;
 pub mod lists;
 pub mod parts;
+pub mod post;
 pub mod preview;
 pub mod related;
 pub mod releases;

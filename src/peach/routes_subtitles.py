@@ -92,12 +92,15 @@ def recent_playback(request: Request):
         tag_policy = OnlineTagPolicy(connection)
         online = []
         for row in posts:
-            item = tag_policy.with_custom_tags(FollowStore._row(row))
+            decoded = FollowStore._row(row)
+            if decoded is None:
+                continue
+            item = tag_policy.with_custom_tags(decoded)
             post = _item_payload(item, tag_policy=tag_policy)
             online.append({"id": item.id, "name": post["title"], "duration": item.duration,
                            "leave_ratio": None, "post": {key: post[key] for key in (
                                "id", "title", "provider", "provider_label", "source_id", "source_label",
-                               "author", "credit", "status", "thumb_url", "tags",
+                               "author", "credit", "status", "thumb_url", "tags", "entry_key",
                            )}})
     attach_catalog_card_identity(contract, library)
     attach_studio_refs(contract, library)

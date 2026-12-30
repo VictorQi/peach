@@ -73,10 +73,11 @@ class FollowCoverService:
     """Create a bounded, cached still without exposing the upstream media URL."""
 
     def __init__(self, resolver: FFmpegResolver, media_resolver: FollowMediaResolver,
-                 root: Path, *, timeout: float = 30.0):
+                 root: Path, *, timeout: float = 30.0, cached_video=None):
         self.resolver = resolver
         self.media_resolver = media_resolver
         self.root = Path(root).resolve()
+        self.cached_video = cached_video
         self.timeout = timeout
         self._guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
@@ -142,15 +143,16 @@ class FollowCoverService:
             choice = self.resolver.ffmpeg()
             if choice is None:
                 raise FollowCoverUnavailable("ffmpeg unavailable")
-            self._extract_frame(choice, target, destination)
+            local = self.cached_video(item, media_index) if self.cached_video else None
+            self._extract_frame(choice, target, destination, local=local)
             # URL 变化时留下旧帧没有价值；只清理同一条目、同一个视频的旧缓存。
             for stale in self.root.glob(f"{item.id}-*.jpg"):
                 if stale != destination and _cache_slot(stale.name, item.id) == slot:
                     stale.unlink(missing_ok=True)
             return destination
 
-    def _extract_frame(self, choice, target, destination: Path) -> None:
-        """用 FFmpeg 从上游正片抽一帧写到 `destination`；失败记一次，限时内不再重跑。"""
+    def _extract_frame(self, choice, target, destination: Path, *, local=None) -> None:
+        """优先读取已核对的完整视频缓存。只将成功生成的一帧发布到封面目录。"""
         self.root.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_name(
             f"{destination.stem}.{os.getpid()}.{threading.get_ident()}.tmp.jpg")
@@ -168,10 +170,15 @@ class FollowCoverService:
         ))
         try:
             with self._slots:
-                result = subprocess.run(
-                    command, capture_output=True, timeout=self.timeout, check=False,
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-            if (result.returncode != 0 or not temporary.is_file()
+                if local:
+                    payload = local.module.post_cover(choice.path, local.path, local.identity, int(self.timeout))
+                    temporary.write_bytes(payload)
+                    code = 0
+                else:
+                    code = subprocess.run(
+                        command, capture_output=True, timeout=self.timeout, check=False,
+                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0).returncode
+            if (code != 0 or not temporary.is_file()
                     or temporary.stat().st_size == 0):
                 self._remember_miss(destination.name)
                 raise FollowCoverUnavailable("video cover generation failed")

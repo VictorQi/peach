@@ -13,6 +13,7 @@ mod lists;
 mod organize;
 mod personal;
 mod player;
+mod post;
 mod preview;
 mod relations;
 mod release;
@@ -503,6 +504,8 @@ mod _peach_native {
     #[pymodule_export]
     use super::follow::follow_posts;
     #[pymodule_export]
+    use super::follow::follow_selection;
+    #[pymodule_export]
     use super::follow::follow_status;
     #[pymodule_export]
     use super::jobs::task_claim;
@@ -578,6 +581,20 @@ mod _peach_native {
     use super::player::reveal_target;
     #[pymodule_export]
     use super::player::vlc_snapshot;
+    #[pymodule_export]
+    use super::post::post_activity;
+    #[pymodule_export]
+    use super::post::post_cover;
+    #[pymodule_export]
+    use super::post::post_dimensions;
+    #[pymodule_export]
+    use super::post::post_media_hidden;
+    #[pymodule_export]
+    use super::post::post_media_key;
+    #[pymodule_export]
+    use super::post::post_play;
+    #[pymodule_export]
+    use super::post::post_set_hidden;
     #[pymodule_export]
     use super::preview::preview_image;
     #[pymodule_export]

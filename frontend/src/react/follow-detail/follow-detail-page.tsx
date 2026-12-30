@@ -561,7 +561,9 @@ function useDetailWrite(item: FollowDetailItem, actions: FollowDetailActions, on
   });
   const mediaMutation = useMutation({
     mutationFn: async ({ index, hidden }: { index: number; hidden: boolean; next: number | null }) => {
-      await apiSend(FOLLOW_MEDIA_HIDE_URL, { item: id, media: index, hidden });
+      const list = hidden ? item.media_items : item.hidden_media;
+      const revision = list?.find(media => media.index === index)?.revision;
+      await apiSend(FOLLOW_MEDIA_HIDE_URL, { item: id, media: index, hidden, revision });
       await queryClient.invalidateQueries({ queryKey: key, exact: true });
     },
     onSuccess: (_result, { hidden, next }) => {
@@ -571,7 +573,7 @@ function useDetailWrite(item: FollowDetailItem, actions: FollowDetailActions, on
       setFailure('');
       actions.toast(hidden ? t('follow:followDetail.imageHidden') : t('follow:followDetail.imageUnhidden'));
     },
-    onError: failed,
+    onError: error => { void queryClient.invalidateQueries({ queryKey: key, exact: true }); failed(error) },
     onSettled: (_result, _error, { index, hidden }) => mark(`${hidden ? 'hide' : 'restore'}:${index}`, false),
   });
   /* 想要按条目问一次服务端：同一条在关注管理的「想要」页签里移除后，这颗键也要弹起。 */

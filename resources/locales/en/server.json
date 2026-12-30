@@ -1314,6 +1314,7 @@
     "follow": {
       "itemMissing": "This followed item doesn't exist.",
       "itemChanged": "The status of this post has changed. Refresh and try again.",
+      "mediaChanged": "The attachments have changed. Select one again.",
       "itemUnavailable": "This followed item is no longer available.",
       "entriesNotList": "entries must be a list.",
       "imageDimsBatchLimit": "Up to {{limit}} images can be written back at once.",
