@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
 
@@ -12,7 +14,7 @@ from . import download_profiles
 from .downloads import (
     CLOUDDRIVE_CREDENTIAL, MAX_WAIT_HOURS, PIKPAK_CREDENTIAL, QBITTORRENT_CREDENTIAL,
     DownloadError, DownloadService, Landing, OfflineProvider, Problem, clean_address,
-    normalise_target, problem_codes, submit_offline_download,
+    normalise_local_target, normalise_target, problem_codes, submit_offline_download,
 )
 from .follow_secrets import CredentialError, CredentialStore
 from .repository import LedgerDatabase
@@ -183,6 +185,13 @@ def _local_roots(declared_roots) -> list[dict]:
 
 def settings_payload(service: DownloadService, declared_roots, *, local_only=False) -> dict:
     """设置页那一块的形状。读接口和每条写接口都回这一份，页面整块替换本地状态。"""
+    local = getattr(service.channel_catalog, "local_snapshot", None)
+    channels = local() if local_only and local else service.channel_snapshot()
+    with service._settings_lock:
+        return _settings_snapshot(service, declared_roots, channels)
+
+
+def _settings_snapshot(service, declared_roots, channels):
     from .downloads_pikpak import account
     credentials = service.credentials
     problems = list(getattr(service.config, "problems", ()))
@@ -209,8 +218,6 @@ def settings_payload(service: DownloadService, declared_roots, *, local_only=Fal
         except DownloadError as error:
             problems.append(Problem.of(error))
     login = _browser_login(service)
-    channels = (service.channel_catalog.local_snapshot() if local_only and hasattr(getattr(service, "channel_catalog", None), "local_snapshot")
-                else service.channel_snapshot())
     config = service.config
     problems = list(dict.fromkeys((*problems, *channels.get("problems", ()))))
     return {
@@ -224,6 +231,11 @@ def settings_payload(service: DownloadService, declared_roots, *, local_only=Fal
         "pikpak_roots": list(declared_roots.get("pikpak", ())),
         "local_roots": _local_roots(declared_roots),
         "local_clients": local_clients,
+        "channel_keys": {
+            "cloud": _channel_key(service, "cloud"),
+            "qbittorrent": _channel_key(service, "qbittorrent"),
+            **{key: _channel_key(service, key, client) for key, client in local_clients.items()},
+        },
         "local_client_detection": service.available,
         "qbittorrent": {
             "address": config.qbittorrent_address,
@@ -239,22 +251,61 @@ def settings_payload(service: DownloadService, declared_roots, *, local_only=Fal
     }
 
 
+def _channel_key(service, key, client=None):
+    """同址切换账号时，目录可能不变。只核对本机文件版本与公开设置。"""
+    config = service.config
+    if key == "cloud":
+        visible = {k: v for k, v in config.payload().items() if not k.startswith("qbittorrent_")}
+    elif key == "qbittorrent":
+        visible = [config.qbittorrent_address, config.qbittorrent_save_path, config.qbittorrent_media_root]
+    else:
+        visible = [(client or {}).get(field, "") for field in ("address", "username", "save_path", "media_root")]
+    name = CLOUDDRIVE_CREDENTIAL if key == "cloud" else "download-" + key
+    try:
+        stamp = service.credentials.revision(name)
+    except OSError:
+        stamp = "unavailable"
+    revision = json.dumps([key, visible, stamp], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(revision.encode()).hexdigest()
+
+
+def _require_channel(service, body):
+    if not service.available:
+        raise UserValueError("api.downloads.writableDeviceOnly", status_code=403)
+    if not isinstance(body, dict):
+        raise UserValueError("api.downloads.settingsNotObject")
+
+
+def _same_channel(service, key, body):
+    if "channel_key" not in body:
+        return
+    client = None
+    if key not in {"cloud", "qbittorrent"}:
+        from .downloads_rpc_settings import read_client
+        client = read_client(service.credentials, key)
+    if _channel_key(service, key, client) != body["channel_key"]:
+        raise UserValueError("api.downloads.settingsChanged", status_code=409)
+
+
 def configure_local_client(service, roots, key, action, body):
     from . import downloads_rpc_settings as rpc
+    _require_channel(service, body)
     if key not in download_profiles.CLIENTS:
         raise UserValueError("errors.webDownloads.unknownChannel", {"key": key})
     if action == "profile":
         return rpc.public_profile(service, key, body)
-    if action == "forget" and key != "clouddrive2":
-        rpc.forget_password(service, key, body)
-    elif key == "qbittorrent" and action == "save":
+    if key == "qbittorrent" and action == "save":
         return save_settings(service, body, roots, section=key)
-    elif key in rpc.RPC_PROVIDERS and action in {"save", "check"}:
-        report = rpc.configure_rpc(service, roots, key, action, body)
-        if report is not None:
-            return report
-    else:
-        raise UserValueError("errors.webDownloads.unknownChannel", {"key": key})
+    if key in rpc.RPC_PROVIDERS and action == "check":
+        return rpc.configure_rpc(service, roots, key, action, body)
+    with service._settings_lock:
+        _same_channel(service, key, body)
+        if action == "forget" and key != "clouddrive2":
+            rpc.forget_password(service, key, body)
+        elif key in rpc.RPC_PROVIDERS and action == "save":
+            rpc.configure_rpc(service, roots, key, action, body)
+        else:
+            raise UserValueError("errors.webDownloads.unknownChannel", {"key": key})
     return settings_payload(service, roots, local_only=True)
 
 
@@ -313,10 +364,14 @@ def _cloud_save_report(service, config, body):
         report = empty_report(config.clouddrive_address, [Problem.of(error)])
     suggested = report.get("suggested_target")
     if not config.targets.get("115") and suggested and suggested.get("exists"):
+        try:
+            target = normalise_target(suggested["path"])
+        except (ValueError, KeyError):
+            return report
         with service._settings_lock:
             latest = service.config
-            if latest.clouddrive_address == config.clouddrive_address and latest.targets == config.targets:
-                updated = replace(latest, targets={**latest.targets, "115": suggested["path"]})
+            if latest is config:
+                updated = replace(latest, targets={**latest.targets, "115": target})
                 service.settings._write(updated)
                 service.config = updated
                 download_profiles.remember(service.credentials, "clouddrive2", download_profiles.current(service, "clouddrive2"))
@@ -338,29 +393,44 @@ def _qbittorrent_save_report(service, config, values, declared_roots):
     return qbittorrent_report
 
 
+def _settings_change(service, body, declared_roots, section, cloud, qb):
+    old = service.config
+    combined = {**old.payload(), **body}
+    config = old
+    if cloud:
+        config = service.settings.section(combined, declared_roots, old, "cloud")
+    if qb:
+        config = service.settings.section(combined, declared_roots, config, "qbittorrent")
+        if section == "qbittorrent" and config.qbittorrent_address:
+            if not config.qbittorrent_save_path:
+                raise UserValueError("errors.downloadRpc.directory")
+            if not config.qbittorrent_media_root:
+                raise UserValueError("labels.downloadsQbittorrent.mediaRootMissing")
+    return config
+
+
 def save_settings(service: DownloadService, body: dict, declared_roots, section="legacy") -> dict:
     """云端和本地分别保存、检查；旧客户端仍可用原入口同时提交所有字段。"""
-    if not isinstance(body, dict):
-        raise UserValueError("api.downloads.settingsNotObject")
+    from .downloads_clouddrive import public_info
+    _require_channel(service, body)
     cloud = section != "qbittorrent"
     qb = section == "qbittorrent" or (section == "legacy" and any(
         key.startswith("qbittorrent_") or key == "clear_qbittorrent_password" for key in body))
-    from .downloads_clouddrive import public_info
-    cloud_address = clean_address(body.get("clouddrive_address", service.config.clouddrive_address)) if cloud else ""
-    info = public_info(cloud_address) if cloud_address else None
+    key = "cloud" if cloud else "qbittorrent"
     with service._settings_lock:
-        old = service.config
-        combined = {**old.payload(), **body}
-        config = old
-        if cloud:
-            config = service.settings.section(combined, declared_roots, old, "cloud")
-        if qb:
-            config = service.settings.section(combined, declared_roots, config, "qbittorrent")
-            if section == "qbittorrent" and config.qbittorrent_address:
-                if not config.qbittorrent_save_path:
-                    raise UserValueError("errors.downloadRpc.directory")
-                if not config.qbittorrent_media_root:
-                    raise UserValueError("labels.downloadsQbittorrent.mediaRootMissing")
+        _same_channel(service, key, body)
+        original = service.config
+        keys = ("cloud", "qbittorrent") if cloud and qb else (key,)
+        before = {name: _channel_key(service, name) for name in keys}
+        config = _settings_change(service, body, declared_roots, section, cloud, qb)
+    # 带有网络等待的检查放在锁外。返回时只合并其他卡片上的更新。
+    address = config.clouddrive_address if cloud else ""
+    info = public_info(address) if address else None
+    with service._settings_lock:
+        if any(_channel_key(service, name) != revision for name, revision in before.items()):
+            raise UserValueError("api.downloads.settingsChanged", status_code=409)
+        if service.config is not original:
+            config = _settings_change(service, body, declared_roots, section, cloud, qb)
         updates = {}
         if cloud:
             updates["clouddrive2"] = _cloud_credentials(service, config, body, info)
@@ -379,7 +449,7 @@ def check_qbittorrent(service: DownloadService, body: dict, declared_roots) -> d
     """检查 qBittorrent 地址、账号与路径映射；只登录读版本，不提交任务。"""
     from .downloads_clouddrive import add_problem
     from .downloads_qbittorrent import check
-    body = body if isinstance(body, dict) else {}
+    _require_channel(service, body)
     config = service.config
     report = {
         "ok": False,
@@ -389,7 +459,9 @@ def check_qbittorrent(service: DownloadService, body: dict, declared_roots) -> d
     }
     try:
         report["address"] = clean_address(report["address"], "qBittorrent")
-        report["save_path"] = str(body.get("qbittorrent_save_path", config.qbittorrent_save_path) or "").strip()
+        path = body.get("qbittorrent_save_path", config.qbittorrent_save_path)
+        if not isinstance(path, str) or path.strip():
+            report["save_path"] = normalise_local_target(path)
         report["media_root"] = str(body.get("qbittorrent_media_root", config.qbittorrent_media_root) or "").strip()
     except UserFacingError as error:
         add_problem(report, Problem.of(error))
@@ -414,7 +486,7 @@ def check_qbittorrent(service: DownloadService, body: dict, declared_roots) -> d
 
 
 def _check_inputs(service: DownloadService, body) -> tuple[dict, str, str]:
-    body = body if isinstance(body, dict) else {}
+    _require_channel(service, body)
     address = clean_address(body["clouddrive_address"] if "clouddrive_address" in body
                             else service.config.clouddrive_address)
     token = str(body.get("token") or "").strip()
@@ -458,13 +530,13 @@ def check_clouddrive(service: DownloadService, body: dict) -> dict:
     报告里的 `address` 与 `suggested_*` 由页面填回表单，不在这里保存。
     """
     from .downloads_clouddrive import answers, check, empty_report
+    _require_channel(service, body)
+    raw_target = body.get("target", service.config.targets.get("115", ""))
+    target = "" if isinstance(raw_target, str) and not raw_target.strip() else normalise_target(raw_target)
     body, address, token = _check_inputs(service, body)
     if body.get("read_public") is True and address and not token:
         code = "labels.downloadsClouddrive.publicNeedsToken" if answers(address) else "labels.downloadsClouddrive.publicUnavailable"
         return empty_report(address, [Problem(code)])
-    raw_target = str(body.get("target") if "target" in body
-                     else service.config.targets.get("115", "")).strip()
-    target = normalise_target(raw_target) if raw_target else ""
     try:
         return check(address, token, target, hints=_hints(service, body))
     except DownloadError as error:
@@ -474,8 +546,13 @@ def check_clouddrive(service: DownloadService, body: dict) -> dict:
 def create_clouddrive_folder(service: DownloadService, body: dict) -> dict:
     """「新建这个目录」：用户点了才在 CloudDrive2 里建，建好后回对这个目录的检查报告。"""
     from .downloads_clouddrive import create_folder
+    _require_channel(service, body)
+    path = normalise_target(body.get("path"))
+    with service._settings_lock:
+        _same_channel(service, "cloud", body)
     body, address, token = _check_inputs(service, body)
-    path = normalise_target(str(body.get("path") or ""))
+    with service._settings_lock:
+        _same_channel(service, "cloud", body)
     try:
         return create_folder(address, token, path, hints=_hints(service, body))
     except DownloadError as error:

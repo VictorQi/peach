@@ -44,7 +44,7 @@ from .content_words import (CLOUD_BLOCKED, CLOUD_DUPLICATE_WORDS, CLOUD_INVALID_
                             CLOUD_STORAGE_FULL, PROMO_NAME)
 from .follow_secrets import CredentialError, CredentialStore
 from .fsutil import atomic_write_text
-from .push_discovery import CloudPathError, CloudPrefix, map_cloud_path, normalise_prefix
+from .push_discovery import CloudPathError, CloudPrefix, map_cloud_path
 from . import interface_text
 from .coded_text import Said, coded, columns, from_error, restored
 from .user_messages import UserFacingError, UserValueError, nested_message
@@ -919,34 +919,43 @@ PIKPAK_CREDENTIAL = "download-pikpak"
 QBITTORRENT_CREDENTIAL = "download-qbittorrent"
 
 
+def _target_path(raw, *, local):
+    if not isinstance(raw, str):
+        return None
+    if module := native_stream.extension():
+        return module.channel_directory(raw, local)
+    if re.search(r"[\x00-\x1f\x7f-\x9f]", raw):
+        return None
+    text = raw.strip().replace("\\", "/")
+    drive = re.match(r"^/?([A-Za-z]:)(.*)$", text) if local else None
+    head, tail = drive.groups() if drive else ("", text)
+    if head and not tail.startswith("/"):
+        return None
+    parts = [part for part in tail.split("/") if part]
+    if not parts or any(part in {".", ".."} or ":" in part or head and part.endswith((".", " ")) for part in parts):
+        return None
+    return head.upper() + "/" + "/".join(parts)
+
+
 def normalise_target(raw: str) -> str:
-    """网盘里的目标目录统一成 `/a/b`。CloudDrive2 与 PikPak 都是 POSIX 口径。"""
-    text = normalise_prefix(raw)
-    if text == "/" or any(part in {".", ".."} for part in text.split("/")):
+    """网盘目标用正斜线表示。不接受设备盘符、根目录或控制字符。"""
+    value = _target_path(raw, local=False)
+    if value is None:
         raise UserValueError("errors.downloads.targetIsRoot")
-    return text
-
-
-def _local_target_path(raw: str) -> PurePosixPath | PureWindowsPath:
-    text = str(raw or "").strip().replace("\\", "/")
-    # 旧版保存过的 Windows 盘符路径可能多了一个前导斜杠。
-    drive_path = re.match(r"^/?([A-Za-z]:)(.*)$", text)
-    if drive_path:
-        drive, tail = drive_path.groups()
-        parts = tuple(part for part in tail.split("/") if part)
-        if (not tail.startswith("/") or not parts
-                or any(part.endswith((".", " ")) or ":" in part or "\0" in part for part in parts)):
-            raise UserValueError("errors.downloads.localTargetInvalid")
-        return PureWindowsPath(drive.upper() + "/", *parts)
-    text = normalise_prefix(text)
-    if text == "/" or "\0" in text or any(part in {".", ".."} for part in text.split("/")):
-        raise UserValueError("errors.downloads.localTargetInvalid")
-    return PurePosixPath(text)
+    return value
 
 
 def normalise_local_target(raw: str) -> str:
-    """本地下载器看到的保存目录，接受 POSIX 或 Windows 盘符路径。"""
-    return _local_target_path(raw).as_posix()
+    """按下载器所在平台保留 POSIX 根或 Windows 盘符，兼容早期带前导斜线的盘符。"""
+    value = _target_path(raw, local=True)
+    if value is None:
+        raise UserValueError("errors.downloads.localTargetInvalid")
+    return value
+
+
+def _local_target_path(raw: str) -> PurePosixPath | PureWindowsPath:
+    value = normalise_local_target(raw)
+    return PurePosixPath(value) if value.startswith("/") else PureWindowsPath(value)
 
 
 def local_target_relative(path: str, root: str) -> PurePosixPath | PureWindowsPath:
@@ -1003,6 +1012,60 @@ def clean_address(raw, label: str = "CloudDrive2") -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def _wait_hours(value):
+    """页面提交整数文本。小数、布尔值和容器都不能静默转换成另一个小时数。"""
+    if type(value) is int:
+        hours = value
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return DEFAULT_WAIT_HOURS
+        if module := native_stream.extension():
+            hours = module.channel_hours(raw, MAX_WAIT_HOURS)
+        elif re.fullmatch(r"[+-]?[0-9]+", raw):
+            digits = raw.lstrip("+-").lstrip("0") or "0"
+            hours = int(digits) if not raw.startswith("-") and len(digits) <= len(str(MAX_WAIT_HOURS)) else 0
+        else:
+            hours = None
+    else:
+        hours = None
+    if hours is None:
+        raise UserValueError("errors.downloads.waitHoursNotNumber")
+    if not 1 <= hours <= MAX_WAIT_HOURS:
+        raise UserValueError("errors.downloads.waitHoursOutOfRange", {"max": MAX_WAIT_HOURS})
+    return hours
+
+
+def _edition_preferences(raw, *, saved):
+    values = [s if isinstance(s, str) else None for s in raw] if isinstance(raw, list) else []
+    if module := native_stream.extension():
+        order = tuple(values[i] for i in module.channel_preferences(values, EDITION_ORDER))
+    else:
+        order = tuple(dict.fromkeys(s for s in values if s in EDITION_ORDER))
+    if not saved and (not isinstance(raw, list) or len(order) != len(raw)):
+        raise UserValueError("errors.downloads.invalidEditionPreferences")
+    return order
+
+
+def _cloud_targets(raw, *, saved):
+    from .media_sources import SOURCE_REGISTRY
+    if not isinstance(raw, dict):
+        if not saved:
+            raise UserValueError("api.downloads.settingsNotObject")
+        return {}, (Problem("labels.downloads.settingsInvalid"),)
+    targets, problems = {}, []
+    for key in (source.id for source in SOURCE_REGISTRY if source.cloud):
+        value = raw.get(key, "")
+        if isinstance(value, str) and not value.strip():
+            continue
+        try:
+            targets[key] = normalise_target(value)
+        except UserFacingError as error:
+            if not saved:
+                raise
+            problems.append(Problem.of(error))
+    return targets, tuple(problems)
+
 class DownloadSettings:
     """地址、目标目录与等待上限的落点。本机偏好，不是账本真相，也不是凭据。"""
 
@@ -1030,13 +1093,7 @@ class DownloadSettings:
             return DownloadConfig(problems=(Problem("labels.downloads.settingsInvalid"),))
 
     def _parse(self, body: dict, *, declared_roots, saved: bool = False) -> DownloadConfig:
-        from .media_sources import SOURCE_REGISTRY
-        targets = {}
-        raw_targets = body.get("targets") if isinstance(body.get("targets"), dict) else {}
-        for key in (source.id for source in SOURCE_REGISTRY if source.cloud):
-            value = str(raw_targets.get(key) or "").strip()
-            if value:
-                targets[key] = normalise_target(value)
+        targets, problems = _cloud_targets(body.get("targets", {}), saved=saved)
         root = str(body.get("pikpak_root") or "").strip()
         if root and declared_roots is not None:
             known = {str(item).casefold(): str(item) for item in declared_roots.get("pikpak", ())}
@@ -1047,24 +1104,20 @@ class DownloadSettings:
                                      {"root": root, "known": list(known.values())})
             root = known[root.casefold()]
         try:
-            hours = int(body.get("wait_hours") or DEFAULT_WAIT_HOURS)
-        except (TypeError, ValueError) as error:
-            raise UserValueError("errors.downloads.waitHoursNotNumber") from error
-        if not 1 <= hours <= MAX_WAIT_HOURS:
-            raise UserValueError("errors.downloads.waitHoursOutOfRange", {"max": MAX_WAIT_HOURS})
-        problems = ()
+            hours = _wait_hours(body.get("wait_hours", DEFAULT_WAIT_HOURS))
+        except UserFacingError as error:
+            if not saved:
+                raise
+            problems += (Problem.of(error),)
+            hours = DEFAULT_WAIT_HOURS
         try:
             address = clean_address(body.get("clouddrive_address"))
         except ValueError as error:
             if not saved:
                 raise
             address = str(body.get("clouddrive_address") or "").strip()
-            problems = (Problem.of(error) if isinstance(error, UserFacingError) else str(error),)
-        raw_order = body.get("edition_preferences", [])
-        order = tuple(dict.fromkeys(key for key in raw_order if key in EDITION_ORDER)) \
-            if isinstance(raw_order, list) else ()
-        if not saved and (not isinstance(raw_order, list) or len(order) != len(raw_order)):
-            raise UserValueError("errors.downloads.invalidEditionPreferences")
+            problems += (Problem.of(error) if isinstance(error, UserFacingError) else str(error),)
+        order = _edition_preferences(body.get("edition_preferences", []), saved=saved)
         qb_values, problems = self._qbittorrent(body, declared_roots=declared_roots,
                                                 saved=saved, problems=problems)
         return DownloadConfig(address, targets, root, hours, problems, edition_preferences=order,
@@ -1086,8 +1139,13 @@ class DownloadSettings:
             address = str(body.get("qbittorrent_address") or "").strip()
             problems += (Problem.of(error) if isinstance(error, UserFacingError) else str(error),)
         save_path = ""
-        raw_save_path = str(body.get("qbittorrent_save_path") or "").strip()
-        if raw_save_path:
+        raw_save_path = body.get("qbittorrent_save_path", "")
+        if not isinstance(raw_save_path, str):
+            if not saved:
+                raise UserValueError("errors.downloads.localTargetInvalid")
+            problems += (Problem("errors.downloads.localTargetInvalid"),)
+            raw_save_path = ""
+        if raw_save_path.strip():
             try:
                 save_path = normalise_local_target(raw_save_path)
             except ValueError as error:

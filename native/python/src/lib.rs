@@ -41,6 +41,7 @@ mod sidecar;
 mod stats;
 mod subscriptions;
 mod tags;
+mod targets;
 mod taste;
 mod timeline;
 mod upgrade;
@@ -953,6 +954,12 @@ mod _peach_native {
     use super::tags::follow_item_labels;
     #[pymodule_export]
     use super::tags::follow_roster;
+    #[pymodule_export]
+    use super::targets::channel_directory;
+    #[pymodule_export]
+    use super::targets::channel_hours;
+    #[pymodule_export]
+    use super::targets::channel_preferences;
     #[pymodule_export]
     use super::taste::taste_dashboard;
     #[pymodule_export]

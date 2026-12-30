@@ -61,8 +61,15 @@ export function normaliseCloudPrefix(raw: string) {
   return '/' + raw.trim().replaceAll('\\', '/').split('/').filter(Boolean).join('/');
 }
 
-export function invalidDownloadPath(raw: string) {
+export function invalidDownloadPath(raw: string, local = false) {
   if (!raw.trim()) return false;
-  const path = normaliseCloudPrefix(raw);
-  return path === '/' || path.split('/').some(part => part === '.' || part === '..');
+  if (Array.from(raw).some(ch => {
+    const code = ch.charCodeAt(0);
+    return code < 32 || (code >= 127 && code <= 159);
+  })) return true;
+  const value = raw.trim().replaceAll('\\', '/');
+  const drive = local && /^\/?[a-z]:\//i.test(value);
+  const path = normaliseCloudPrefix(drive ? value.replace(/^\/?[a-z]:/i, '') : value);
+  return path === '/' || path.split('/').some(part =>
+    part === '.' || part === '..' || part.includes(':') || (drive && /[. ]$/.test(part)));
 }

@@ -200,6 +200,7 @@ export interface DownloadSettingsState {
   local_roots: { root: string; label: string }[];
   /** 本地 qBittorrent 设置；密码只报存没存过。 */
   local_client_detection?: boolean;
+  channel_keys?: Partial<Record<'cloud' | 'qbittorrent' | 'transmission' | 'aria2', string>>;
   local_clients?: Partial<Record<'transmission' | 'aria2', DownloadSettingsState['qbittorrent']>>;
   qbittorrent: {
     address: string; save_path: string; media_root: string; username: string; password_set: boolean;

@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'download-settings' ? '/settings/downloads'
   : action === 'download-tasks' ? '/jav?tab=wants'
   : action === 'index-search' ? '/settings/subscriptions'
   : action === 'feed-new' ? '/performers/Lake%20Studio'
@@ -113,6 +114,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'download-settings') {
+    await verifyChannelSettings();
   } else if (action === 'download-tasks') {
     await verifyDownloadTasks();
   } else if (action === 'index-search') {
@@ -530,6 +533,75 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifyChannelSettings() {
+  const origin = new URL(page.url()).origin;
+  const path = '/api/configuration/downloads';
+  const submit = (suffix:string,data:Record<string,unknown>) =>
+    page.request.post(origin+path+suffix,{headers:{Origin:origin},data});
+  const saved = async (suffix:string) => {
+    const response = await page.request.get(origin+path+suffix);
+    assert.equal(response.status(),200);
+    return response.json();
+  };
+  const click = async (form:ReturnType<typeof page.locator>, name:string, suffix:string) => {
+    const [reply] = await Promise.all([
+      page.waitForResponse(r=>new URL(r.url()).pathname===path+suffix && r.request().method()==='POST'),
+      form.getByRole('button',{name,exact:true}).click(),
+    ]);
+    assert.equal(reply.status(),200);
+    return reply.json();
+  };
+  const legacy = await submit('',{wait_hours:36});
+  assert.equal(legacy.status(),200);
+  assert.equal((await legacy.json()).config.wait_hours,36);
+  await page.reload();
+  const cloud = page.locator('form').filter({has:page.locator('[data-settings-field="hours"]')}).first();
+  const local = page.locator('form').filter({has:page.locator('[data-settings-field="savePath"]')}).first();
+  const address = cloud.getByRole('textbox',{name:'CloudDrive2 地址',exact:true});
+  await address.waitFor();
+  assert.equal((await saved('/clouddrive/local')).address,'http://127.0.0.1:64012');
+  await page.waitForFunction(() => Array.from(document.querySelectorAll<HTMLInputElement>('[data-settings-field="address"] input'))
+    .some(field => field.value === 'http://127.0.0.1:64012'));
+  assert.equal(await address.inputValue(),'http://127.0.0.1:64012');
+  const token = cloud.getByRole('textbox',{name:'CloudDrive2 API 令牌',exact:true});
+  await token.fill('offline-ui-sample');
+  const checked = await click(cloud,'检查连接','/check');
+  assert.equal(checked.suggested_target.exists,false);
+  const next = await click(cloud,'新建这个目录','/folder');
+  assert.equal(next.folder.path,'/Library/Incoming');
+  const hours = cloud.getByRole('textbox',{name:'等待上限（小时）',exact:true});
+  await hours.fill('48');
+  await hours.press('Tab');
+  const update = page.waitForRequest(r=>new URL(r.url()).pathname===path+'/cloud/save');
+  const setting = await click(cloud,'保存配置','/cloud/save');
+  assert.match((await update).postDataJSON().channel_key,/^[a-f0-9]{64}$/);
+  assert.equal(setting.config.targets['115'],'/Library/Incoming');
+  assert.equal(setting.config.wait_hours,48);
+  assert.equal(JSON.stringify(setting).includes('offline-ui-sample'),false);
+  await page.waitForFunction(()=>document.querySelector<HTMLInputElement>('[data-settings-field="token"] input')?.value==='');
+  await page.screenshot({path:join(artifacts,'channel-cloud.png')});
+  assert.equal((await saved('/check')).ok,true);
+  const client = await click(local,'检查连接','/qbittorrent/check');
+  assert.equal(client.ok,true);
+  assert.equal(client.save_path,'B:/Movies');
+  const apply = page.waitForRequest(r=>new URL(r.url()).pathname===path+'/local/qbittorrent/save');
+  const result = await click(local,'保存配置','/local/qbittorrent/save');
+  assert.equal((await apply).postDataJSON().channel_key,setting.channel_keys.qbittorrent);
+  assert.equal(result.channel_keys.cloud,setting.channel_keys.cloud);
+  assert.notEqual(result.channel_keys.qbittorrent,setting.channel_keys.qbittorrent);
+  assert.equal(result.qbittorrent.save_path,'B:/Movies');
+  assert.equal(result.config.wait_hours,48);
+  await page.screenshot({path:join(artifacts,'channel-local.png')});
+  assert.equal((await saved('/qbittorrent/check')).save_path,'B:/Movies');
+  const latest = await submit('',{wait_hours:72});
+  assert.equal(latest.status(),200);
+  const old=await submit('/cloud/save',{wait_hours:24,channel_key:setting.channel_keys.cloud});
+  assert.equal(old.status(),409);
+  await page.reload();
+  await hours.waitFor();
+  assert.equal((await hours.inputValue()).replace(/\D/g,''),'72');
 }
 
 async function verifyDownloadTasks() {

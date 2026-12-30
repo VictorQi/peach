@@ -55,10 +55,12 @@ def configure_rpc(service, roots, key, action, body):
         secret = profile.get("password", "")
         if body.get("clear_password") is True:
             secret = ""
-        save_path = str(body.get("save_path") or "")
+        save_path = body.get("save_path", "")
+        if not isinstance(save_path, str):
+            raise UserValueError("errors.downloads.localTargetInvalid")
         config = {"address": address, "username": username,
                   "password": str(body.get("password") or secret),
-                  "save_path": normalise_local_target(save_path) if save_path and action == "save" else save_path,
+                  "save_path": normalise_local_target(save_path) if save_path.strip() else "",
                   "media_root": str(body.get("media_root") or "")}
         if address and action == "save":
             known = {str(r).casefold(): str(r) for r in roots.get("local", ())}

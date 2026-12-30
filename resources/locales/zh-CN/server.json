@@ -1387,6 +1387,7 @@
       "missingTaskId": "缺少任务编号",
       "settingsNotObject": "设置必须是一个对象",
       "writableDeviceOnly": "云下载只在允许修改数据库的设备上可用",
+      "settingsChanged": "下载设置已经更改，请刷新页面后再保存。",
       "browserLoginDisabled": "浏览器登录没有启用"
     },
     "javDiscovery": {

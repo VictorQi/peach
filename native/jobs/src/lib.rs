@@ -3,6 +3,7 @@
 
 pub mod downloads;
 pub mod schedule;
+pub mod targets;
 
 use std::collections::{BTreeMap, HashSet};
 
