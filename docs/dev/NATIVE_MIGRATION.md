@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:02ad48fd42af -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:1395e083724f -->
 
 # Peach Native migration matrix
 
@@ -39,7 +39,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `avatarpick` | Review and choose portraits and aliases | 5 / 0 | scrape | Original UI verified |
 | 5 | `review` | Review evidence, relationships and historical repairs | 16 / 2 | avatarpick | Original UI verified |
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
-| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Followed posts, authors and source settings verified in the original UI (28/34) |
+| 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Followed posts, source management and scheduled checks verified in the original UI (33/34) |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Pending analysis |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Pending analysis |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
@@ -317,3 +317,9 @@ The page submits the file revision with each operation. Stale edits and removals
 Closing an item or leaving an immersive player cell aborts pending plan requests for that session. The original player still calls `POST /api/stream-cancel` to release media processes. Other sessions continue playing. `GET /api/stream-plan` returns 410 for cancellation during a probe and 503 for unavailable transcoding. A new session can probe the same source and play it again.
 
 `test_native_playback` waits for the original player to register a real probe in an isolated service, closes the player and checks cleanup and reopening. `test_fastapi_api` covers cancellation during each probe stage. Rust still executes local media jobs. Python owns registration, cancellation and HTTP status codes. The UI and service can be rolled back together without changes to media, ledger or job formats.
+
+## Check followed sources and adjust the schedule
+
+`GET` and `POST /api/follow/check` show progress and check selected or due sources. `GET` and `POST /api/follow/schedule` read and update the switch and interval. `POST /api/follow/schedule/run` starts a check. Rust compares sources against the same instant, validates the interval and computes retry delays. Changing the interval preserves the switch. A failed save leaves the old settings in effect.
+
+An explicit selection must be valid. The database returns only the selected sources. Replacing the interval or toggling the scheduler invalidates callbacks queued by the previous timer. Recovery intersects the original plan with the current request. Each write checks the source and its state again, so late results cannot reach a disabled, removed or replaced source. `test_native_follow_cycle` covers manual checks in the original UI, due times, cancellation, restart and failed writes. Python retains task control, site requests, transactions, timers and file writes. Restore the previous service, extension and page together to roll back. Existing task records and saved switches remain in place.

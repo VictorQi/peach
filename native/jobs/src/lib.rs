@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! Task state changes for the original task_run ledger and control receipts.
 
+pub mod schedule;
+
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]

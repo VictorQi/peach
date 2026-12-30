@@ -26,7 +26,7 @@ from typing import NamedTuple
 from . import avatar_face, follow_assets, follow_creators, follow_providers, interface_text, native_stream, wants
 from .follow import FollowSourceError
 from .follow_faces import annotate_group
-from .follow_check import plan_check, run_check
+from .follow_check import plan_check, run_check, source_version
 from .follow_scheduler import CHECK_WAIT_SECONDS
 from .follow_covers import fanbox_video_indexes
 from .web_settings import follow_initial_days
@@ -2505,6 +2505,38 @@ def w_follow_save(contract, body) -> dict:
     return result
 
 
+def _check_scope(body):
+    """只有完全未指定来源时，才允许全量检查。"""
+    for field in ('background', 'older', 'automatic', 'backfill_all', 'rewind'):
+        if field in body and type(body[field]) is not bool:
+            raise UserValueError('api.follow.invalidCheckSelection')
+    if 'source' in body and 'sources' in body:
+        raise UserValueError('api.follow.invalidCheckSelection')
+    ids = [body['source']] if 'source' in body else body.get('sources')
+    if 'source' not in body and 'sources' not in body and 'source_keys' not in body:
+        return None
+    if not isinstance(ids, list) or not all(type(value) is int and 0 < value < 2**63 for value in ids):
+        raise UserValueError('api.follow.invalidCheckSelection')
+    if 'source_keys' in body:
+        keys = body['source_keys']
+        if not isinstance(keys, dict) or set(keys) != {str(source) for source in ids} or not all(
+                isinstance(key, str) and len(key) == 64 for key in keys.values()):
+            raise UserValueError('api.follow.invalidCheckSelection')
+    return set(ids)
+
+
+def _resumed_sources(body, previous):
+    requested = _check_scope(body)
+    if 'source_versions' in previous and not isinstance(previous['source_versions'], dict):
+        raise UserValueError('api.follow.invalidCheckSelection')
+    if 'source_ids' not in previous:
+        return requested
+    original = previous['source_ids']
+    if not isinstance(original, list) or not all(type(key) is int and 0 < key < 2**63 for key in original):
+        raise UserValueError('api.follow.invalidCheckSelection')
+    return set(original) if requested is None else requested.intersection(original)
+
+
 def w_follow_check(contract, body) -> dict:
     """显式检查更新。这是唯一会向站点发请求的端点。
 
@@ -2517,9 +2549,9 @@ def w_follow_check(contract, body) -> dict:
     1 页。连接器新学到一个字段（图片宽高、封面）之后，已经入库的旧行要靠这一组参数
     重走一遍才补得上，做法见 `docs/zh-CN/dev/FOLLOWS.md`「从哪些来源读更新」。
     """
-    if "sources" in body and (not isinstance(body["sources"], list)
-            or not body["sources"] or not all(type(value) is int for value in body["sources"])):
-        raise ValueError("sources must be a nonempty list of source ids")
+    # 内部可以只结算待建档的作者。页面明确选择时须有至少一个来源。
+    if _check_scope(body) == set():
+        raise UserValueError('api.follow.invalidCheckSelection')
     if (body.get("backfill_all") or body.get("rewind")) and not body.get("older"):
         # 不带 `older` 时这两个参数什么都不做，默默跑成一轮常规检查只会让人以为重抓过了。
         raise ValueError("backfill_all and rewind only apply together with older")
@@ -2541,7 +2573,8 @@ def w_follow_check(contract, body) -> dict:
     # 轮询撞上在跑的那一轮记成跳过，手动撞上外部占用则由 API 回 409。
     started = contract.follow_job.start(work, restart=True,
         trigger="scheduled" if body.get("automatic") else "manual",
-        recovery={**{key: body[key] for key in ('source', 'sources', 'older', 'backfill_all', 'rewind', 'automatic') if key in body},
+        recovery={**{key: body[key] for key in (
+            'source', 'sources', 'source_keys', 'older', 'backfill_all', 'rewind', 'automatic') if key in body},
                   'background': True},
         initial={"ok": True, "checked": 0, "total": 0, "results": [],
                  "request_id": request_id, "older": bool(body.get("older")), "current": None})
@@ -2581,13 +2614,35 @@ def q_follow_check(contract, _args) -> dict:
     return contract.follow_job.snapshot() or {"ok": True, "status": "idle"}
 
 
-def _check_writer(contract):
-    """给 `follow_check` 用的写事务工厂：每次写一条来源各自提交。"""
+class _CheckSourceChanged(Exception):
+    """这条来源已被关闭、移除或替换，写入不能转交给新来源。"""
+
+
+def _check_current_source(connection, row):
+    if connection.execute(
+            "SELECT 1 FROM follow_source WHERE id=? AND enabled=1 AND provider=? AND ref=? AND created_at=?",
+            (row['id'], row['provider'], row['ref'], row['created_at'])).fetchone() is None:
+        raise _CheckSourceChanged()
+
+
+def _check_writer(session, row):
+    """逐次提交前核对计划中的来源，已提交的页保持不变。"""
     @contextlib.contextmanager
     def writer():
-        with contract.database.write_transaction() as connection:
-            yield _store(contract, connection)
+        if session.job_id and not session.contract.follow_job.update(session.job_id):
+            raise UserInterruptedError("errors.webFollow.checkStopped")
+        with session.contract.database.write_transaction() as connection:
+            _check_current_source(connection, row)
+            yield _store(session.contract, connection)
     return writer
+
+
+def _check_profile(session, row, writer):
+    if row['provider'] != 'f95zone' or (session.cooldown and session.cooldown.cooling(row['provider'])):
+        return
+    with session.contract.database.read_connection() as connection:
+        _check_current_source(connection, row)
+    _backfill_profile_links(row, session.credentials, writer)
 
 
 def _backfill_profile_links(row, credentials, writer) -> None:
@@ -2655,9 +2710,10 @@ class _FollowCheckSession:
     def __init__(self, contract, body, job_id, previous, rows, credentials):
         self.contract, self.body, self.job_id = contract, body, job_id
         self.rows, self.credentials = rows, credentials
-        self.results = list(previous.get('results') or [])
-        self.pages = dict(previous.get('backfill_pages') or {})
-        self.writer = _check_writer(contract)
+        valid = {row['id'] for row in rows}
+        self.results = [result for result in previous.get('results') or [] if result.get('source') in valid]
+        pages = previous.get('backfill_pages') or {}
+        self.pages = {str(key): pages[str(key)] for key in valid if str(key) in pages}
         self.initial_days = follow_initial_days(contract.database)
         self.cooldown = getattr(contract, 'follow_media_resolver', None)
         #: 站点限流冷却中、这一轮没问的来源数。它们不进结果：没问就谈不上成败，
@@ -2686,16 +2742,20 @@ class _FollowCheckSession:
         current = {'source': row['id'], 'label': author_display_name(row),
                    'provider': PROVIDER_LABELS.get(row['provider'], row['provider'])}
         def progress(**fields):
-            if self.job_id:
-                self.contract.follow_job.update(self.job_id, total=len(self.rows), checked=len(self.results),
-                    results=self.results.copy(), current={**current, **fields})
+            if self.job_id and not self.contract.follow_job.update(
+                    self.job_id, total=len(self.rows), checked=len(self.results),
+                    results=self.results.copy(), current={**current, **fields}):
+                raise UserInterruptedError("errors.webFollow.checkStopped")
         progress(attempt=1, max_attempts=5, retry_in=0)
-        _backfill_profile_links(row, self.credentials, self.writer)
+        writer = _check_writer(self, row)
+        _check_profile(self, row, writer)
         older = bool(self.body.get('older'))
         for round_index in range(501):
             if self.job_id and self.contract.follow_job.snapshot() is None:
                 raise UserInterruptedError("errors.webFollow.checkStopped")
-            result = _check_payload(run_check(row, credentials=self.credentials, writer=self.writer,
+            with self.contract.database.read_connection() as connection:
+                _check_current_source(connection, row)
+            result = _check_payload(run_check(row, credentials=self.credentials, writer=writer,
                 connector_factory=build_connector, older=older, progress=progress,
                 initial_days=self.initial_days, cooldown=self.cooldown))
             more = (older and self.body.get('backfill_all') and result.get('ok')
@@ -2712,8 +2772,7 @@ class _FollowCheckSession:
 
 def _run_follow_check(contract, body, job_id=None) -> dict:
     previous = (contract.follow_job.snapshot() or {}) if job_id else {}
-    requested = body.get("source")
-    source_id = requested if isinstance(requested, int) else None
+    requested = _resumed_sources(body, previous)
     # 往回抓一页。这是**显式的、一次一页**的动作：常规检查永远只看第一页，
     # 因为追更关心的是增量；但那也意味着每个来源只有第一页那点内容
     # （rule34video 的作者页一页 24 条，实际 61 页）。用户点一次，往前挪一页。
@@ -2726,28 +2785,30 @@ def _run_follow_check(contract, body, job_id=None) -> dict:
     # 定时那一跳只查到期的来源，久没更新的按档放慢（ADR-0134）；点名的、往回翻的、
     # 手动「检查全部」和续跑冻结下来的那一批都不按到期筛。
     scheduled = None
-    if (body.get("automatic") and source_id is None and "sources" not in body and not older
-            and 'source_ids' not in previous):
+    if body.get("automatic") and requested is None and not older:
         scheduler = getattr(contract, "follow_scheduler", None)
         scheduled = timedelta(minutes=scheduler.config.interval_minutes if scheduler else 60)
     with contract.database.read_connection() as connection:
         rows = plan_check(_store(contract, connection), credentials,
-                          source_id=source_id, older=older,
+                          source_ids=requested, older=older,
+                          source_versions=previous.get('source_versions', body.get('source_keys')),
                           backfill_providers=_BACKFILL_PROVIDERS, scheduled=scheduled)
-    if "sources" in body:
-        rows = [row for row in rows if row["id"] in body["sources"]]
-    if 'source_ids' in previous:
-        rows = [row for row in rows if row['id'] in previous['source_ids']]
     session = _FollowCheckSession(contract, body, job_id, previous, rows, credentials)
     completed = {row['source'] for row in session.results if row.get('ok')}
     if rewind and older:
         for row in rows:
             row["backfill_page"] = session.pages.get(str(row['id']), 0)
-    session.checkpoint(source_ids=[row['id'] for row in rows])
+    session.checkpoint(source_ids=[row['id'] for row in rows],
+                       source_versions={str(row['id']): source_version(row) for row in rows},
+                       results=session.results.copy(), backfill_pages=dict(session.pages),
+                       checked=len(session.results), total=len(rows))
     for row in rows:
         if row['id'] in completed:
             continue
-        session.check(row)
+        try:
+            session.check(row)
+        except _CheckSourceChanged:
+            session.remember(row, {'deferred': True}, finished=True)
     # 还没建档的关注作者交给建档后继（ADR-0096）。后继由结果声明、调度端统一派
     # （ADR-0040）；这里判不出来只是这一轮不派，检查本身的结论不受影响。
     try:
@@ -2756,7 +2817,8 @@ def _run_follow_check(contract, body, job_id=None) -> dict:
     except sqlite3.Error:
         followups = []
     return {"ok": True, "checked": len(session.results), "results": session.results,
-            "deferred": session.deferred, "followups": followups}
+            "deferred": session.deferred, "followups": followups,
+            **({'idle': True} if body.get('automatic') and not session.results else {})}
 
 
 def q_follow_schedule(contract, _args) -> dict:
@@ -2771,10 +2833,7 @@ def w_follow_schedule(contract, body) -> dict:
     scheduler = contract.follow_scheduler
     if scheduler is None:
         raise ValueError("automatic follow updates are unavailable")
-    return scheduler.update(
-        enabled=body.get("enabled", True),
-        interval_minutes=body.get("interval_minutes", 60),
-    )
+    return scheduler.update(**{key: body[key] for key in ('enabled', 'interval_minutes') if key in body})
 
 
 def w_follow_schedule_run(contract, _body) -> dict:

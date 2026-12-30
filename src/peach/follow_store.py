@@ -475,12 +475,20 @@ class FollowStore:
         if outcome != 'ok' and (enabled is not None or guard is not None):
             raise UserValueError('api.follow.sourceMissing')
 
-    def sources(self, *, enabled_only: bool = False) -> tuple[sqlite3.Row, ...]:
-        clause = " WHERE enabled=1" if enabled_only else ""
+    def sources(self, *, enabled_only: bool = False, source_ids: Iterable[int] | None = None) -> tuple[sqlite3.Row, ...]:
+        filters = ["s.enabled=1"] if enabled_only else []
+        params = ()
+        if source_ids is not None:
+            selected = sorted(set(source_ids))
+            if not selected:
+                return ()
+            filters.append("s.id IN (SELECT value FROM json_each(?))")
+            params = (json.dumps(selected),)
+        clause = " WHERE " + " AND ".join(filters) if filters else ""
         return tuple(self._connect().execute(
             "SELECT s.*, e.canonical_name AS entity_name FROM follow_source s"
             " LEFT JOIN entity e ON e.id=s.entity_id" + clause +
-            " ORDER BY s.provider, s.ref"
+            " ORDER BY s.provider, s.ref", params
         ).fetchall())
 
     def creator_aliases(self, entity_id: int | None) -> tuple[str, ...]:

@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'follow-cycle' ? '/subscriptions?tab=list'
   : action === 'follow-fields' ? '/settings/subscriptions'
   : action === 'follow-register' ? '/follow-manage?tab=add'
   : action === 'follow-binding' ? '/subscriptions?tab=add'
@@ -106,6 +107,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'follow-cycle') {
+    await verifyFollowChecks();
   } else if (action === 'follow-fields') {
     await verifySourceFields();
   } else if (action === 'follow-register') {
@@ -509,6 +512,81 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifyFollowChecks() {
+  const origin=new URL(page.url()).origin;
+  const post=(url:string)=>page.waitForResponse(r=>new URL(r.url()).pathname===url&&r.request().method()==='POST');
+  const get=async(url:string)=>{
+    const response=await page.request.get(origin+url);
+    assert.equal(response.status(),200);
+    return response.json();
+  };
+  const first=page.locator('#follow-source-list').getByRole('button',{name:'检查 Lake Studio 的更新',exact:true}).first();
+  await first.waitFor();
+  const manual=post('/api/follow/check');
+  await first.click();
+  const started=await manual;
+  const body=started.request().postDataJSON();
+  const selected=(await get('/api/follow?summary=1')).sources.find((row:{id:number})=>row.id===1);
+  assert.match(selected.source_key,/^[a-f0-9]{64}$/);
+  assert.deepEqual(body,{sources:[1],source_keys:{'1':selected.source_key},background:true});
+  const check=await started.json();
+  const finish=async (job:string)=>{
+    const deadline=Date.now()+10000;
+    do {
+      const info=await get('/api/follow/check');
+      if (info.job_id===job && info.status==='complete') return info;
+      if (info.job_id===job && info.status==='failed') throw new Error('source check did not complete');
+      await new Promise(resolve=>setTimeout(resolve,80));
+    }while(Date.now()<deadline);
+    throw new Error('check failed to settle');
+  };
+  const answer=await finish(check.job_id);
+  assert.equal(answer.checked,1);
+  assert.deepEqual(answer.results.map((r:{source:number})=>r.source),[1]);
+  await page.screenshot({path:join(artifacts,'follow-manual.png')});
+  await page.goto(origin+'/settings/subscriptions');
+  const wrap=page.locator('#followScheduleSetting');
+  const minutes=wrap.locator('input[aria-label="自动检查间隔"]');
+  await minutes.waitFor();
+  const save=post('/api/follow/schedule');
+  await minutes.fill('120');
+  await minutes.press('Enter');
+  const result=await(await save).json();
+  assert.equal(result.enabled,true);
+  assert.equal(result.interval_minutes,120);
+  const run=await page.request.post(origin+'/api/follow/schedule/run',{headers:{Origin:origin},data:{}});
+  assert.equal(run.status(),200);
+  const scheduled=await run.json();
+  assert.equal(scheduled.running,true);
+  const deadline=Date.now()+10000;
+  let latest=await get('/api/follow/schedule');
+  while(latest.running && Date.now()<deadline){
+    await new Promise(resolve=>setTimeout(resolve,80));
+    latest=await get('/api/follow/schedule');
+  }
+  assert.equal(latest.running,false);
+  assert.equal(latest.last_checked,1);
+  assert.equal(latest.last_added,0);
+  const automatic=await get('/api/follow/check');
+  assert.notEqual(automatic.job_id,check.job_id);
+  assert.deepEqual(automatic.results.map((r:{source:number})=>r.source),[2]);
+  await page.screenshot({path:join(artifacts,'follow-schedule.png')});
+  const off=post('/api/follow/schedule');
+  await wrap.getByRole('switch').press('Space');
+  const stopped=await(await off).json();
+  assert.equal(stopped.enabled,false);
+  assert.equal(stopped.next_run_at,null);
+  const ignored=await page.request.post(origin+'/api/follow/schedule',{headers:{Origin:origin},data:{}});
+  assert.equal(ignored.status(),200);
+  assert.equal((await ignored.json()).enabled,false);
+  const invalid=await page.request.post(origin+'/api/follow/check',{headers:{Origin:origin},data:{source:'1'}});
+  assert.equal(invalid.status(),400);
+  assert.equal((await get('/api/follow/check')).job_id,automatic.job_id);
+  await page.reload();
+  await wrap.getByRole('switch').waitFor();
+  assert.equal((await get('/api/follow/schedule')).enabled,false);
 }
 
 async function verifySourceFields() {

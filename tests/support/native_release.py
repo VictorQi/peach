@@ -130,6 +130,18 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def install_cycle(_port):
+    from peach import web_follow
+    from peach.follow_sources import SourceFetch
+    class Fixture:
+        def fetch(self,ref,**kwargs):
+            if ref not in ('cycle0','cycle1') or kwargs.get('page')!=0:
+                raise AssertionError('unexpected selection')
+            return SourceFetch(provider='iwara',ref=ref,request_url='https://example.invalid/sample',
+                              semantics='work',not_modified=True)
+    web_follow.build_connector=lambda *args,**kwargs:Fixture()
+
+
 def install_authors(_port):
     from peach import web_follow
     web_follow.tag_suggestions = lambda *_a, **_kw: ()
