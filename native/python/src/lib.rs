@@ -7,6 +7,7 @@ mod credentials;
 mod detail;
 mod directory;
 mod dmm;
+mod downloads;
 mod edit;
 mod entity;
 mod feed_new;
@@ -478,6 +479,16 @@ mod _peach_native {
     use super::dmm::dmm_listed;
     #[pymodule_export]
     use super::dmm::dmm_portraits;
+    #[pymodule_export]
+    use super::downloads::download_cancel;
+    #[pymodule_export]
+    use super::downloads::download_filename;
+    #[pymodule_export]
+    use super::downloads::download_retry;
+    #[pymodule_export]
+    use super::downloads::download_submission;
+    #[pymodule_export]
+    use super::downloads::download_tasks;
     #[pymodule_export]
     use super::edit::edit_command;
     #[pymodule_export]

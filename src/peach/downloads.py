@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import re
@@ -37,6 +38,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Callable, Mapping, Protocol
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from . import native_stream
 from .catalog_vocabulary import EDITION_ORDER
 from .content_words import (CLOUD_BLOCKED, CLOUD_DUPLICATE_WORDS, CLOUD_INVALID_LINK_WORDS, CLOUD_QUOTA_WORDS,
                             CLOUD_STORAGE_FULL, PROMO_NAME)
@@ -429,6 +431,8 @@ class DownloadTask:
     postprocess_run_id: int | None = None
     postprocessed_at: str | None = None
     postprocess_retries: int = 0
+    attempt_id: int = field(default=0, repr=False, compare=False)
+    restore_generation: int = field(default=0, repr=False, compare=False)
 
     @property
     def postprocess_label_code(self) -> tuple[str, dict]:
@@ -462,8 +466,9 @@ class DownloadTask:
         return interface_text.label(f"server:{self.state_label_code}", self.state)
 
     @classmethod
-    def from_row(cls, row: sqlite3.Row) -> "DownloadTask":
+    def from_row(cls, row: sqlite3.Row, *, generation: int = 0) -> "DownloadTask":
         values = {name: row[name] for name in row.keys()}
+        values["restore_generation"] = generation
         for name in _CODED_COLUMNS:
             values[name] = restored(values.get(name), values.pop(f"{name}_code", None),
                                     values.pop(f"{name}_params", None))
@@ -478,11 +483,12 @@ class DownloadTask:
                 or (SOURCES[self.location].name if self.location in SOURCES else self.provider))
 
     def payload(self, asset: dict | None = None) -> dict:
-        from .catalog_rules import jav_fallback_title, release_code_from_filename, same_release_code
+        from .catalog_rules import jav_fallback_title, same_release_code
+        from .release_codes import download_filename
 
         kind = FAILURE_KINDS.get(self.failure or "")
         codes = {code for name in (self.remote_name, self.display_name, self.title)
-                 if name and (code := release_code_from_filename(name))}
+                 if name and (code := download_filename(name))}
         display_code = self.code or (asset or {}).get("code") or (next(iter(codes)) if len(codes) == 1 else None)
         matched_asset = asset if asset and (not display_code or not asset.get("code")
                                             or same_release_code(display_code, asset["code"])) else {}
@@ -496,6 +502,7 @@ class DownloadTask:
                                   if (title := jav_fallback_title(name, display_code))), "")
         return {
             "id": self.id, "info_hash": self.info_hash, "provider": self.provider,
+            "attempt_key": _attempt_key(self),
             "provider_label": self.provider_label,
             "source_uri": self.source_uri, "display_name": self.display_name,
             "target": self.target, "code": self.code, "title": self.title, "origin": self.origin,
@@ -524,6 +531,42 @@ class DownloadTask:
             "cancellable": self.state in TRACKED_STATES,
             "resubmittable": self.state in RESUBMITTABLE_STATES and not self.blocked_at,
         }
+
+
+_ATTEMPT = """SELECT d.*, coalesce((SELECT s.id FROM download_submission s WHERE s.task_id=d.id
+ AND s.outcome IN ('submitted','adopted_remote','failed','deferred') ORDER BY s.id DESC LIMIT 1),0) AS attempt_id
+ FROM download_task d"""
+
+
+def _attempt_key(task):
+    # 同一行能在同一秒内重新提交。提交历史里只计实际发起过的批次。
+    stamp = (task.id, task.info_hash, task.provider, task.target, task.submitted_at, task.attempt_id,
+             task.postprocess_run_id, task.postprocessed_at, task.restore_generation)
+    return hashlib.sha256(json.dumps(stamp).encode()).hexdigest()
+
+
+def _current_attempt(task, expected):
+    if expected is not None and (task is None or _attempt_key(task) != expected):
+        raise UserValueError("errors.downloads.taskChanged", status_code=409)
+
+
+def _submit_decision(task):
+    blocked = bool(task and task.blocked_at)
+    if module := native_stream.extension():
+        return module.download_submission(blocked, task.state if task else None)
+    if blocked:
+        return 'refuse'
+    return 'adopt' if task is not None and task.state not in RESUBMITTABLE_STATES else 'new'
+
+
+def _cancel_decision(task, supported):
+    if module := native_stream.extension():
+        return module.download_cancel(task.state, supported)
+    if task.state not in TRACKED_STATES:
+        return 'finished'
+    if task.state in {SUBMITTED, REMOTE_RUNNING}:
+        return 'remote' if supported else 'unavailable'
+    return 'local'
 
 
 _TASK_COLUMNS = (
@@ -570,26 +613,24 @@ class DownloadStore:
         """
         self._listeners.append(callback)
 
-    def get(self, task_id: int) -> DownloadTask | None:
+    def _attempt(self, where: str, params: tuple) -> DownloadTask | None:
+        generation = self.database.restore_generation
         with self.database.read_connection() as connection:
-            row = connection.execute("SELECT * FROM download_task WHERE id=?", (task_id,)).fetchone()
-        return DownloadTask.from_row(row) if row else None
+            row = connection.execute(_ATTEMPT + " WHERE " + where, params).fetchone()
+        return DownloadTask.from_row(row, generation=generation) if row else None
+
+    def get(self, task_id: int) -> DownloadTask | None:
+        return self._attempt("d.id=?", (task_id,))
 
     def by_hash(self, info_hash: str) -> DownloadTask | None:
-        with self.database.read_connection() as connection:
-            row = connection.execute(
-                "SELECT * FROM download_task WHERE info_hash=?", (info_hash,)).fetchone()
-        return DownloadTask.from_row(row) if row else None
+        return self._attempt("d.info_hash=?", (info_hash,))
 
     def active_by_code(self, code: str) -> DownloadTask | None:
         states = tuple(sorted(RESUBMITTABLE_STATES))
         marks = ",".join("?" for _ in states)
-        with self.database.read_connection() as connection:
-            row = connection.execute(
-                "SELECT * FROM download_task WHERE normalise_code_key(code)=normalise_code_key(?) "
-                f"AND state NOT IN ({marks}) AND blocked_at IS NULL ORDER BY id DESC LIMIT 1",
-                (code, *states)).fetchone()
-        return DownloadTask.from_row(row) if row else None
+        return self._attempt(
+            "normalise_code_key(code)=normalise_code_key(?) "
+            f"AND state NOT IN ({marks}) AND blocked_at IS NULL ORDER BY id DESC LIMIT 1", (code, *states))
 
     def recent(self, limit: int = 100) -> list[DownloadTask]:
         with self.database.read_connection() as connection:
@@ -632,16 +673,43 @@ class DownloadStore:
                 f"SELECT * FROM download_task{where} ORDER BY id DESC LIMIT ? OFFSET ?", (*args, offset)).fetchall()
         return [DownloadTask.from_row(row) for row in rows]
 
+    def window(self, limit, before, page, q, reconciliation):
+        """总数、页码、当前任务和作品来自同一份只读快照。"""
+        generation = self.database.restore_generation
+        with self.database.read_connection() as connection:
+            if not connection.in_transaction:
+                connection.execute('BEGIN')
+            if module := native_stream.extension():
+                total, page, rows = module.download_tasks(connection, q.strip(), reconciliation,
+                    json.dumps(sorted(TRACKED_STATES)), page, limit, before)
+            else:
+                search, values = self._search(q, reconciliation)
+                where = ' WHERE ' + search if search else ''
+                total = connection.execute('SELECT count(*) FROM download_task' + where, values).fetchone()[0]
+                page = min(page, max(1, (total + limit - 1) // limit))
+                if before is not None:
+                    where += (' AND ' if where else ' WHERE ') + 'd.id<?'
+                    values += (before,)
+                rows = connection.execute(_ATTEMPT + where + ' ORDER BY d.id DESC LIMIT ? OFFSET ?',
+                                          (*values, limit + 1, (page - 1) * limit)).fetchall()
+            tasks = [DownloadTask.from_row(row, generation=generation) for row in rows[:limit]]
+            assets = self._display_assets(connection, tasks)
+            return total, page, tasks, len(rows) > limit, assets
+
     def display_assets(self, tasks: list[DownloadTask]) -> dict[int, dict]:
-        """一页任务已绑定作品的只读标题资料。"""
+        with self.database.read_connection() as connection:
+            return self._display_assets(connection, tasks)
+
+    @staticmethod
+    def _display_assets(connection, tasks):
         ids = sorted({task.asset_id for task in tasks if task.asset_id is not None})
         if not ids:
             return {}
-        with self.database.read_connection() as connection:
-            rows = connection.execute(
-                "SELECT id,code,catalog_title,original_title FROM asset "
-                f"WHERE id IN ({','.join('?' for _ in ids)})", ids).fetchall()
+        rows = connection.execute(
+            f"SELECT id,code,catalog_title,original_title FROM asset WHERE id IN ({','.join('?' for _ in ids)})",
+            ids).fetchall()
         return {row["id"]: dict(row) for row in rows}
+
 
     def due(self, now: float) -> list[DownloadTask]:
         # 停滞的任务排了复查时间才算到期；时间为空表示已经不再复查。例外是停滞还没满复查期限、
@@ -706,12 +774,15 @@ class DownloadStore:
     def record_submission(self, *, task: DownloadTask, outcome: str, now: float,
                           failure: str | None = None, detail: str | None = None) -> None:
         with self.database.write_transaction(notify=False) as connection:
-            connection.execute(
+            receipt = connection.execute(
                 "INSERT INTO download_submission(task_id,info_hash,provider,source_uri,target,code,"
                 "origin,outcome,failure,detail,detail_code,detail_params,created_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (task.id or None, task.info_hash, task.provider, task.source_uri, task.target,
                  task.code, task.origin, outcome, failure, detail, *columns(detail), iso(now)))
+            if outcome in ('submitted', 'adopted_remote', 'failed', 'deferred'):
+                task.attempt_id = int(receipt.lastrowid)
+                task.restore_generation = self.database.restore_generation
 
     def submissions(self, task_id: int) -> list[dict]:
         with self.database.read_connection() as connection:
@@ -784,17 +855,24 @@ class DownloadStore:
             "AND run.task_key='download-postprocess' AND run.followup_key='download-postprocess:' || download_task.id",
             (POSTPROCESS_CANCELLED, INGESTED, POSTPROCESS_QUEUED, POSTPROCESS_RUNNING, *params))
 
-    def requeue_postprocess(self, task_id: int) -> bool:
-        """只重排仍处于失败或取消的任务；新的运行由入队事务重新关联。"""
+    def requeue_postprocess(self, task_id: int, *, expected=None) -> bool:
+        """在同一次写入里核对页面看到的批次与可重试状态。"""
         detail = Said("labels.downloads.postprocessRequeued")
+        params = (POSTPROCESS_PENDING, detail, *columns(detail), task_id, INGESTED, *POSTPROCESS_RETRYABLE)
         with self.database.write_transaction(notify=False) as connection:
+            if expected is not None:
+                if not connection.in_transaction:
+                    connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(_ATTEMPT + " WHERE d.id=?", (task_id,)).fetchone()
+                generation = self.database.restore_generation
+                _current_attempt(DownloadTask.from_row(row, generation=generation) if row else None, expected)
+            if module := native_stream.extension():
+                return module.download_retry(connection, params)
             return connection.execute(
                 "UPDATE download_task SET postprocess_state=?,postprocess_detail=?,"
                 "postprocess_detail_code=?,postprocess_detail_params=?,postprocess_retries=0,"
                 "postprocess_run_id=NULL,postprocessed_at=NULL,next_check_at=NULL "
-                "WHERE id=? AND state=? AND postprocess_state IN (?,?)",
-                (POSTPROCESS_PENDING, detail, *columns(detail), task_id, INGESTED,
-                 *POSTPROCESS_RETRYABLE)).rowcount > 0
+                "WHERE id=? AND state=? AND postprocess_state IN (?,?)", params).rowcount > 0
 
     def postprocess(self, task_id: int, state: str, *, detail: str | None = None,
                     run_id: int | None = None, finished: str | None = None) -> None:
@@ -1129,7 +1207,7 @@ class DownloadService:
 
     def submit(self, *, source: str, provider: str, target: str | None = None,
                code: str | None = None, title: str | None = None,
-               origin: str | None = None, dedupe_code: bool = False) -> SubmitResult:
+               origin: str | None = None, dedupe_code: bool = False, expected: str | None = None) -> SubmitResult:
         if not self.available:
             raise UserValueError("errors.downloads.writerOnly")
         magnet = parse_magnet(source)
@@ -1155,11 +1233,13 @@ class DownloadService:
                 self.store.record_submission(task=existing, outcome="adopted", now=now)
                 return SubmitResult("adopted", existing)
             task = self.store.by_hash(magnet.info_hash)
-            if task is not None and task.blocked_at:
+            _current_attempt(task, expected)
+            decision = _submit_decision(task)
+            if decision == 'refuse':
                 self.store.record_submission(task=task, outcome="refused", now=now,
                                              failure="rejected", detail=task.failure_detail)
                 return SubmitResult("refused", task)
-            if task is not None and task.state not in RESUBMITTABLE_STATES:
+            if decision == 'adopt':
                 self.store.record_submission(task=task, outcome="adopted", now=now)
                 return SubmitResult("adopted", task)
             task = self._fresh(task, magnet, provider, folder, code, title, origin, now)
@@ -1279,14 +1359,14 @@ class DownloadService:
 
     # -- 取消与列表
 
-    def cancel(self, task_id: int) -> DownloadTask:
+    def cancel(self, task_id: int, *, expected=None) -> DownloadTask:
         if not self.available:
             raise UserValueError("errors.downloads.writerOnly")
         task = self.store.get(int(task_id))
         if task is None:
             raise UserValueError("errors.downloads.taskNotFound")
         with self._task_lock(task.info_hash):
-            return self._cancel(task.id)
+            return self._cancel(task.id, expected=expected)
 
     def _task_lock(self, info_hash: str):
         with self._task_locks_guard:
@@ -1296,13 +1376,21 @@ class DownloadService:
                 self._task_locks[info_hash] = lock
             return lock
 
-    def _cancel(self, task_id: int) -> DownloadTask:
+    def _cancel(self, task_id: int, *, expected=None) -> DownloadTask:
         task = self.store.get(task_id)
         if task is None:
             raise UserValueError("errors.downloads.taskNotFound")
-        if task.state not in TRACKED_STATES:
-            raise UserValueError("errors.downloads.taskFinished")
+        _current_attempt(task, expected)
+        channel = None
         if task.state in {SUBMITTED, REMOTE_RUNNING}:
+            local = getattr(self.channel_catalog, "local_snapshot", self.channel_snapshot)
+            channel = _channel_by_key(local()["providers"], task.provider)
+        decision = _cancel_decision(task, not channel or channel.get('can_cancel') is not False)
+        if decision == 'unavailable':
+            raise UserValueError("errors.downloads.channelCannotCancel")
+        if decision == 'finished':
+            raise UserValueError("errors.downloads.taskFinished")
+        if decision == 'remote':
             try:
                 self.providers(task.provider).cancel(task)
             except DownloadError as error:
@@ -1318,12 +1406,7 @@ class DownloadService:
     def snapshot(self, limit: int = 100, *, before_id: int | None = None, page: int = 1, q: str = "",
                  reconciliation: bool = False) -> dict:
         limit = max(1, min(int(limit), 500))
-        total = self.store.count(q, reconciliation=reconciliation)
-        page = min(page, max(1, (total + limit - 1) // limit))
-        rows = self.store.page(limit + 1, before_id, offset=(page - 1) * limit, q=q, reconciliation=reconciliation)
-        tasks = rows[:limit]
-        has_more = len(rows) > limit
-        assets = self.store.display_assets(tasks)
+        total, page, tasks, has_more, assets = self.store.window(limit, before_id, page, q, reconciliation)
         catalog = self.channel_snapshot()
         labels = {row["key"]: row["label"] for row in catalog["providers"]}
         uncancellable = {row["key"] for row in catalog["providers"] if row.get("can_cancel") is False}
@@ -1370,9 +1453,11 @@ class DownloadService:
             return self.channel_catalog()
         return {"providers": [self._provider_state(key) for key in PROVIDER_LABELS], "problems": []}
 
-    def retry_postprocess(self, task_id: int) -> DownloadTask:
+    def retry_postprocess(self, task_id: int, *, expected=None) -> DownloadTask:
+        if not self.available:
+            raise UserValueError("errors.downloads.writerOnly")
         task_id = int(task_id)
-        if not self.store.requeue_postprocess(task_id):
+        if not self.store.requeue_postprocess(task_id, expected=expected):
             if self.store.get(task_id) is None:
                 raise UserValueError("errors.downloads.taskNotFound")
             raise UserValueError("errors.downloads.nothingToRetry")
@@ -1778,7 +1863,7 @@ class Landing:
 def submit_offline_download(
     service: DownloadService, *, magnet: str, provider: str, target: str | None = None,
     code: str | None = None, title: str | None = None, origin: str | None = None,
-    dedupe_code: bool = False,
+    dedupe_code: bool = False, expected: str | None = None,
 ) -> dict:
     """把一个磁力交给云下载，各入口共用这条提交路径。
 
@@ -1787,4 +1872,5 @@ def submit_offline_download(
     浏览器添加启用 `dedupe_code`，在提交锁内接管同番号的进行中或已入库任务。
     """
     return service.submit(source=magnet, provider=provider, target=target, code=code,
-                          title=title, origin=origin, dedupe_code=dedupe_code).payload()
+                          title=title, origin=origin, dedupe_code=dedupe_code,
+                          **({'expected': expected} if expected is not None else {})).payload()

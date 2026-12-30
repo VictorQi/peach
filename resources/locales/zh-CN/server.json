@@ -1749,6 +1749,8 @@
       "targetOutsideLibrary": "下载目标目录必须位于所选媒体库内",
       "taskNotFound": "没有这个下载任务",
       "taskFinished": "这个任务已经结束，不能取消",
+      "taskChanged": "下载任务已变化，请刷新后重新选择。",
+      "channelCannotCancel": "这个渠道需要在下载器中取消任务。",
       "cancelFailed": "远端没有取消成功：{{detail}}",
       "nothingToRetry": "这个任务没有失败的后处理可以重试",
       "remoteRejectedNoReason": "远端拒绝了这个任务：远端没有给出原因",

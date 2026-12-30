@@ -262,6 +262,7 @@ export interface PikPakLoginResult {
 
 export interface DownloadTask {
   id: number;
+  attempt_key?: string;
   info_hash: string | null;
   provider: DownloadProviderKey;
   provider_label: string;
