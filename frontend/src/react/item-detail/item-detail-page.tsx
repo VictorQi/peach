@@ -49,7 +49,7 @@ import { MediaCarousel } from '../components/media-carousel';
 import { CatalogPicture } from './catalog-picture';
 import { LibraryAIPanel } from './library-ai-panel';
 import { StageClose } from '../components/modal-frame';
-import { fetchJavDetail, javDetailKey } from '../jav-detail/jav-detail';
+import { type JavDetail, javDetailKey } from '../jav-detail/jav-detail';
 import { busyProps } from '../settings/use-action';
 import { LIBRARY_PROCESSING_URL } from '../library-processing/library-processing';
 import { ExternalPlayback } from './external-playback';
@@ -172,15 +172,19 @@ function MediaFrame({ item, gate, helpers, actions, autoplay, onEnded }: {
   const frameRef = useRef<HTMLDivElement>(null);
   const [image, setImage] = useState(-2);
   const refreshSamples = useRef(false);
-  const source = useQuery({ queryKey: javDetailKey(item.code || ''),
+  const onlineSamples = item.allow_online_samples !== false && !!item.is_jav && !!item.code && !item.sample_images?.length;
+  const source = useQuery({ queryKey: [...javDetailKey(item.code || ''), 'samples', item.id],
     queryFn: ({ signal }) => {
       const refresh = refreshSamples.current;
       refreshSamples.current = false;
-      return fetchJavDetail(item.code!, signal, refresh);
+      const params = new URLSearchParams({ code: item.code!, asset_id: String(item.id), part: 'metadata' });
+      if (refresh) params.set('refresh', '1');
+      return apiGet<Pick<JavDetail, 'preview_count' | 'state' | 'message'>>('/api/jav/detail?' + params, signal);
     }, staleTime: 6 * 3600_000,
-    enabled: !!item.is_jav && !!item.code && !item.sample_images?.length });
+    enabled: onlineSamples });
   const samples = item.sample_images?.length ? item.sample_images.map(sample => ({ index: sample.n, source: false }))
-    : Array.from({ length: Math.min(30, Math.max(0, source.data?.preview_count || 0)) }, (_, index) => ({ index: index + 1, source: true }));
+    : Array.from({ length: onlineSamples ? Math.min(30, Math.max(0, source.data?.preview_count || 0)) : 0 },
+      (_, index) => ({ index: index + 1, source: true }));
   const media = item.is_jav && item.code ? [...(item.has_cover ? [{ index: -1, label: t('catalog:shared.cover') }] : []),
     ...samples.map((sample, index) => ({ ...sample, label: t('catalog:detailMedia.sampleNumber', { number: index + 1 }) })),
     { index: -2, label: t('catalog:detailMedia.fullVideo'), video: true }] : [];
@@ -220,7 +224,7 @@ function MediaFrame({ item, gate, helpers, actions, autoplay, onEnded }: {
           below renderThumbnail={entry => <CatalogPicture item={item} image={entry.index === -2 ? media[0]!.index : entry.index}
             source={samples.find(sample => sample.index === (entry.index === -2 ? media[0]!.index : entry.index))?.source} thumbnail />} />
       </> : null}
-      {image !== -2 && item.is_jav && item.code && !item.sample_images?.length && (source.isPending || source.error || source.data?.state === 'partial') ?
+      {image !== -2 && onlineSamples && (source.isPending || source.error || source.data?.state === 'partial') ?
         <div data-item-samples-state="">{source.isPending ? <span data-skeleton="samples" role="status" aria-label={t('catalog:detailMedia.loadingSamples')} className="relative block h-12 w-20 skeleton-sheen" />
           : <Note tone="warning" action={
             <Button variant="secondary" size="small" {...busyProps(source.isFetching)}

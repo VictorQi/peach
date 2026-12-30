@@ -179,6 +179,9 @@ javdb 的 403 判的是「这个出口发得太快」，是按出口 IP 计的�
 
 番号样张（[ADR-0068](../adr/0068-code-sample-images-group-the-photo-tab.md)）的读写与取页在 `peach.sample_images`，补齐在 `peach.sample_followup`（任务中心「番号样张采集」）。
 
+- 样张遵守媒体库的[联网补封面策略](../adr/0116-library-processing-policy.md)。只用本地资料或仅启用联网补文字时，馆藏详情显示已缓存的原图，不请求外部样张或预告。独立打开在线作品页仍按用户选择查询。
+- 自动补样张先找仍在馆中且允许联网补封面的同号影片。排队后、恢复时、向每个来源请求前和保存前复核影片、目录与设置。权限被撤回时不再换站，不采用迟到的结果。已有图集和本地缓存保持原样。
+
 - 只认发行方：有码先问 DMM，没有再问 r18.dev combined 页的 `gallery[].image_full`（[ADR-0168](../adr/0168-no-single-source-for-outside-works.md)，`FETCHERS`）；素人问 MGS 商品页的 `a.sample_image`；amane 桥交的 `screenshot_urls` 只从快照里读。FC2、无码没有核实过的官方样张面，不问。
 - DMM GraphQL 给的 `<cid>-N.jpg` 是小图。目录、文件名与本次商品号须一致，才改成 `<cid>jp-N.jpg` 原图。r18.dev 两页都有商品号时也须一致。旧快照缺商品号时仍按完整番号核对图片路径。
 - MGS 样张按 `cap_e_N_<番号>.jpg` 核对完整编号。目录列有系列和序号时，两者都须一致。只给出其他商品的图片视为核验失败，可继续下一来源，不记为长期缺图。

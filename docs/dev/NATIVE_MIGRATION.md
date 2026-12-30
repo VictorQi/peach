@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:5b7c4d50f12c -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:69af9a90a6ca -->
 
 # Peach Native migration matrix
 
@@ -259,3 +259,9 @@ The original page looks up the full catalog number locally, searches using the p
 In the original detail page, select a still, open a synthetic 12-second trailer, play, pause, seek to about 7.2 seconds and close it. GET and HEAD agree on object sizes. Images use complete validators, while preview ranges match the source bytes. A stable reference with a new source URL cannot reuse the previous video.
 
 `peach-catalog` checks image formats, source references, preview types and playlists. Full files and individual ranges use the Rust reader on cache hits. Each saved range starts at its own first byte and retains the original content range. `tests/test_native_work_media.py` compares two isolated data sets, byte ranges, reloads, invalid manifests, damaged source records and 512 version combinations. Python retains authorization, provider requests, streaming capture, playlist rewriting and cache publication. The earlier URL keys and directory layout remain readable. Restore the previous service and extension to roll back without a schema change.
+
+## Local metadata and online samples
+
+In a local-only library the original collection page reads NFO files and local artwork. Two runs preserve a manual title and each produces one matching completed task card. These items do not schedule remote sample collection. Local detail and edit views can still use cached images.
+
+`test_native_sample_scope` covers mixed libraries, duplicate codes, saved checkpoints, revocation, late responses and cached originals. `test_native_sidecar` checks task IDs, source traffic and the ledger through the original UI. Rust handles library steps and sample writes. Python retains root selection and transactions. See [sample images](SCRAPING_INTERNALS.md). Rolling back needs no migration. Keep earlier builds offline until their access policy has been checked.

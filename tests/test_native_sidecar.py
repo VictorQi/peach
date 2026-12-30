@@ -235,6 +235,7 @@ class SidecarPage(unittest.TestCase):
 
     @desktop_playback
     def test_local_art_and_manual_title_survive_a_second_real_collection(self):
+        from tests.test_web_e2e import offline_attempts
         from support.native_stream import playback_sample
         import hashlib
         from peach.field_owners import owner_of
@@ -259,6 +260,9 @@ class SidecarPage(unittest.TestCase):
                        '<art><poster>art/poster.jpg</poster></art></movie>').encode("utf-16")
             companion.write_bytes(payload)
             server.visit(action, released=movie)
+            self.assertFalse(offline_attempts((server.root / 'serve.log').read_text('utf-8'), server.proxy))
+            with closing(sqlite3.connect(server.db)) as check:
+                self.assertEqual(check.execute("SELECT COUNT(*) FROM task_run WHERE task_key='code-samples'").fetchone()[0], 0)
             evidence = list(server.data.rglob(hashlib.sha256(payload).hexdigest() + ".nfo"))
             self.assertEqual(len(evidence), 1)
             self.assertEqual(evidence[0].read_bytes(), payload)

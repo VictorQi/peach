@@ -1438,6 +1438,26 @@ async function applyFolderRule() {
   await page.screenshot({ path: join(artifacts, 'folder-saved.png') });
 }
 
+async function waitForTaskState(id: string, target: 'paused' | 'succeeded', timeout: number) {
+  const observed = await page.evaluate(async ({ id, target, timeout }) => {
+    const deadline = performance.now() + timeout;
+    const signal = AbortSignal.timeout(timeout);
+    for (;;) {
+      const reply = await fetch('/api/tasks/' + id, { cache: 'no-store', signal });
+      if (!reply.ok) throw new Error('读取原任务失败 ' + reply.status);
+      const { run } = await reply.json();
+      if (String(run?.id) !== id) throw new Error('返回的任务编号不一致');
+      if (['failed', 'cancelled', 'interrupted'].includes(run.status)) throw new Error(run.status);
+      const state = target === 'paused' ? run.control?.state : run.status;
+      if (state === target) return state;
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw new Error('原任务未达到目标状态 ' + target);
+      await new Promise(resolve => window.setTimeout(resolve, Math.min(remaining, 250)));
+    }
+  }, { id, target, timeout });
+  assert.equal(observed, target);
+}
+
 async function restartableJob(action: 'pause' | 'resume') {
   const id = requiredEnv('PEACH_E2E_SCAN_ID');
   const row = page.locator('[data-task-key="feed-check"][data-run-id="' + id + '"]');
@@ -1451,12 +1471,7 @@ async function restartableJob(action: 'pause' | 'resume') {
   assert.equal(response.status(), 200, await response.text());
   assert.equal(response.request().postDataJSON().action, action);
   assert.equal(String((await response.json()).run.id), id);
-  await page.waitForFunction(async ({ url, action }) => {
-    const response = await fetch(url, { cache: 'no-store' });
-    if (!response.ok) throw new Error('读取原任务失败');
-    const { run } = await response.json();
-    return action === 'pause' ? run.control?.state === 'paused' : run.status === 'succeeded';
-  }, { url, action }, { polling: 250, timeout: 25_000 });
+  await waitForTaskState(id, action === 'pause' ? 'paused' : 'succeeded', 25_000);
   if (action === 'pause') await row.locator('[data-copy-key="tasks.control.action.resume"]').waitFor();
   else {
     const done = page.locator('[data-task-key="feed-check"][data-run-id="' + id + '"][data-status="succeeded"]');
@@ -1616,12 +1631,7 @@ async function scanFolder() {
   assert.equal(command.incremental ?? false, incremental);
   const { run_id } = await response.json();
   assert.ok(Number(run_id) > 0);
-  await page.waitForFunction(async id => {
-    const reply = await fetch('/api/tasks/' + id, { cache: 'no-store' });
-    const { run } = await reply.json();
-    if (run.status === 'failed' || run.status === 'cancelled') throw new Error(run.status);
-    return run.status === 'succeeded';
-  }, run_id, { polling: 250, timeout: 30_000 });
+  await waitForTaskState(String(run_id), 'succeeded', 30_000);
   await page.goto(new URL('/tasks', page.url()).href);
   const complete = page.locator('[data-task-key="library-processing"][data-run-id="' + run_id + '"][data-status="succeeded"]');
   await complete.waitFor();

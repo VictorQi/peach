@@ -15,7 +15,7 @@ from unittest import mock
 
 from PIL import Image
 
-from peach import sample_followup, sample_images
+from peach import sample_followup, sample_images, settings_file
 from peach.http import HttpResponse
 from peach.jav_cover_fetch import NotFound
 from peach.repository import LedgerDatabase
@@ -93,9 +93,12 @@ class LedgerCase(unittest.TestCase):
         self.covers.mkdir()
         self.busted = []
         self.contract = SimpleNamespace(
+            upgrade_config=settings_file.PeachConfig(self.root, self.root / "config.toml", present=True,
+                                                     locations={"local": (r"R:\media",)}),
             database=self.database, candidate_root=self.generated, follow_sources_root=self.sources,
             follow_secrets_root=self.root / "secrets", cache_bust=lambda: self.busted.append(1),
             has_cover=lambda key: (self.covers / f"{key}.jpg").is_file())
+        settings_file.write(self.contract.upgrade_config)
 
     def work(self, asset_id: int, code: str, *, cover: bool = True, trash: bool = False) -> None:
         with self.database.write_transaction(notify=False) as connection:
@@ -184,7 +187,7 @@ class PendingTests(LedgerCase):
                              ["SSIS-057"])
 
     def test_plan_declares_one_followup_only_while_something_is_pending(self):
-        config = SimpleNamespace(directory=lambda name: self.generated if name == "generated" else self.sources)
+        config = self.contract.upgrade_config
         self.assertEqual(sample_followup.plan(self.database, config, self.covers), [])
         self.work(1, "SSIS-057")
         self.assertEqual(sample_followup.plan(self.database, config, self.covers),

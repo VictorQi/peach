@@ -8,7 +8,7 @@ import base64
 from datetime import datetime, timezone
 from functools import wraps
 
-from . import entities, interface_text, native_stream, web_catalog
+from . import entities, interface_text, native_stream, sample_images, web_catalog
 from .catalog_rules import normalise_code_key, tag_cat
 from .genre_decisions import load_genre_decisions
 from .genre_taxonomy import resolve_genre
@@ -151,6 +151,7 @@ def _header(item, code, source):
 @_source_cache
 def q_jav_detail(contract, args) -> dict:
     code = detail_code(args)
+    sample_images.check_item_request(contract, args.get('asset_id'), code)
     part = args.get("part", "")
     if part == "preview":
         source = _preview_source(contract, code)
@@ -440,6 +441,7 @@ def jav_image(contract, args, *, defer=None) -> tuple[bytes, int]:
     `RemoteMediaUnavailable`；番号或图号不合法抛 `ValueError`，都在联网之前。
     """
     code = detail_code(args)
+    sample_images.check_item_request(contract, args.get('asset_id'), code)
     index = str(args.get("image") or "cover")
     if (index != "cover" and not re.fullmatch(r"actor:[A-Za-z0-9]{1,64}", index)
             and (not index.isdigit() or not 0 <= int(index) < 30)):

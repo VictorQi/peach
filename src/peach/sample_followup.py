@@ -46,13 +46,17 @@ def plan(database, config, cover_root) -> list[dict]:
     """
     if database is None:
         return []
+    scope = sample_images.GalleryScope(config)
+    if not scope.allowed:
+        return []
     covers = Path(cover_root)
     try:
         misses = sample_images.Misses(sample_images.misses_path(config.directory("generated")))
         snapshots = sample_images.snapshot_index(config.directory("sources"))
         with database.read_connection() as connection:
             found = sample_images.pending(
-                connection, lambda key: (covers / f"{key}.jpg").is_file(), misses, snapshots, limit=1)
+                connection, lambda key: (covers / f"{key}.jpg").is_file(), misses, snapshots, limit=1,
+                owners=scope.owners(connection))
     except (OSError, sqlite3.Error):
         return []
     return [Followup.item(FOLLOWUP_KEY, TASK_KEY).declared()] if found else []
@@ -70,16 +74,42 @@ class _SampleCheckpoint:
     """固定本批次番号，保留已经落库的样张与累计产物数。"""
 
     def __init__(self, contract, handle, misses, snapshots):
+        self.contract = contract
         self.handle = handle
         saved = getattr(handle, 'saved', {}) if handle is not None else {}
         saved = saved if isinstance(saved, dict) else {}
         self.completed = set(saved.get('completed_codes') or [])
         self.landed, self.images = saved.get('landed', 0), saved.get('images', 0)
         with contract.database.read_connection() as connection:
-            self.codes = saved.get('codes') or sample_images.pending(
-                connection, contract.has_cover, misses, snapshots, limit=SCAN)
+            self.owners = {}
+            eligible = self.eligible(connection)
+            if 'codes' in saved:
+                requested = saved['codes'] if isinstance(saved['codes'], list) else []
+                wanted = {code for code in requested if isinstance(code, str)}
+                for code, asset_id in eligible:
+                    if code in wanted:
+                        self.owners[code] = asset_id
+                    if len(self.owners) == len(wanted):
+                        break
+                self.codes = [code for code in requested if isinstance(code, str) and code in self.owners]
+            else:
+                self.codes = sample_images.pending(connection, contract.has_cover, misses, snapshots,
+                                                   limit=SCAN, owners=eligible, selected=self.owners)
+        self.completed.intersection_update(self.codes)
         if handle is not None:
             handle.checkpoint(codes=self.codes)
+
+    def eligible(self, connection):
+        scope = sample_images.gallery_scope(self.contract)
+        return scope.owners(connection) if scope else ()
+
+    def current(self, connection, code):
+        scope = sample_images.gallery_scope(self.contract)
+        return scope is not None and scope.current(connection, self.owners[code], code)
+
+    def permitted(self, code):
+        with self.contract.database.read_connection() as connection:
+            return self.current(connection, code) and not sample_images.detail_refs(connection, code)
 
     def mark(self, code, landed, images):
         self.completed.add(code)
@@ -87,7 +117,8 @@ class _SampleCheckpoint:
             self.handle.checkpoint(completed_codes=sorted(self.completed), landed=landed, images=images)
 
 
-def _ask_sites(transport, code: str, sites, *, misses, paused: set, room: int, deadline: float):
+def _ask_sites(transport, code: str, sites, *, misses, paused: set, room: int, deadline: float,
+               permitted=lambda _code: True):
     """按顺序问几站的样张：前一站说没有、出错或冷却就问下一站。
 
     返回 `(站, 地址, 结局, 联网次数)`；有地址时结局为空，否则是 `paused`、`recent_miss`、`deferred`（名额或预算用完）、
@@ -97,6 +128,8 @@ def _ask_sites(transport, code: str, sites, *, misses, paused: set, room: int, d
     from .scraping_access import SourcePaused
     outcome, spent, site = "", 0, ""
     for site in sites:
+        if not permitted(code):
+            return site, [], 'skipped', spent
         if site in paused or misses.fresh(site, code):
             outcome = outcome or ("paused" if site in paused else "recent_miss")
             continue
@@ -114,12 +147,16 @@ def _ask_sites(transport, code: str, sites, *, misses, paused: set, room: int, d
         except DeadlineExceeded:
             return site, [], "deferred", spent
         except Exception as error:  # noqa: BLE001 - 一部取不到不影响同批其余几部
+            if not permitted(code):
+                return site, [], 'skipped', spent
             if _missing(error):
                 misses.record(site, code)
                 outcome = "absent"
             else:
                 outcome = "failed"
             continue
+        if not permitted(code):
+            return site, [], 'skipped', spent
         if urls:
             return site, urls, "", spent
         if raw:
@@ -158,7 +195,7 @@ def run(contract, key: str, handle, *, transport=None, clock=time.monotonic) -> 
     paused: set[str] = set()
     try:
         for index, code in enumerate(codes):
-            if code in checkpoint.completed:
+            if code in checkpoint.completed or not checkpoint.permitted(code):
                 continue
             if handle is not None:
                 handle.progress(current=max(index, len(checkpoint.completed)), total=len(codes), **item_progress(TASK_KEY, code))
@@ -177,9 +214,11 @@ def run(contract, key: str, handle, *, transport=None, clock=time.monotonic) -> 
                     continue
                 site, urls, outcome, spent = _ask_sites(
                     transport, code, sites, misses=misses, paused=paused,
-                    room=BATCH - asked if clock() < deadline else 0, deadline=deadline)
+                    room=BATCH - asked if clock() < deadline else 0, deadline=deadline, permitted=checkpoint.permitted)
                 asked += spent
                 if not urls:
+                    if outcome == 'skipped':
+                        continue
                     if outcome in skipped:
                         skipped[outcome] += 1
                     elif outcome == "deferred":
@@ -190,6 +229,8 @@ def run(contract, key: str, handle, *, transport=None, clock=time.monotonic) -> 
                         failed += 1
                     continue
             with contract.database.write_transaction() as connection:
+                if not checkpoint.current(connection, code):
+                    continue
                 count = sample_images.land(connection, code, site, urls, source=batch)
             if count:
                 landed += 1
@@ -204,7 +245,8 @@ def run(contract, key: str, handle, *, transport=None, clock=time.monotonic) -> 
     if handle is not None:
         handle.progress(current=len(codes), total=len(codes), **item_progress(TASK_KEY), throttle=0)
     with contract.database.read_connection() as connection:
-        remaining = len(sample_images.pending(connection, contract.has_cover, misses, snapshots, limit=10 ** 6))
+        remaining = len(sample_images.pending(connection, contract.has_cover, misses, snapshots, limit=10 ** 6,
+                                              owners=checkpoint.eligible(connection)))
     summary = {"codes": len(codes), "landed": landed, "images": images, "absent": absent, "failed": failed,
                "skipped": skipped, "deferred": deferred, "batch": batch, "remaining": remaining,
                # 这一轮推进了（落了、问出没有、快照看过）又还有要补的，就接着排下一轮（ADR-0084）。

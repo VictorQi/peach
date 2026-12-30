@@ -236,6 +236,7 @@ export async function visit(browser: Browser, path: string, viewport: Viewport,
   });
   // 详情页默认自动播放；这台机器旁边有人，冒烟不出声。
   await context.addInitScript(() => {
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
     if (!localStorage.getItem('peach.settings.v1')) {
       localStorage.setItem('peach.settings.v1', JSON.stringify({ detailAutoplay: false }));
     }

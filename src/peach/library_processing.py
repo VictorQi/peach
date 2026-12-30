@@ -2971,11 +2971,12 @@ class _NetworkGate:
     def __init__(self, network, skipped=0):
         self.network, self.skipped = network, skipped
 
-    def probe(self, update):
+    def probe(self, update, prepared, stages_of):
         """外部采集开始前当场探一次。快照可能是十分钟前的，断网时这一下最多等约 20 秒。
 
         探测线程顺带拉起：断网首扫之后没人打开页面，联网恢复也要有人发现。"""
-        if self.network is None:
+        if self.network is None or not any(stages_of(row[0]['path']) & {'metadata', 'cover', 'people'}
+                                           for row in prepared):
             return
         update(**stage_fields('library.checkNetwork'), current_action='', current_started_at=None, current_deadline_at=None)
         self.network.tick()
@@ -4315,7 +4316,7 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
                                    scope_ids, protected_ids, state, update)
             prepared = _active_prepared(judgement_database, prepared)
             gate = _NetworkGate(network, state['offline_skipped'])
-            gate.probe(update)
+            gate.probe(update, prepared, stages_of)
             from .metadata_amane import PreparationError
             try:
                 remote.prepare(prepared, stages_of, update, cover_root=cover_root, groups=groups,
