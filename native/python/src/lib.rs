@@ -9,6 +9,7 @@ mod directory;
 mod dmm;
 mod edit;
 mod entity;
+mod feeds;
 mod follow;
 mod intake;
 mod jobs;
@@ -512,6 +513,14 @@ mod _peach_native {
     use super::entity::entity_shape;
     #[pymodule_export]
     use super::entity::photo_set;
+    #[pymodule_export]
+    use super::feeds::feed_cards;
+    #[pymodule_export]
+    use super::feeds::feed_existing;
+    #[pymodule_export]
+    use super::feeds::feed_fresh;
+    #[pymodule_export]
+    use super::feeds::feed_seen;
     #[pymodule_export]
     use super::follow::follow_avatar_key;
     #[pymodule_export]

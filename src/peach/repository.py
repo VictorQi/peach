@@ -13,6 +13,7 @@ from .catalog_rules import is_jav_code, normalise_code_key, sql_is_local_extra
 from .entities import normalize_entity_name
 from .migrations import readonly_uri
 from .regions import infer_region
+from .release_codes import release_code_from_filename
 from .user_messages import UserFacingError
 
 LOGGER = logging.getLogger(__name__)
@@ -81,6 +82,7 @@ class LedgerDatabase:
         self._sql_rules = (
             ('is_jav_code', 1, lru_cache(maxsize=32768)(is_jav_code)),
             ('normalise_code_key', 1, lru_cache(maxsize=32768)(normalise_code_key)),
+            ('peach_release_filename', 1, lru_cache(maxsize=32768)(release_code_from_filename)),
             ('infer_region', 2, lru_cache(maxsize=32768)(infer_region)),
             ('peach_normalize', 1, lru_cache(maxsize=32768)(normalize_entity_name)),
         )

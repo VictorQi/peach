@@ -255,10 +255,10 @@ class WantContracts(unittest.TestCase):
         def steps(c):
             with c.database.write_transaction() as db:
                 # 临时只读投影没有媒体路径，不修改馆藏表。
-                db.execute('CREATE TEMP TABLE asset(code TEXT,medium TEXT,disposal TEXT)')
+                db.execute('CREATE TEMP TABLE asset(code TEXT,medium TEXT,disposal TEXT,name TEXT)')
                 for n in range(51):
                     wants.add_code(db, f'PCHX-{700+n}')
-                db.executemany("INSERT INTO temp.asset VALUES(?,?,?)", [
+                db.executemany("INSERT INTO temp.asset(code,medium,disposal) VALUES(?,?,?)", [
                     ('PCHX-700', 'image', None), ('PCHX-701', 'video', 'vanished'),
                     ('PCHX-702', 'video', None), ('PCHX-703', 'video', 'trash'),
                     *((f'ABCD-{n}', 'video', None) for n in range(300, 380))])
@@ -266,6 +266,14 @@ class WantContracts(unittest.TestCase):
                     rows = [r.code for r in wants.pending_targets(db)]
                 self.assertEqual(rows, ['PCHX-700', 'PCHX-701', *(f'PCHX-{n}' for n in range(704, 751))])
                 self.assertLessEqual(normalise.call_count, 82)
+                db.executemany("INSERT INTO temp.asset(code,medium,disposal,name) VALUES(?,?,?,?)", [
+                    (None, "video", None, "PCHX-704.mp4"),
+                    ("", "video", "trash", "PCHX-705.mp4"),
+                    ("ABCD-381", "video", None, "PCHX-706.mp4"),
+                    (None, "image", None, "PCHX-707.jpg"),
+                    (None, "video", "vanished", "PCHX-708.mp4")])
+                self.assertEqual([row.code for row in wants.pending_targets(db)],
+                                 [code for code in rows if code not in {"PCHX-704", "PCHX-705"}])
             return rows
         self.replay(steps)
         self.assertTrue(self.spy.want_pending.called)

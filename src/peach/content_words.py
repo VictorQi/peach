@@ -79,8 +79,6 @@ AGE_GATE_BUTTON = r"18|はい|入場|同意|以上|Enter|Yes"
 #: X 登出页在账号封停或不存在时正文里会出现的字样（英文、日文两种界面）。
 X_GONE_MARKERS = ("Account suspended", "アカウントは凍結", "This account doesn’t exist",
                   "This account doesn't exist", "このアカウントは存在しません")
-#: JavDB 演员页标题栏里自报的作品数。
-JAVDB_WORK_COUNT = r'<span class="section-meta">\s*(\d+)\s*部影片\s*</span>'
 #: 合集的标题记号：精选、总集、连发。`BEST` 前后不许紧挨字母，`BESTIE` 那种词不算。
 COMPILATION_TITLE = r"(?<![A-Za-z])BEST(?![A-Za-z])|ベスト|総集編|傑作選|\d+\s*連発"
 #: DMM 片单里的片长写法。

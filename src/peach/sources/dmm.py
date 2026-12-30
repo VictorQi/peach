@@ -410,7 +410,7 @@ class DmmSource(SiteSource):
         selected = _catalog_rows(rows, actress_id, maker_id)
         return selected, total, more
 
-    def actress_works(self, actress_id: str, *, session: Session, known=frozenset(),
+    def actress_works(self, actress_id: str, *, session: Session, known=frozenset(), seen_on_page=None,
                       limit: int = 2 * ACTRESS_PAGE) -> ActressWorks:
         """按女优编号列片单，新的在前，预购最前。
 
@@ -429,9 +429,12 @@ class DmmSource(SiteSource):
                 "filter": {"actressIds": {"ids": [{"id": str(actress_id)}]}}}, session=session)
             rows, total, has_next = listed_page(data)
             rows = rows[:limit - offset]
-            fresh = [str(row["id"]) for row in rows if str(row["id"]) not in known]
+            ids = [str(row["id"]) for row in rows]
+            # 订阅只核对本页，不把历史目录读入内存。请求网络时没有打开的账本事务。
+            seen = seen_on_page(list(dict.fromkeys(ids))) if ids and seen_on_page is not None else known
+            fresh = [cid for cid in ids if cid not in seen]
             # 翻页期间列表可能前移。同一轮保留首次答复，空结果也只请求一次。
-            pending = [cid for cid in fresh if cid not in asked]
+            pending = [cid for cid in dict.fromkeys(fresh) if cid not in asked]
             codes.update(self.maker_codes(pending, session=session))
             asked.update(pending)
             works.extend(listed_work(row, codes.get(str(row["id"]), "")) for row in rows)

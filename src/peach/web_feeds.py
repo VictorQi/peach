@@ -6,12 +6,14 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import PureWindowsPath
 from urllib.parse import quote
@@ -140,12 +142,12 @@ def poll_source(contract, transport, source) -> dict:
         retry_at = _cooling_until(contract, source["url"]) if _paused_by_source(error) else None
         if retry_at is not None:
             report["paused"] = True
-        with contract.database.write_transaction() as connection:
+        with _feed_writer(contract, source) as connection:
             feeds.settle(connection, source_id, error=from_error(error),
                          interval_minutes=interval, retry_at=retry_at)
         return report
     if response.status == _NOT_MODIFIED:
-        with contract.database.write_transaction() as connection:
+        with _feed_writer(contract, source) as connection:
             feeds.settle(connection, source_id, error=None, interval_minutes=interval)
         report["not_modified"] = True
         _backfill_solo_works(contract, transport, source, report)
@@ -153,7 +155,7 @@ def poll_source(contract, transport, source) -> dict:
     if response.status != 200:
         failure = Said("api.feeds.sourceHttpStatus", status=response.status)
         report.update(ok=False, error=str(failure), error_code=failure.code, error_params=dict(failure.params))
-        with contract.database.write_transaction() as connection:
+        with _feed_writer(contract, source) as connection:
             feeds.settle(connection, source_id, error=failure, interval_minutes=interval)
         return report
     try:
@@ -161,18 +163,18 @@ def poll_source(contract, transport, source) -> dict:
     except ValueError as error:
         message = from_error(error)
         report.update(ok=False, **_failure(error))
-        with contract.database.write_transaction() as connection:
+        with _feed_writer(contract, source) as connection:
             feeds.settle(connection, source_id, error=message, interval_minutes=interval)
         return report
     headers = {key.lower(): value for key, value in (response.headers or {}).items()}
-    with contract.database.write_transaction() as connection:
+    with _feed_writer(contract, source) as connection:
         outcome = feeds.poll(connection, source, parsed)
         feeds.settle(connection, source_id, error=None,
                      etag=headers.get("etag"), last_modified=headers.get("last-modified"),
                      interval_minutes=interval, seen=outcome["seen"],
                      new=len(outcome["created"]), page_name=parsed.title)
     report.update(seen=outcome["seen"], fresh=outcome["fresh"],
-                  without_code=outcome["without_code"],
+                  conflicts=outcome["conflicts"], without_code=outcome["without_code"],
                   added=len(outcome["created"]),
                   codes=[code for _id, code in outcome["created"]])
     _backfill_solo_works(contract, transport, source, report)
@@ -191,13 +193,20 @@ def _poll_dmm(contract, transport, source, report: dict) -> dict:
     source_id = int(source["id"])
     interval = int(source["interval_minutes"])
     site = DmmSource()
-    with contract.database.read_connection() as connection:
-        known = feeds.seen_keys(connection, source_id)
+
+    def seen_on_page(ids):
+        with contract.database.read_connection() as connection:
+            if not _feed_current(connection, source):
+                raise _FeedChanged()
+            return feeds.seen_keys(connection, source_id, ids)
+
     session = Session(transport)
     try:
         with site.holding(session):
             works = site.actress_works(feeds.dmm_actress_id(source["url"]), session=session,
-                                       known=known, limit=feeds.MAX_ENTRIES)
+                                       seen_on_page=seen_on_page, limit=feeds.MAX_ENTRIES)
+    except _FeedChanged:
+        raise
     except Exception as error:  # noqa: BLE001 - 原因写到源那一行上给人看
         message = from_error(error)
         report.update(ok=False, **{**_failure(error), "error": message},
@@ -206,19 +215,19 @@ def _poll_dmm(contract, transport, source, report: dict) -> dict:
         retry_at = _cooling_until(contract, source["url"]) if _paused_by_source(error) else None
         if retry_at is not None:
             report["paused"] = True
-        with contract.database.write_transaction() as connection:
+        with _feed_writer(contract, source) as connection:
             feeds.settle(connection, source_id, error=message, interval_minutes=interval,
                          retry_at=retry_at)
         return report
     parsed = feeds.parse_dmm_actress(works)
     hidden = web_settings.hidden_compilations(contract.database)
-    with contract.database.write_transaction() as connection:
+    with _feed_writer(contract, source) as connection:
         outcome = feeds.poll(connection, source, parsed, hidden)
         feeds.settle(connection, source_id, error=None, interval_minutes=interval,
                      seen=outcome["seen"], new=len(outcome["created"]), page_name=parsed.title)
     report.update(seen=outcome["seen"], fresh=outcome["fresh"], total=works.total,
                   pre_order=sum(work.pre_order for work in works.works),
-                  without_code=outcome["without_code"], compilations=outcome["compilations"],
+                  conflicts=outcome["conflicts"], without_code=outcome["without_code"], compilations=outcome["compilations"],
                   added=len(outcome["created"]), codes=[code for _id, code in outcome["created"]])
     return report
 
@@ -238,6 +247,8 @@ def _backfill_solo_works(contract, transport, source, report: dict) -> None:
     if source["kind"] != feeds.KIND_JAVDB_ACTOR or not entity_id:
         return
     with contract.database.read_connection() as connection:
+        if not _feed_current(connection, source):
+            raise _FeedChanged()
         register_listed(contract, connection)
         listed = connection.execute(
             "SELECT count(*) FROM feed_discovery d WHERE d.ignored_at IS NULL"
@@ -254,7 +265,7 @@ def _backfill_solo_works(contract, transport, source, report: dict) -> None:
     except Exception as error:  # noqa: BLE001 - 主页已经落库，补拉只记原因
         report["backfill_error"] = str(error)
         return
-    with contract.database.write_transaction() as connection:
+    with _feed_writer(contract, source) as connection:
         outcome = feeds.poll(connection, source, parsed)
     codes = [code for _id, code in outcome["created"]]
     report["backfilled"] = len(codes)
@@ -262,36 +273,106 @@ def _backfill_solo_works(contract, transport, source, report: dict) -> None:
     report["codes"] = list(report.get("codes") or []) + codes
 
 
+def _feed_scope(body):
+    """显式请求只取指定来源。无效的选择不能变成全部或到期来源。"""
+    if any(key in body and type(body[key]) is not bool for key in ('all', 'automatic', 'background')):
+        raise UserValueError('api.feeds.invalidSelection')
+    if 'source' in body:
+        raise UserValueError('api.feeds.invalidSelection')
+    if 'sources' not in body:
+        return None
+    values = body['sources']
+    if (not isinstance(values, list) or not values or
+            not all(type(n) is int and 0 < n < 2**63 for n in values)):
+        raise UserValueError('api.feeds.invalidSelection')
+    return set(values)
+
+
+def _feed_version(source):
+    fields = [source[key] for key in ('kind', 'url', 'entity_id', 'created_at', 'enabled')]
+    return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
+
+
 def _check_sources(contract, body, previous):
-    """首次按请求选取到期来源，续跑只读取本批次冻结的来源集合。"""
-    only = previous.get('source_ids') if 'source_ids' in previous else body.get("sources")
+    """恢复时取原计划和当前指定范围的交集，跳过已改动的订阅。"""
+    requested = _feed_scope(body)
+    if 'source_ids' in previous:
+        original = previous['source_ids']
+        if not isinstance(original, list) or not all(type(n) is int and 0 < n < 2**63 for n in original):
+            raise UserValueError('api.feeds.invalidSelection')
+        requested = set(original) if requested is None else requested.intersection(original)
+    versions = previous.get('source_versions')
+    if 'source_versions' in previous and not isinstance(versions, dict):
+        raise UserValueError('api.feeds.invalidSelection')
     with contract.database.read_connection() as connection:
-        if isinstance(only, list):
-            wanted = {int(value) for value in only}
-            rows = [row for row in connection.execute(
-                "SELECT * FROM feed_source ORDER BY id") if int(row["id"]) in wanted]
+        if requested is not None:
+            rows = list(connection.execute(
+                "SELECT * FROM feed_source WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT ?",
+                (json.dumps(sorted(requested)), MAX_SOURCES_PER_RUN)))
         elif body.get("all"):
             rows = list(connection.execute(
-                "SELECT * FROM feed_source WHERE enabled=1 ORDER BY id"))
+                "SELECT * FROM feed_source WHERE enabled=1 ORDER BY id LIMIT ?", (MAX_SOURCES_PER_RUN,)))
         else:
-            rows = feeds.due_sources(connection)
-    return rows[:MAX_SOURCES_PER_RUN]
+            rows = feeds.due_sources(connection)[:MAX_SOURCES_PER_RUN]
+    if versions is not None:
+        rows = [row for row in rows if versions.get(str(row['id'])) == _feed_version(row)]
+    return rows
 
 
-def _execute_check(contract, body, job_id: str) -> dict:
+class _FeedChanged(Exception):
+    """拉取中的订阅已被删除、替换或切换状态。"""
+
+
+def _feed_current(connection, source):
+    return connection.execute(
+        'SELECT 1 FROM feed_source WHERE id=? AND kind=? AND url=? AND entity_id IS ? AND created_at=? AND enabled=?',
+        tuple(source[key] for key in ('id', 'kind', 'url', 'entity_id', 'created_at', 'enabled')),
+    ).fetchone() is not None
+
+
+@contextmanager
+def _feed_writer(contract, source):
+    with contract.database.write_transaction() as connection:
+        if not _feed_current(connection, source):
+            raise _FeedChanged()
+        yield connection
+
+
+def _feed_result(contract, transport, source):
+    try:
+        with contract.database.read_connection() as connection:
+            if not _feed_current(connection, source):
+                raise _FeedChanged()
+        return poll_source(contract, transport, source)
+    except _FeedChanged:
+        return {'source': int(source['id']), 'name': source['name'] or source['url'],
+                'ok': True, 'changed': True, 'added': 0, 'seen': 0, 'without_code': 0,
+                'error': None, 'codes': []}
+
+
+def _prepare_check(contract, body, job_id):
+    """确定本轮来源并保存可恢复的初始进度，成功后才允许建立连接。"""
     previous = contract.feed_job.snapshot() or {}
-    if 'source_ids' not in previous:
+    if 'source_ids' not in previous and _feed_scope(body) is None:
         # 订阅中的人后来刮到了 DMM 编号的，这一轮前补上她的 DMM 片单源（ADR-0135）。
         with contract.database.write_transaction() as connection:
             feeds.sync_dmm_sources(connection)
     rows = _check_sources(contract, body, previous)
-    transport = _transport(contract)
-    results = list(previous.get('results') or [])
+    versions = {str(row['id']): _feed_version(row) for row in rows}
+    results = [row for row in previous.get('results') or [] if str(row['source']) in versions]
     completed = {row['source'] for row in results if row.get('ok') and not row.get('backfill_error')}
     codes = [code for row in results for code in row.get('codes') or []]
-    if not contract.feed_job.checkpoint(job_id, source_ids=[int(row['id']) for row in rows]):
+    if not contract.feed_job.checkpoint(job_id, source_ids=[int(row['id']) for row in rows],
+                                        source_versions=versions, results=results, checked=len(results),
+                                        total=len(rows), added=len(set(codes))):
         raise UserInterruptedError("errors.webFeeds.checkStopped")
+    return rows, results, completed, codes
+
+
+def _execute_check(contract, body, job_id: str) -> dict:
+    rows, results, completed, codes = _prepare_check(contract, body, job_id)
     deferred, held = 0, set()
+    transport = _transport(contract) if len(completed) < len(rows) else None
     try:
         for index, source in enumerate(rows):
             if int(source['id']) in completed | held:
@@ -311,7 +392,7 @@ def _execute_check(contract, body, job_id: str) -> dict:
             if not contract.feed_job.update(job_id, checked=len(results), total=len(rows),
                                             current=source["name"] or source["url"]):
                 raise UserInterruptedError("errors.webFeeds.checkStopped")
-            report = poll_source(contract, transport, source)
+            report = _feed_result(contract, transport, source)
             results = [row for row in results if row['source'] != report['source']]
             results.append(report)
             codes.extend(report.get("codes") or [])
@@ -323,7 +404,8 @@ def _execute_check(contract, body, job_id: str) -> dict:
         if close:
             close()
     contract.cache_bust()
-    planned, stock = _plan_followups(contract, codes, automatic=bool(body.get("automatic")))
+    codes = list(dict.fromkeys(codes))
+    planned, stock = _plan_followups(contract, codes, automatic=bool(body.get("automatic")), selected="sources" in body)
     return {"ok": True, "checked": len(results), "total": len(rows), "results": results,
             "added": len(codes), "deferred": deferred, "stock": stock,
             # 后继由结果声明，调度端统一派（ADR-0040）：这里只把清单交出去。
@@ -331,21 +413,21 @@ def _execute_check(contract, body, job_id: str) -> dict:
                           for item in planned]}
 
 
-def _plan_followups(contract, codes: list[str], *, automatic: bool) -> tuple[list, bool]:
+def _plan_followups(contract, codes: list[str], *, automatic: bool, selected: bool = False) -> tuple[list, bool]:
     """这一轮拉完要派的后继，以及这一轮有没有带上存量。
 
     取资料：新发现的先排，没取到资料的旧壳留着保底名额，同一批一条后继。不在这一批里的缺封面
     壳另成一批补封面，还没轮到取资料的也在内。定时那一轮只带到了重试时间的，手动点的那一轮全带；已在队里的番号都不再带。
     存量部分（旧壳、封面、头像）定时那几轮隔 `STOCK_INTERVAL` 才派一次，新番号每轮都派。
     """
-    stock = _stock_due(contract) if automatic else True
-    retry_after = feed_followup.RETRY_AFTER if automatic else timedelta(0)
-    hidden = web_settings.hidden_compilations(contract.database)
     busy = feed_followup.in_flight(contract.task_runs)
     fresh = [code for code in dict.fromkeys(codes) if normalise_code_key(code) not in busy]
+    # 点名拉取只取本次新发现的资料，不顺带检查其他人、补旧封面或启动想要清单。
+    if selected or (automatic and not _stock_due(contract)):
+        return feed_followup.plan(fresh[:feed_followup.MAX_BATCH]), False
+    retry_after = feed_followup.RETRY_AFTER if automatic else timedelta(0)
+    hidden = web_settings.hidden_compilations(contract.database)
     with contract.database.read_connection() as connection:
-        if not stock:
-            return feed_followup.plan(fresh[:feed_followup.MAX_BATCH]), False
         batch = feed_followup.scrape_batch(
             connection, fresh, exclude=[*codes, *busy], retry_after=retry_after, hidden=hidden,
             cover_root=contract.cover_root)
@@ -370,8 +452,11 @@ def _defer_round(contract, pending, until: datetime, results: list) -> tuple[lis
     来源就在冷却（别的任务撞出来的），就用第一个源那一行说明，它的上次结论不改。
     """
     with contract.database.write_transaction() as connection:
+        pending = [row for row in pending if _feed_current(connection, row)]
         for row in pending:
             feeds.defer(connection, int(row["id"]), until)
+    if not pending:
+        return results, 0
     results = list(results)
     trigger = next((row for row in reversed(results) if row.get("paused")), None)
     rest = len(pending)
@@ -407,7 +492,8 @@ def w_feed_check(contract, body) -> dict:
     定时那一跳没有到期的源就什么也不起：每半小时一跳（`feeds.TICK_MINUTES`），任务中心
     不该每半小时多一行空跑。定时那一跳也顺带给「想要」查资源：有到期的才起一轮，与订阅源到没到期无关。
     """
-    if body.get("automatic") and not body.get("background"):
+    selected = _feed_scope(body)
+    if selected is None and body.get("automatic") and not body.get("background"):
         # 续跑的那一次带 `background`，跑在订阅源任务的恢复上下文里，不顺带起别的任务。
         web_wants.start_search(contract)
     if body.get("automatic") and "sources" not in body and not body.get("all"):
@@ -461,10 +547,7 @@ def w_feed_schedule(contract, body) -> dict:
     scheduler = contract.feed_scheduler
     if scheduler is None:
         raise UserValueError("api.feeds.scheduleDisabled")
-    return scheduler.update(
-        enabled=body.get("enabled", True),
-        interval_minutes=body.get("interval_minutes", feeds.DEFAULT_INTERVAL_MINUTES),
-    )
+    return scheduler.update(**{key: body[key] for key in ('enabled', 'interval_minutes') if key in body})
 
 
 def w_feed_schedule_run(contract, _body) -> dict:
@@ -949,8 +1032,8 @@ DISCOVERY_LIMIT = 24
 #: 标「已消失」的行不算入库（ADR-0087），同 `feeds.in_library`。
 LISTED = (
     "(normalise_code_key(d.code) IS NULL OR normalise_code_key(d.code) NOT IN"
-    " (SELECT key FROM (SELECT normalise_code_key(a.code) AS key FROM asset a"
-    " WHERE a.medium='video' AND a.code IS NOT NULL AND COALESCE(a.disposal,'')<>'vanished') WHERE key IS NOT NULL))",
+    " (SELECT key FROM (SELECT normalise_code_key(coalesce(nullif(a.code,''),peach_release_filename(a.name)))"
+    " AS key FROM asset a WHERE a.medium='video' AND COALESCE(a.disposal,'')<>'vanished') WHERE key IS NOT NULL))",
     "NOT is_feed_hidden(d.title,d.performers,d.studio)",
     "NOT is_cover_pending(d.code,d.release_date)",
 )

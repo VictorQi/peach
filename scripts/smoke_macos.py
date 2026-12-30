@@ -31,7 +31,8 @@ def native_files(app: Path) -> tuple[Path, Path]:
             raise ValueError(f"Invalid bundled file: {path.name}")
     text = notices.read_text(encoding="utf-8")
     if not os.access(worker, os.X_OK) or not all(
-            marker in text for marker in ("tokio ", "pyo3 ", "libwebp-sys ", "Additional IP Rights Grant (Patents)")):
+            marker in text for marker in ("tokio ", "pyo3 ", "html5gum ", "libwebp-sys ",
+                                          "Additional IP Rights Grant (Patents)")):
         raise ValueError("Incomplete native media bundle")
     return worker, library
 

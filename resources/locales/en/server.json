@@ -1344,6 +1344,7 @@
       "publicHttpsRequired": "The subscription address must be an HTTPS address that resolves to the public internet.",
       "sourceHttpStatus": "The source returned HTTP {{status}}.",
       "scheduleDisabled": "Subscription fetching isn't enabled.",
+      "invalidSelection": "Select subscriptions to check.",
       "noSourceIds": "This person has no ID on JavDB or DMM.",
       "performerMissing": "This actress can't be found.",
       "nameRequired": "Enter an actress name first.",

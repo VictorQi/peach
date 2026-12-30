@@ -1344,6 +1344,7 @@
       "publicHttpsRequired": "订阅地址必须是解析到公网的 HTTPS 地址",
       "sourceHttpStatus": "来源回了 HTTP {{status}}",
       "scheduleDisabled": "订阅源拉取没有启用",
+      "invalidSelection": "请选择要拉取的订阅来源。",
       "noSourceIds": "这位在 JavDB 与 DMM 上都没有编号",
       "performerMissing": "找不到这位女优",
       "nameRequired": "要先给一个女优名",
