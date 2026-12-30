@@ -3258,6 +3258,8 @@
       "loginFailed": "qBittorrent 登录失败，请检查用户名和密码",
       "addRejected": "qBittorrent 没有接受这个磁力，请检查资源或下载目录权限",
       "cancelNoInfohash": "这个任务没有 infohash，无法取消",
+      "wrongTask": "下载器返回的任务编号或文件大小不符，请检查任务。",
+      "wrongWork": "下载文件与目标番号不符，请检查文件名和目录。",
       "taskFailed": "qBittorrent 报告任务失败（{{state}}）"
     },
     "downloadRpc": {

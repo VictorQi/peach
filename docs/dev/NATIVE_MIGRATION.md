@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:d7654f6eeb66 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:5ef35ca82186 -->
 
 # Peach Native migration matrix
 
@@ -41,7 +41,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Original UI verified |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Original UI verified |
-| 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Resource search, tasks and channel settings verified in the original UI (16/21) |
+| 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Resource search, channels, tasks and post-processing verified in the original UI (16/21) |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
 | 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Pending analysis |
 | 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Pending analysis |
@@ -375,3 +375,11 @@ Settings check and save cloud and local channels separately. Rust validates the 
 The nine actions under `/api/configuration/downloads` cover legacy and cloud saves, saved and draft checks, client discovery, folder creation, both qBittorrent checks and local client actions. Each card checks the displayed directories, preferences and local connection file revision. Old saves and folder requests are rejected even if a connection update kept the same address. It releases the settings lock during network lookups and preserves changes to unrelated cards.
 
 `test_native_download_channels` uses simulated clients and folders. Python manages permissions, settings persistence, discovery and network access. Older clients without a revision retain their previous behavior. Restoring the previous service, extension and UI keeps the existing settings.
+
+## Verify the download and schedule post-processing
+
+The task page keeps the existing download APIs. A qBittorrent response must identify the requested hash exactly once. Rust checks completion, progress, remaining bytes and any reported size. Moving, checking and incomplete downloads stay pending. Paths must be under the configured destination and explicit product identifiers must match the requested work.
+
+Rust ranks videos using existing codes, filename evidence, promotional markers, duration, frame size and file size. A larger video cannot displace a matching one if its code conflicts. A retry retains a moved main video and leaves unrelated files in its former directory alone. The write transaction checks the current task, asset and manual code. After cancellation, editing or ledger restoration, a stale run cannot bind an asset, schedule a retry or overwrite the final state. A failed job can still resume. Python handles channel requests, directory mapping, some title matching, transactions and post-processing dispatch.
+
+`test_native_download_landing` exercises two simulated reports from the original tasks page. Only the matching task links to the existing sample and reaches post-processing. No transfer or asset path change is required. Restoring the previous service and extension preserves existing records.

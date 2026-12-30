@@ -130,6 +130,53 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def install_landing(_port):
+    from contextlib import nullcontext
+    from peach import api, web_downloads, downloads as dl, downloads_qbittorrent as qb, download_postprocess as post
+
+    build = web_downloads.build_download_service
+    dl.POLL_DELAYS = (0.15, 0.25, 0.5)
+    dl.LANDING_GRACE = 0.15
+
+    def create(**options):
+        service = build(**options)
+        target = "E:/Queue"
+        roots = service.landing.declared_roots["local"]
+        root, = roots
+        ready = set()
+
+        class Local:
+            def torrent(self, key):
+                if key not in ready:
+                    return None
+                with service.store.database.read_connection() as conn:
+                    size = conn.execute("SELECT size FROM asset WHERE id=1").fetchone()[0]
+                return dict(hash=key, name="Original", progress=1.0, amount_left=0, size=size,
+                            state="uploading", save_path=target, content_path="e:/queue/PCHX-702.mp4")
+
+            def add(self, magnet, folder):
+                if folder != target or magnet.info_hash not in {"3"*40, "4"*40}:
+                    raise AssertionError('unexpected fixture')
+                ready.add(magnet.info_hash)
+
+        remote = qb.QbittorrentProvider("", "", "")
+        client = Local()
+        remote.client = lambda: nullcontext(client)
+        service.providers = lambda _key: remote
+        service.channel_catalog = lambda: {"providers": [
+            {"key": "qbittorrent", "kind": "local", "label": "qBittorrent", "configured": True,
+             "can_cancel": True, "root": root, "target": target, "local_root": target}], "problems": []}
+
+        def no_ingest(*_args, **_kwargs):
+            raise AssertionError("the fixture already has an asset")
+
+        service.landing.ingest = no_ingest
+        return service
+
+    post._collect = lambda *_args, **_kwargs: {"candidates": 0}
+    api.build_download_service = web_downloads.build_download_service = create
+
+
 def install_test_downloads(_port):
     from peach import api, web_downloads, downloads_clouddrive as cloud
     from peach import downloads_local_detection as detection, downloads_qbittorrent as qb

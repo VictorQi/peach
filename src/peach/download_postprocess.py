@@ -9,7 +9,7 @@ from pathlib import Path
 from . import interface_text, junk, ledger_backups, organize, settings_file
 from .catalog_rules import same_release_code
 from .coded_text import Said, from_error
-from .downloads import (INGESTED, LOCAL_PROVIDER_LABELS, POSTPROCESS_COMPLETE,
+from .downloads import (INGESTED, LOCAL_PROVIDER_LABELS, POSTPROCESS_CANCELLED, POSTPROCESS_COMPLETE,
                         POSTPROCESS_PENDING, POSTPROCESS_QUEUED, POSTPROCESS_RUNNING,
                         DownloadStore, iso)
 from .field_owners import SCAN_FILENAME, write_owned_fields
@@ -71,6 +71,8 @@ def enqueue(contract, task) -> int | None:
 
 
 def _bind_main(contract, task) -> tuple[int, str, list[int]]:
+    from .downloads import choose_main, landing_group, landing_identity
+
     if not task.ledger_path:
         raise UserValueError("errors.downloadPostprocess.noLandingPath")
     store = DownloadStore(contract.database)
@@ -79,24 +81,31 @@ def _bind_main(contract, task) -> tuple[int, str, list[int]]:
         bound = connection.execute(
             "SELECT id FROM asset WHERE id=? AND location=? AND medium='video' AND disposal IS NULL",
             (task.asset_id, task.location)).fetchone()
-    main = int(bound['id']) if bound else store.asset_under(task.location, task.ledger_path, task.code)
+    main = int(bound['id']) if bound else choose_main(rows, task.ledger_path, task.code)
     if main is None:
         raise UserValueError("errors.downloadPostprocess.noVideoInLanding")
     wrote_code = False
     with contract.database.write_transaction(notify=False) as connection:
-        existing = connection.execute("SELECT code FROM asset WHERE id=?", (main,)).fetchone()[0]
+        store.check_postprocess(connection, task)
+        current = connection.execute(
+            "SELECT code,name,path FROM asset WHERE id=? AND location=? AND medium='video' AND disposal IS NULL",
+            (main, task.location)).fetchone()
+        if current is None:
+            raise UserValueError("errors.downloadPostprocess.noVideoInLanding")
+        existing, filename, path = current
         if task.code and existing and not same_release_code(task.code, existing):
             raise UserValueError("errors.downloadPostprocess.mainBoundToOtherCode", {"code": existing})
         if task.code and not existing:
+            if landing_identity(filename, task.code) is False:
+                raise UserValueError("errors.downloadsQbittorrent.wrongWork")
             write_owned_fields(connection, [main], {"code": task.code},
                                SCAN_FILENAME, require_empty=True)
             wrote_code = True
         connection.execute("UPDATE download_task SET asset_id=? WHERE id=? AND asset_id IS NOT ?",
                            (main, task.id, main))
-        path = connection.execute("SELECT path FROM asset WHERE id=?", (main,)).fetchone()[0]
     if wrote_code:
         contract.cache_bust()
-    return main, str(path), list(dict.fromkeys([main, *(int(row['id']) for row in rows)]))
+    return main, str(path), landing_group(rows, main, task.code)
 
 
 def _isolate_ads(contract, main: int, folder_ids: list[int]) -> int:
@@ -253,33 +262,47 @@ def run(contract, key: str, handle) -> dict:
         raise UserValueError("errors.downloadPostprocess.notIngested")
     if task.postprocess_state == POSTPROCESS_COMPLETE:
         return {"task_id": task_id, "already_complete": True}
+    run_id = getattr(handle, "run_id", None)
+    if task.postprocess_state == POSTPROCESS_CANCELLED:
+        raise UserValueError("errors.downloads.taskChanged", status_code=409)
+    if run_id is not None and task.postprocess_run_id not in (None, run_id):
+        raise UserValueError("errors.downloads.taskChanged", status_code=409)
     store.postprocess(task_id, POSTPROCESS_RUNNING, detail=Said("labels.downloadPostprocess.recognizing"),
-                      run_id=getattr(handle, "run_id", None))
+                      run_id=run_id, expected=task)
+    task.postprocess_state = POSTPROCESS_RUNNING
+    if run_id is not None:
+        task.postprocess_run_id = run_id
     try:
         main, _path, folder_ids = _bind_main(contract, task)
+        task.asset_id = main
         handle.progress(**stage_label("download.isolateExtras"), throttle=0)
+        store.verify_postprocess(task)
         isolated = _isolate_ads(contract, main, folder_ids)
         handle.progress(**stage_label("download.probeMedia"), throttle=0)
         measured_junk = []
         probed = _probe_folder(contract, task, main, folder_ids, on_junk=measured_junk.append)
+        store.verify_postprocess(task)
         isolated += sum(result['isolated'] for result in measured_junk)
         isolated += _isolate_ads(contract, main, folder_ids)
         handle.progress(**stage_label("download.fetchMetadata"), throttle=0)
         metadata = _collect(contract, main, handle)
+        store.verify_postprocess(task)
         isolated += int(metadata.get('junk_isolated') or 0)
         isolated += _isolate_ads(contract, main, folder_ids)
-        task = store.get(task_id)
         handle.progress(**stage_label("download.organizeFiles"), throttle=0)
         organized = _organize(contract, task, main)
+        store.verify_postprocess(task)
         rows = declared_rows(metadata.get('followups'))
         if rows and getattr(handle, 'run_id', None) is not None:
             contract.task_runs.enqueue_followups(handle.run_id, rows)
     except JobDeferred as error:
         # 给扫描与采集让路：后继回到队列，路让回来后从头续跑，这次不算失败。
-        store.postprocess(task_id, POSTPROCESS_QUEUED, detail=from_error(error))
+        store.postprocess(task_id, POSTPROCESS_QUEUED, detail=from_error(error), expected=task)
         raise
     except Exception as error:
-        store.fail_postprocess(task_id, error, now=contract.downloads.clock())
+        if isinstance(error, UserValueError) and error.code == "errors.downloads.taskChanged":
+            raise
+        store.fail_postprocess(task_id, error, now=contract.downloads.clock(), expected=task)
         contract.downloads.wake()
         raise
     detail = (Said("labels.downloadPostprocess.doneSkipped", reason=organized['skipped'])
@@ -288,7 +311,7 @@ def run(contract, key: str, handle) -> dict:
     if pending:
         detail = Said("labels.downloadPostprocess.donePending", summary=detail,
                       pending="；".join(filter(None, pending))[:300])
-    store.postprocess(task_id, POSTPROCESS_COMPLETE, detail=detail, finished=iso(time.time()))
+    store.postprocess(task_id, POSTPROCESS_COMPLETE, detail=detail, finished=iso(time.time()), expected=task)
     _discard_collect_state(contract, main)
     contract.cache_bust()
     NOTICES.add("download", int(main), task.code or task.display_name)

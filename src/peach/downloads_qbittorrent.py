@@ -13,7 +13,7 @@ import re
 
 import httpx
 
-from . import interface_text
+from . import interface_text, native_stream
 from .downloads import (
     DONE, ERROR, MISSING, RUNNING, DownloadError, DownloadTask, Magnet, Problem, RemoteStatus,
     clean_address, local_target_relative, normalise_local_target, problem_codes,
@@ -60,26 +60,53 @@ def _content_name(item: dict) -> str:
     return relative.as_posix()
 
 
-def _status(item: dict | None) -> RemoteStatus:
-    """把 `torrents/info` 的一行翻成统一状态。"""
-    if not item:
-        return RemoteStatus(MISSING)
-    info_hash = str(item.get("hash") or "").lower()
-    state = str(item.get("state") or "")
-    name = _content_name(item) if state in COMPLETED_STATES else str(item.get("name") or "")
-    target = str(item.get("save_path") or "")
-    try:
-        progress = max(0.0, min(float(item.get("progress") or 0.0), 1.0))
-    except (TypeError, ValueError):
-        progress = 0.0
+def _reported_number(item, field):
+    """旧下载器可能省略大小与剩余量。已经给出的无效值不能被当成零。"""
+    if field not in item:
+        return None
+    value = item[field]
+    return value if type(value) is int and 0 <= value < 2**63 else -1
+
+
+def _phase(info_hash, expected, state, progress, left, size):
+    if module := native_stream.extension():
+        return module.landing_status(info_hash, expected, state, progress, left, size)
+    if not info_hash or info_hash.lower() != expected.lower():
+        return "mismatch"
     if state in FAILED_STATES:
-        code = "errors.downloadsQbittorrent.taskFailed"
+        return ERROR
+    if state not in COMPLETED_STATES or progress != 1.0 or left not in (None, 0):
+        return RUNNING
+    return "mismatch" if size is not None and size <= 0 else DONE
+
+
+def _status(item: dict | None, expected: str, code: str | None = None) -> RemoteStatus:
+    """客户端确认的下载条目、文件状态与目标作品必须一致。"""
+    if item is None:
+        return RemoteStatus(MISSING)
+    if not isinstance(item, dict) or not isinstance(item.get("hash"), str):
+        raise DownloadError("mismatch", "errors.downloadsQbittorrent.wrongTask")
+    info_hash = item["hash"].lower()
+    state = str(item.get("state") or "")
+    raw = item.get("progress")
+    progress = float(raw) if type(raw) in (int, float) and 0 <= raw <= 1 else 0.0
+    phase = _phase(info_hash, expected, state, progress,
+                   _reported_number(item, "amount_left"), _reported_number(item, "size"))
+    if phase == "mismatch":
+        raise DownloadError("mismatch", "errors.downloadsQbittorrent.wrongTask")
+    name = str(item.get("name") or "")
+    target = str(item.get("save_path") or "")
+    if phase == ERROR:
+        reason = "errors.downloadsQbittorrent.taskFailed"
         return RemoteStatus(ERROR, info_hash, name, progress,
-                            interface_text.text(f"server:{code}", {"state": state}),
-                            message_code=code, message_params={"state": state})
-    if state in COMPLETED_STATES:
-        return RemoteStatus(DONE, info_hash, name, 1.0, target=target)
-    return RemoteStatus(RUNNING, info_hash, name, progress, target=target)
+                            interface_text.text(f"server:{reason}", {"state": state}),
+                            message_code=reason, message_params={"state": state})
+    if phase == DONE:
+        from .downloads import landing_identity
+        name = _content_name(item)
+        if not name or not target or (code and landing_identity(name, code) is not True):
+            raise DownloadError("mismatch", "errors.downloadsQbittorrent.wrongWork")
+    return RemoteStatus(phase, info_hash, name, progress, target=target)
 
 
 class QbittorrentClient:
@@ -183,7 +210,14 @@ class QbittorrentClient:
             "GET", "/api/v2/torrents/info", action="readTorrents",
             params={"hashes": info_hash})
         rows = self._json(response, "readTorrents")
-        return rows[0] if isinstance(rows, list) and rows else None
+        if isinstance(rows, list) and not rows:
+            return None
+        if isinstance(rows, list):
+            matches = [row for row in rows if isinstance(row, dict) and isinstance(row.get("hash"), str)
+                       and row["hash"].lower() == info_hash.lower()]
+            if len(matches) == 1:
+                return matches[0]
+        raise DownloadError("mismatch", "errors.downloadsQbittorrent.wrongTask")
 
     def add(self, magnet: Magnet, target: str) -> None:
         response = self._request(
@@ -225,7 +259,7 @@ class QbittorrentProvider:
         with self.client() as client:
             existing = client.torrent(magnet.info_hash)
             if existing is not None:
-                status = _status(existing)
+                status = _status(existing, magnet.info_hash)
                 if status.state != ERROR:
                     return RemoteStatus(status.state, status.remote_id, status.name,
                                         status.progress, adopted=True,
@@ -240,7 +274,7 @@ class QbittorrentProvider:
         if not info_hash:
             return RemoteStatus(MISSING)
         with self.client() as client:
-            return _status(client.torrent(info_hash))
+            return _status(client.torrent(info_hash), info_hash, task.code)
 
     def landed(self, task: DownloadTask) -> bool:
         return self.status(task).state == DONE
