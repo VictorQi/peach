@@ -528,8 +528,9 @@ function useDetailWrite(item: FollowDetailItem, actions: FollowDetailActions, on
     mark(name, false);
   };
   const statusMutation = useMutation({
-    mutationFn: ({ to }: { to: string; was: string }) => apiSend(FOLLOW_STATUS_URL, { item: id, to }),
-    onSuccess: (_result, { to, was }) => {
+    mutationFn: ({ to, was, entries }: { to: string; was: string; entries?: Record<number, string> }) =>
+      apiSend(FOLLOW_STATUS_URL, { item: id, to, expected: was, entries }),
+    onSuccess: (_result, { to, was, entries }) => {
       apply(to);
       setFailure('');
       // 忽略会把这一条从想要里撤掉（两者互斥），想要那颗键要跟着弹起。
@@ -538,10 +539,18 @@ function useDetailWrite(item: FollowDetailItem, actions: FollowDetailActions, on
         void invalidateWants();
       }
       actions.toast(statusReceipt(to), {
-        undo: was !== 'saved' ? async () => { await apiSend(FOLLOW_STATUS_URL, { item: id, to: was }); apply(was) } : undefined,
+        undo: was !== 'saved' ? async () => {
+          try {
+            await apiSend(FOLLOW_STATUS_URL, { item: id, to: was, expected: to, entries });
+            apply(was);
+          } catch (error) {
+            void queryClient.invalidateQueries({ queryKey: key });
+            throw error;
+          }
+        } : undefined,
       });
     },
-    onError: failed,
+    onError: (error) => { void queryClient.invalidateQueries({ queryKey: key }); failed(error) },
     onSettled: (_result, _error, { to }) => settleItemWrite(to),
   });
   const saveMutation = useMutation({
@@ -592,7 +601,9 @@ function useDetailWrite(item: FollowDetailItem, actions: FollowDetailActions, on
     retryWant: () => { void wanted.refetch() },
     toggleWant: () => { if (wanted.isSuccess) startItemWrite('want', () => wantMutation.mutate(want)) },
     save: () => startItemWrite('save', () => saveMutation.mutate()),
-    status: (to: string) => startItemWrite(to, () => statusMutation.mutate({ to, was: item.status })),
+    status: (to: string) => startItemWrite(to, () => statusMutation.mutate({
+      to, was: item.status, entries: item.entry_key ? { [id]: item.entry_key } : undefined,
+    })),
     hide: (index: number) => {
       const next = (item.media_items || []).find((media) => media.index !== index && media.media_kind === 'image');
       mark(`hide:${index}`, true);

@@ -437,20 +437,20 @@ describe('页面', () => {
     expect(host.querySelector('a[href="/subscriptions?tab=add"]')).not.toBeNull();
   });
 
-  it('标记已看：请求体只带条目与目标状态，卡上立刻换状态，回执带撤销', async () => {
+  it('标记和撤销都检查前一状态，回执与卡片同步', async () => {
     const fetcher = serve(feed([group(item(1)), group(item(2))]));
     const given = props();
     const host = await open(given);
     await click(host.querySelector('[data-follow-status="1"][data-to="seen"]'));
     await settle();
     const write = fetcher.mock.calls.find(([url]) => url === '/api/follow/status');
-    expect(JSON.parse(String(write?.[1]?.body))).toEqual({ item: 1, to: 'seen' });
+    expect(JSON.parse(String(write?.[1]?.body))).toEqual({ item: 1, to: 'seen', expected: 'new' });
     expect(host.querySelector<HTMLElement>('[data-follow-item="1"]')?.dataset.status).toBe('seen');
     const toast = given.actions.toast as ReturnType<typeof vi.fn>;
     expect(toast.mock.calls[0]![0]).toBe('已标记已看');
     await act(async () => { await toast.mock.calls[0]![1].undo() });
     const undo = fetcher.mock.calls.filter(([url]) => url === '/api/follow/status').at(-1);
-    expect(JSON.parse(String(undo?.[1]?.body))).toEqual({ item: 1, to: 'new' });
+    expect(JSON.parse(String(undo?.[1]?.body))).toEqual({ item: 1, to: 'new', expected: 'seen' });
   });
 
   it('同一条目的等待态只提交一次，其他条目仍可操作', async () => {

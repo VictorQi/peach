@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import follow_evidence, follow_providers
+from . import follow_evidence, follow_providers, native_stream
 from .coded_text import Said, columns
 from .follow import FollowSourceError, internal_error, write_immutable
 from .follow_image_dims import positive_dims
@@ -782,6 +782,10 @@ class FollowStore:
         在同一批抓取里大量并列，只按它排的话两次查询的相对顺序可以不同，翻页就会
         重复或漏掉条目。
         """
+        if module := native_stream.extension():
+            filters = json.dumps(statuses) if statuses else None
+            rows = module.follow_posts(self._connect(), filters, source_id, int(limit), max(0, int(offset)))
+            return tuple(self._row(row) for row in rows)
         clauses, params = [], []
         if statuses:
             clauses.append(f"i.status IN ({','.join('?' * len(statuses))})")
@@ -799,9 +803,10 @@ class FollowStore:
         return tuple(self._row(row) for row in rows)
 
     def item(self, item_id: int) -> FollowItemRow | None:
-        row = self._connect().execute(
-            self._SELECT + " WHERE i.id=?", (int(item_id),)
-        ).fetchone()
+        if module := native_stream.extension():
+            row = module.follow_post(self._connect(), int(item_id))
+        else:
+            row = self._connect().execute(self._SELECT + " WHERE i.id=?", (int(item_id),)).fetchone()
         return self._row(row) if row is not None else None
 
     @staticmethod

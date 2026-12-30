@@ -359,8 +359,8 @@ describe('关注详情岛', () => {
       await page.locator('#stage [data-follow-detail-save]').click();
       await page.locator('#stage [data-follow-detail-save][aria-label="已保存"]').waitFor();
       assert.deepEqual(opened.stub.writes, [
-        { url: '/api/follow/status', body: { item: 5001, to: 'seen' } },
-        { url: '/api/follow/status', body: { item: 5001, to: 'new' } },
+        { url: '/api/follow/status', body: { item: 5001, to: 'seen', expected: 'new' } },
+        { url: '/api/follow/status', body: { item: 5001, to: 'new', expected: 'seen' } },
         { url: '/api/follow/save', body: { item: 5001 } },
       ]);
       assert.deepEqual(opened.problems, []);

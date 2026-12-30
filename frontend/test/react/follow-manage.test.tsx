@@ -15,7 +15,7 @@ import {
   authorAvatar, authorGroups, authorInitial, authorName, checkReceipt, checkSummary, errorHeadline, feedIntervalText, FEEDS_CHECK_URL, FEED_SOURCE_URL,
   FEEDS_LOOKUP_URL, FEEDS_URL, FOLLOW_CHECK_URL, FOLLOW_MANAGE_KEY,
   FOLLOW_CREDENTIAL_URL, FOLLOW_CREDENTIALS_URL, FOLLOW_RESOLVE_URL, FOLLOW_SOURCE_URL,
-  FOLLOW_STATUS_URL, FOLLOW_SUGGEST_URL, FOLLOW_URL, MARK_BATCH, markAllPending, pageWindow, prefetchFollowManage,
+  FOLLOW_STATUS_URL, FOLLOW_SUGGEST_URL, FOLLOW_URL, MARK_BATCH, markAllPending, unmarkItems, pageWindow, prefetchFollowManage,
   sortLabel, SUGGEST_DEBOUNCE_MS, tableRows,
   type CheckJob, type CredentialData, type CredentialRow, type FeedLookup, type FeedsData, type FollowData,
   type FollowSource, type ResolveJob, type SuggestData,
@@ -1869,8 +1869,10 @@ it('全部标为已看：一页待处理之外的也标完，每批不超过批�
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const path = new URL(url, location.origin).pathname;
     if (path === FOLLOW_STATUS_URL) {
-      const body = JSON.parse(String(init?.body)) as { items: number[]; to: string };
+      const body = JSON.parse(String(init?.body)) as { items: number[]; to: string; expected: string; entries: Record<number, string> };
       expect(body.to).toBe('seen');
+      expect(body.expected).toBe('new');
+      expect(body.entries).toEqual(Object.fromEntries(body.items.map(id => [id, 'key' + id])));
       batches.push(body.items);
       for (const id of body.items) unseen.delete(id);
       return { ok: true, status: 200, json: async () => ({ ok: true, items: body.items }) } as Response;
@@ -1878,13 +1880,31 @@ it('全部标为已看：一页待处理之外的也标完，每批不超过批�
     expect(path).toBe(FOLLOW_URL);
     const page = [...unseen].slice(0, MARK_BATCH);
     return { ok: true, status: 200, json: async () => ({
-      groups: page.map((id) => ({ primary: { id, status: 'new' }, variants: [], duplicates: [] })),
+      groups: page.map((id) => ({ primary: { id, status: 'new', entry_key: 'key' + id }, variants: [], duplicates: [] })),
       has_more: unseen.size > MARK_BATCH }) } as Response;
   }));
   const result = await markAllPending('seen');
   expect(result).toEqual({ total: 1500, failed: 0, error: undefined, marked: [...Array(1500).keys()].map((index) => index + 1) });
   expect(unseen.size).toBe(0);
   expect(batches.map((items) => items.length)).toEqual([1000, 500]);
+});
+
+it('分批撤销保留原目标状态，遇到过期回执就停止', async () => {
+  const writes: { items: number[]; to: string; expected: string }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    writes.push(body);
+    if (writes.length === 2) {
+      return { ok: false, status: 409, json: async () => ({ error: '关注状态已变化' }) } as Response;
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, items: body.items }) } as Response;
+  }));
+  const ids = Array.from({ length: 2500 }, (_, index) => index + 1);
+  await expect(unmarkItems(ids, 'ignored')).rejects.toThrow('关注状态已变化');
+  expect(writes).toEqual([
+    { items: ids.slice(0, 1000), to: 'new', expected: 'ignored' },
+    { items: ids.slice(1000, 2000), to: 'new', expected: 'ignored' },
+  ]);
 });
 
 it('全部标为已看：写失败的那批记进失败数，不反复重取同一批', async () => {

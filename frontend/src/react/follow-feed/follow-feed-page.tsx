@@ -650,25 +650,30 @@ export function useFollowWrite(props: Pick<FollowFeedProps, 'view' | 'revision' 
   const before = (id: number) => {
     const page = mergedPage(queryClient.getQueryData<InfiniteData<FollowPage>>(key));
     for (const group of page?.groups || []) {
-      for (const item of [group.primary, ...group.variants, ...group.duplicates]) if (item.id === id) return item.status;
+      for (const item of [group.primary, ...group.variants, ...group.duplicates]) {
+        if (item.id === id) return { was: item.status, entries: item.entry_key ? { [id]: item.entry_key } : undefined };
+      }
     }
-    return 'new';
+    return { was: 'new', entries: undefined };
   };
   /* 回调写在钩子上而不是每次 `mutate` 上：连点两张卡时，`mutate` 上的回调只有最后那一次会跑。 */
   const statusMutation = useMutation({
-    mutationFn: ({ id, to }: { id: number; to: string; was: string }) => apiSend(FOLLOW_STATUS_URL, { item: id, to }),
-    onSuccess: (_result, { id, to, was }) => {
+    mutationFn: ({ id, to, was, entries }: { id: number; to: string } & ReturnType<typeof before>) =>
+      apiSend(FOLLOW_STATUS_URL, { item: id, to, expected: was, entries }),
+    onSuccess: (_result, { id, to, was, entries }) => {
       apply(id, to);
       refresh();
       actions.toast(STATUS_RECEIPTS[to] || t('follow:followDetail.statusUpdated'), {
         undo: was !== 'saved' ? async () => {
-          await apiSend(FOLLOW_STATUS_URL, { item: id, to: was });
-          apply(id, was);
-          refresh();
+          try {
+            await apiSend(FOLLOW_STATUS_URL, { item: id, to: was, expected: to, entries });
+            apply(id, was);
+          } finally { refresh() }
         } : undefined,
       });
     },
     onError: (error, { id }) => {
+      refresh();
       mark(id, requestErrorMessage(error), setFailures);
       actions.failure(t('follow:followDetail.updateStatusAction'), error);
     },
@@ -694,7 +699,7 @@ export function useFollowWrite(props: Pick<FollowFeedProps, 'view' | 'revision' 
     if (!beginFollowItemWrite(id)) return;
     mark(id, to, setBusy);
     mark(id, '', setFailures);
-    latest.current.statusMutation.mutate({ id, to, was: latest.current.before(id) });
+    latest.current.statusMutation.mutate({ id, to, ...latest.current.before(id) });
   }, []);
   const save = useCallback((id: number) => {
     if (!beginFollowItemWrite(id)) return;

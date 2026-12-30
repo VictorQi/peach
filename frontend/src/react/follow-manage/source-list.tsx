@@ -410,7 +410,7 @@ export function SourceList(props: SourceListProps) {
 
   /** 未看条目的批量标记：按 1000 条一批调批量接口，一页待处理之外的也接着标完（`markAllPending`）。 */
   const markAll = useMutation({
-    mutationFn: markAllPending,
+    mutationFn: ({ to, keys }: { to: string; keys: Map<number, string> }) => markAllPending(to, keys),
     onSuccess: (result) => {
       void reloadFollowManage();
       if (result.failed) {
@@ -455,8 +455,12 @@ export function SourceList(props: SourceListProps) {
         : { title: t('follow:sourceList.markIgnored'), body: t('follow:sourceList.markIgnoredBody', { count }),
             recovery: t('shell:batchFollow.ignoreRecovery') },
       run: async () => {
-        marked = (await markAll.mutateAsync(to)).marked;
-        return async () => { await unmarkItems(marked); await reloadFollowManage() };
+        const keys = new Map<number, string>();
+        marked = (await markAll.mutateAsync({ to, keys })).marked;
+        return async () => {
+          try { await unmarkItems(marked, to, keys) }
+          finally { await reloadFollowManage() }
+        };
       },
       receipt: () => t('follow:sourceList.bulkMarked', { count: marked.length }),
     };

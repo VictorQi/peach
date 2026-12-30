@@ -329,7 +329,7 @@ describe('写操作', () => {
     expect(message).toBe('已标记看过');
     await options!.undo!();
     await settle();
-    expect(posts(fetcher)).toEqual([['/api/follow/status', { item: 5, to: 'seen' }], ['/api/follow/status', { item: 5, to: 'new' }]]);
+    expect(posts(fetcher)).toEqual([['/api/follow/status', { item: 5, to: 'seen', expected: 'new' }], ['/api/follow/status', { item: 5, to: 'new', expected: 'seen' }]]);
     expect(host.querySelector('[data-follow-detail-status="seen"]')?.getAttribute('aria-pressed')).toBe('false');
   });
 

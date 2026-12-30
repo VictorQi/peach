@@ -110,6 +110,7 @@ export interface FollowMediaItem {
 /** 一条抓回来的更新。只列这一页读到的字段，其余原样留给详情。 */
 export interface FollowItem {
   id: number;
+  entry_key?: string;
   title: string;
   status: string;
   provider: string;

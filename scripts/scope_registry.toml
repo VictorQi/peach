@@ -8,7 +8,7 @@ checks = [
     "test_reference_updates.py", "test_readme_contracts.py", "test_complexity_ratchet.py",
     "test_source_assertion_ratchet.py", "test_python_lint.py",
 ]
-follow = ["test_follow*.py", "test_http.py", "test_migrations.py", "test_wants_web.py"]
+follow = ["test_follow*.py", "test_native_follow_history.py", "test_http.py", "test_migrations.py", "test_wants_web.py"]
 catalog = [
     "test_native_review.py", "test_native_wants.py", "test_native_releases.py",
     "test_native_discovery.py", "test_native_catalog_page.py", "test_native_work_detail.py", "test_native_resources.py",
