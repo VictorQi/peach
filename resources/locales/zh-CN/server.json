@@ -1321,6 +1321,7 @@
       "entryNotObject": "每一项必须是对象",
       "invalidImageDims": "width/height 必须是正整数",
       "sourceMissing": "这个关注来源不存在",
+      "sourceChanged": "这个关注来源已变化，请刷新后再操作",
       "addedPendingCheck": "已登记，等待检查更新",
       "addedCheckBusy": "已登记，另一次检查正在进行，这条稍后再查",
       "addedMissingCredentials": "已登记，来源凭据尚未配置完整，暂未检查",

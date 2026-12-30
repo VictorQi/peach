@@ -65,7 +65,7 @@ import {
   type TableRow as SourceTableRow,
 } from './follow-manage';
 import { AuthorAvatar, ErrorLine, SourceIcon, SourceLink, StatusBadge } from './source-view';
-import { codedText, jobText } from '../../core/server-text';
+import { codedText, jobText, serverLabel } from '../../core/server-text';
 import { FOLLOW_CHECK_TASK } from '../../running-tasks';
 import { joinList, t } from '../../i18n';
 import type { RangeKind } from '../../column-filters';
@@ -300,6 +300,7 @@ export function SourceList(props: SourceListProps) {
   const commitRectangle = (keys: string[], add: boolean) => onSelected(new Set([...(add ? selected : []), ...keys.map(Number)]));
   const rectangle = useRectangleSelection(commitRectangle, { selecting: props.selecting, start: '[data-source-divider]' });
   const sources = data.sources;
+  const byId = useMemo(() => new Map(sources.map(source => [source.id, source])), [sources]);
   const aliases = useMemo(() => data.author_aliases || [], [data.author_aliases]);
   const counts = data.counts || {};
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set<string>());
@@ -359,8 +360,8 @@ export function SourceList(props: SourceListProps) {
   /* 单条移除只把那一条从缓存里去掉，顺手把它从勾选里也去掉：否则底部那条会一直算着
      一个已经不存在的来源。 */
   const remove = useMutation({
-    mutationFn: (id: number) => removeSource(id),
-    onSuccess: (_result, id) => {
+    mutationFn: removeSource,
+    onSuccess: (_result, { id }) => {
       dropSources([id]);
       onSelected(toggleGroup(selected, [id], false));
       toast(t('follow:sourceList.unfollowed'));
@@ -371,9 +372,9 @@ export function SourceList(props: SourceListProps) {
   /* 行尾的开关只写这一条并改本地那一行；批量那条路会顺手清勾选、弹「已启用 n 个」，
      一枚开关不该有这两样动静。 */
   const toggleEnabled = useMutation({
-    mutationFn: (work: { id: number; enabled: boolean }) => setSourceEnabled(work.id, work.enabled),
+    mutationFn: (work: { source: FollowSource; enabled: boolean }) => setSourceEnabled(work.source, work.enabled),
     onSuccess: (_result, work) => {
-      patchSource(work.id, { enabled: work.enabled });
+      patchSource(work.source.id, { enabled: work.enabled });
       setProblem('');
     },
     onError: (cause) => setProblem(errorMessage(cause)),
@@ -382,15 +383,17 @@ export function SourceList(props: SourceListProps) {
   const removeSourceRow = (source: FollowSource) => void confirmModal({
     title: t('follow:sourceList.unfollow'), body: t('follow:sourceList.unfollowBody'),
     confirmLabel: t('follow:sourceList.unfollow'), danger: true, holdToConfirm: true,
-    onConfirm: () => remove.mutateAsync(source.id),
+    onConfirm: () => remove.mutateAsync(source),
   });
 
   /** 批量：一次请求一条，有界并发。串行发几百条是实测的卡点，一次全发出去又会自己挤自己。 */
   const bulk = useMutation({
-    mutationFn: async (work: { ids: number[]; action: 'enabled' | 'paused' | 'remove' }) => {
+    mutationFn: async (work: { ids: number[]; owners: ReadonlyMap<number, FollowSource>; action: 'enabled' | 'paused' | 'remove' }) => {
       const results = await mapLimit(work.ids, 4, async (id: number) => {
-        if (work.action === 'remove') await removeSource(id);
-        else await setSourceEnabled(id, work.action === 'enabled');
+        const source = work.owners.get(id);
+        if (!source) throw new Error(serverLabel('api.follow.sourceMissing', ''));
+        if (work.action === 'remove') await removeSource(source);
+        else await setSourceEnabled(source, work.action === 'enabled');
       });
       return { ...work, done: work.ids.filter((_id, at) => results[at]?.ok), results };
     },
@@ -429,11 +432,20 @@ export function SourceList(props: SourceListProps) {
     confirm: (ids) => ({ title: enable ? t('follow:sourceList.enableMany') : t('follow:sourceList.pauseMany'),
       body: t(enable ? 'follow:sourceList.enableManyBody' : 'follow:sourceList.pauseManyBody', { count: ids.length }) }),
     run: async (ids) => {
-      const flipped = ids.filter((id) => sources.find((source) => source.id === id)?.enabled !== enable);
-      const { done } = await bulk.mutateAsync({ ids: flipped, action: enable ? 'enabled' : 'paused' });
+      const flipped = ids.filter((id) => byId.get(id)?.enabled !== enable);
+      const { done } = await bulk.mutateAsync({ ids: flipped, owners: byId, action: enable ? 'enabled' : 'paused' });
       return async () => {
-        await mapLimit(done, 4, (id: number) => setSourceEnabled(id, !enable));
-        for (const id of done) patchSource(id, { enabled: !enable });
+        const restored = await mapLimit(done, 4, async (id: number) => {
+          const source = byId.get(id);
+          if (!source) throw new Error(serverLabel('api.follow.sourceMissing', ''));
+          await setSourceEnabled(source, !enable, enable);
+          patchSource(id, { enabled: !enable });
+        });
+        const failed = restored.find(result => !result.ok);
+        if (failed && !failed.ok) {
+          await reloadFollowManage();
+          throw failed.error;
+        }
       };
     },
     receipt: (ids) => t(enable ? 'follow:sourceList.bulkEnabled' : 'follow:sourceList.bulkPaused', { count: ids.length }),
@@ -442,7 +454,7 @@ export function SourceList(props: SourceListProps) {
     key: 'delete', label: t('follow:shared.delete'), reversal: 'irreversible', danger: true, holdToConfirm: true,
     confirm: (ids) => ({ title: t('follow:sourceList.deleteManyTitle', { count: ids.length }), danger: true,
       body: t('follow:sourceList.deleteManyBody'), confirmLabel: t('follow:sourceList.deleteSelected') }),
-    run: async (ids) => { await bulk.mutateAsync({ ids: [...ids], action: 'remove' }) },
+    run: async (ids) => { await bulk.mutateAsync({ ids: [...ids], owners: byId, action: 'remove' }) },
     receipt: (ids) => t('follow:sourceList.bulkDeleted', { count: ids.length }),
   };
   /* 「全部标记」作用于全部未看条目，条目在写入那一刻才取齐；撤销把标上的那些改回未看。 */
@@ -467,7 +479,7 @@ export function SourceList(props: SourceListProps) {
   };
 
   const toggleSourceRow = (source: FollowSource, enabled: boolean) =>
-    toggleEnabled.mutate({ id: source.id, enabled });
+    toggleEnabled.mutate({ source, enabled });
 
   const handlers = useRef<RowHandlers>({
     check: startChecking, toggle: toggleSourceRow, remove: removeSourceRow, busy: false, readOnly,

@@ -1321,6 +1321,7 @@
       "entryNotObject": "Each entry must be an object.",
       "invalidImageDims": "width/height must be positive integers.",
       "sourceMissing": "This follow source doesn't exist.",
+      "sourceChanged": "This follow source has changed. Refresh and try again.",
       "addedPendingCheck": "Added. Waiting to check for updates.",
       "addedCheckBusy": "Added. Another check is running, so this one will be checked later.",
       "addedMissingCredentials": "Added. Complete the source credentials to check for updates.",

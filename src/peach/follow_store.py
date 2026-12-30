@@ -380,6 +380,39 @@ def _hidden_keys(raw):
         return None
     return tuple(values)
 
+def entry_key(provider, ref, external):
+    """关联站点、来源和站内编号，防止数字行号复用后把旧回执应用到新动态。"""
+    if module := native_stream.extension():
+        return module.follow_entry_key(provider, ref, external)
+    digest = hashlib.sha256()
+    for part in (provider, ref, external):
+        data = part.encode()
+        digest.update(len(data).to_bytes(8, 'big'))
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def _apply_source(connection, source_id, stamp, enabled, guard):
+    row = connection.execute(
+        "SELECT provider,ref,created_at,enabled FROM follow_source WHERE id=?", (source_id,),
+    ).fetchone()
+    if row is None:
+        return 'missing'
+    if guard is not None and guard != (entry_key(row[0], row[1], row[2]), bool(row[3])):
+        return 'changed'
+    if enabled is not None:
+        connection.execute("UPDATE follow_source SET enabled=?,updated_at=? WHERE id=?",
+                           (int(enabled), stamp, source_id))
+        return 'ok'
+    # 外键动作未开启时也要保留想要快照，不能让复用行号的新动态认领旧记录。
+    connection.execute("UPDATE want_item SET follow_item_id=NULL WHERE follow_item_id IN"
+                       " (SELECT id FROM follow_item WHERE source_id=?)", (source_id,))
+    connection.execute("DELETE FROM follow_playback WHERE follow_item_id IN"
+                       " (SELECT id FROM follow_item WHERE source_id=?)", (source_id,))
+    connection.execute("DELETE FROM follow_item WHERE source_id=?", (source_id,))
+    connection.execute("DELETE FROM follow_source WHERE id=?", (source_id,))
+    return 'ok'
+
 class FollowStore:
     def __init__(self, connect, *, sources_root: Path | None = None):
         """`connect` 是返回 sqlite3 连接的可调用对象；由调用方决定读写事务边界。"""
@@ -397,31 +430,24 @@ class FollowStore:
         stamp = _now_text(moment)
         payload = json.dumps(metadata or {}, ensure_ascii=False)
         connection = self._connect()
-        connection.execute(
+        fields = (entity_id, provider, ref, label, url, semantics, payload, stamp, stamp)
+        if module := native_stream.extension():
+            return module.follow_register(connection, fields)
+        row = connection.execute(
             "INSERT INTO follow_source"
             "(entity_id,provider,ref,label,url,semantics,metadata_json,created_at,updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?)"
-            " ON CONFLICT(provider,ref) DO UPDATE SET"
-            "  label=excluded.label, url=excluded.url, semantics=excluded.semantics,"
-            "  entity_id=COALESCE(excluded.entity_id, follow_source.entity_id),"
-            "  metadata_json=CASE WHEN excluded.metadata_json='{}'"
-            "    THEN follow_source.metadata_json ELSE excluded.metadata_json END,"
-            "  updated_at=excluded.updated_at",
-            (entity_id, provider, ref, label, url, semantics, payload, stamp, stamp),
-        )
-        row = connection.execute(
-            "SELECT id FROM follow_source WHERE provider=? AND ref=?", (provider, ref)
+            " VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(provider,ref) DO UPDATE SET"
+            " label=excluded.label,url=excluded.url,semantics=excluded.semantics,"
+            " entity_id=COALESCE(excluded.entity_id,follow_source.entity_id),"
+            " metadata_json=CASE WHEN excluded.metadata_json='{}' THEN follow_source.metadata_json"
+            " ELSE json_patch(follow_source.metadata_json,excluded.metadata_json) END,"
+            " updated_at=excluded.updated_at RETURNING id", fields,
         ).fetchone()
         return int(row[0])
 
     def merge_source_metadata(self, source_id: int, patch: dict,
                               moment: datetime | None = None) -> None:
-        """把几个键并进一条来源的 metadata，其余键原样留着。
-
-        `register` 的 metadata 是整块替换，用它补一个后来才会解析的字段会把登记时
-        写下的 `author_key` 一起抹掉。这里走 `json_patch`，所以补齐旧来源和重跑
-        都是安全的。
-        """
+        """补充指定的来源资料，保留已有的其他字段。"""
         if not patch:
             return
         self._connect().execute(
@@ -431,11 +457,23 @@ class FollowStore:
         )
 
     def set_enabled(self, source_id: int, enabled: bool,
-                    moment: datetime | None = None) -> None:
-        self._connect().execute(
-            "UPDATE follow_source SET enabled=?, updated_at=? WHERE id=?",
-            (1 if enabled else 0, _now_text(moment), source_id),
-        )
+                    moment: datetime | None = None, *, guard=None) -> None:
+        if not isinstance(enabled, bool):
+            raise UserValueError('api.follow.sourceMissing')
+        self._change_source(source_id, enabled, _now_text(moment), guard)
+
+    def _change_source(self, source_id, enabled, stamp, guard):
+        if type(source_id) is not int or not 0 < source_id < 2**63:
+            raise UserValueError('api.follow.sourceMissing')
+        connection = self._connect()
+        if module := native_stream.extension():
+            outcome = module.follow_change_source(connection, source_id, stamp, enabled, guard)
+        else:
+            outcome = _apply_source(connection, source_id, stamp, enabled, guard)
+        if outcome == 'changed':
+            raise UserValueError('api.follow.sourceChanged', status_code=409)
+        if outcome != 'ok' and (enabled is not None or guard is not None):
+            raise UserValueError('api.follow.sourceMissing')
 
     def sources(self, *, enabled_only: bool = False) -> tuple[sqlite3.Row, ...]:
         clause = " WHERE enabled=1" if enabled_only else ""
@@ -716,22 +754,9 @@ class FollowStore:
             f" AND {predicate}", (source_id,))
         return frozenset(str(row[0]) for row in rows)
 
-    def remove_source(self, source_id: int) -> None:
-        """删掉一条来源登记。
-
-        哪张表、要不要连带清理，属于这一层的知识。写成 Web 处理函数里一句裸
-        DELETE 的话，换存储结构时得去处理函数里找 SQL。
-
-        条目与播放记录由这里显式删：连接的 `PRAGMA foreign_keys` 是 OFF，表上的
-        `ON DELETE CASCADE` 不会执行。留下的孤儿条目让全库 `foreign_key_check` 不为 0，
-        补别名后继合并实体时照这个结果回滚，每一次合并都失败。
-        """
-        connection = self._connect()
-        connection.execute(
-            "DELETE FROM follow_playback WHERE follow_item_id IN"
-            " (SELECT id FROM follow_item WHERE source_id=?)", (source_id,))
-        connection.execute("DELETE FROM follow_item WHERE source_id=?", (source_id,))
-        connection.execute("DELETE FROM follow_source WHERE id=?", (source_id,))
+    def remove_source(self, source_id: int, *, guard=None) -> None:
+        """取消关注时保留想要快照，解除动态关联，同时删除该来源的播放记录。"""
+        self._change_source(source_id, None, '', guard)
 
     def record_error(self, source_id: int, message: str,
                      moment: datetime | None = None, *, status: str = "error") -> None:
