@@ -10,7 +10,7 @@ checks = [
 ]
 follow = [
     "test_follow*.py", "test_native_follow_history.py", "test_native_post_media.py",
-    "test_native_follow_index.py", "test_native_follow_bindings.py", "test_native_follow_source.py", "test_native_follow_fields.py", "test_native_follow_cycle.py",
+    "test_native_follow_index.py", "test_native_follow_bindings.py", "test_native_follow_source.py", "test_native_follow_fields.py", "test_native_follow_cycle.py", "test_native_follow_save.py",
     "test_http.py", "test_migrations.py", "test_wants_web.py",
 ]
 catalog = [

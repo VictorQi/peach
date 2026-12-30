@@ -54,7 +54,7 @@ pub fn follow_order(
     py.detach(move || follow::by_score(&rows, descending, scale))
 }
 
-fn selection(ids: &[i64]) -> String {
+pub(super) fn selection(ids: &[i64]) -> String {
     let body = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
     format!("[{body}]")
 }

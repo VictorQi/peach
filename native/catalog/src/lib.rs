@@ -22,6 +22,7 @@ pub mod related;
 pub mod releases;
 pub mod resources;
 pub mod roots;
+pub mod saves;
 pub mod search;
 pub mod stats;
 pub mod taste;

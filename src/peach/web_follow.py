@@ -2494,11 +2494,13 @@ def w_follow_activity(contract, body) -> dict:
 
 def w_follow_save(contract, body) -> dict:
     item_ids = _write_item_ids(body)
+    entries = _entry_keys(body.get('entries'), item_ids)
     with contract.database.write_transaction() as connection:
         store = _store(contract, connection)
-        asset_ids = [store.save_asset(item_id, confirm=True) for item_id in item_ids]
+        asset_ids = store.save_items(item_ids, confirm=True, entries=entries)
         # 保存进账本就是入库：想要这一条的标「已入库」（`wants.reconcile` 按 asset_id 认）。
         wants.reconcile(connection, asset_ids)
+    contract.cache_bust()
     result = {"ok": True, "items": item_ids, "asset_ids": asset_ids}
     if len(item_ids) == 1:
         result.update({"item": item_ids[0], "asset_id": asset_ids[0]})

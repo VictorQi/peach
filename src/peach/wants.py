@@ -428,12 +428,21 @@ def reconcile(connection, asset_ids: Iterable[int], *, now: str | None = None) -
         hits += [(int(want_id), by_follow[int(item_id)]) for want_id, item_id in connection.execute(
             f"SELECT id,follow_item_id FROM want_item WHERE state<>'acquired' AND follow_item_id IN "
             f"({','.join('?' * len(item_batch))})", item_batch)]
-    for want_id, asset_id in hits:
-        connection.execute(
-            "UPDATE want_item SET state='acquired',acquired_asset_id=?,acquired_at=?,"
-            "acquired_source=?,acquired_batch=?,updated_at=? WHERE id=?",
-            (asset_id, moment, AUTO_SOURCE, batch_id, moment, want_id))
-    return sorted(want_id for want_id, _asset in hits)
+    written = []
+    module = native_stream.extension()
+    for offset in range(0, len(hits), 1000):
+        links = hits[offset:offset + 1000]
+        if module:
+            written.extend(module.want_acquire(connection, links, moment, AUTO_SOURCE, batch_id))
+        else:
+            changed = connection.execute(
+                "UPDATE want_item SET state='acquired',acquired_asset_id=winner.value,"
+                " acquired_at=?2,acquired_source=?3,acquired_batch=?4,updated_at=?2"
+                " FROM json_each(?1) AS winner WHERE want_item.id=CAST(winner.key AS INTEGER)"
+                " AND want_item.state<>'acquired' RETURNING id",
+                (json.dumps(dict(links)), moment, AUTO_SOURCE, batch_id))
+            written.extend(row[0] for row in changed)
+    return sorted(written)
 
 
 def planned_revert(connection, source: str, batch: str = "") -> list[dict]:

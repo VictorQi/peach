@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'follow-save' ? '/posts/1'
   : action === 'follow-cycle' ? '/subscriptions?tab=list'
   : action === 'follow-fields' ? '/settings/subscriptions'
   : action === 'follow-register' ? '/follow-manage?tab=add'
@@ -107,6 +108,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'follow-save') {
+    await verifySavedLink();
   } else if (action === 'follow-cycle') {
     await verifyFollowChecks();
   } else if (action === 'follow-fields') {
@@ -512,6 +515,55 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifySavedLink() {
+  const origin=new URL(page.url()).origin;
+  const button=page.locator('#stage [data-follow-detail-save]');
+  await button.waitFor();
+  assert.equal(await button.isEnabled(),true);
+  const write=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/follow/save'&&response.request().method()==='POST');
+  await button.click();
+  const reply=await write;
+  assert.equal(reply.status(),200);
+  const token=reply.request().postDataJSON().entries['1'];
+  assert.match(token,/^[0-9a-f]{64}$/);
+  const body=await reply.json();
+  assert.equal(body.item,1);
+  assert.equal(body.asset_id,1);
+  await page.locator('#stage [data-follow-detail-save][aria-label="已保存"]').waitFor();
+  await page.reload();
+  await button.waitFor();
+  assert.equal(await button.getAttribute('aria-label'),'已保存');
+  assert.equal(await button.isDisabled(),true);
+  const stale=await page.request.post(origin+'/api/follow/save',{headers:{Origin:origin},
+    data:{item:2,entries:{'2':token}}});
+  assert.equal(stale.status(),409);
+  const untouched=await(await page.request.get(origin+'/api/follow?item=2')).json();
+  assert.equal(untouched.groups[0].primary.status,'seen');
+  const entries={'1':token,'2':untouched.groups[0].primary.entry_key};
+  assert.notEqual(entries['2'],token);
+  await page.screenshot({path:join(artifacts,'linked-reload.png')});
+  await page.goto(origin+'/follow');
+  const later=page.locator('[data-follow-list] [data-follow-item="2"]');
+  await later.waitFor();
+  await later.hover();
+  const fromList=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/save'&&r.request().method()==='POST');
+  await later.locator('[data-follow-save="2"]').click();
+  const listed=await fromList;
+  assert.equal(listed.status(),200);
+  assert.deepEqual(listed.request().postDataJSON(),{item:2,entries:{'2':entries['2']}});
+  await page.locator('[data-follow-item="2"][data-status="saved"]').waitFor();
+  assert.equal(await later.locator('[data-follow-save="2"]').isDisabled(),true);
+  await page.screenshot({path:join(artifacts,'linked-list.png')});
+  const all=await page.request.post(origin+'/api/follow/save',{headers:{Origin:origin},data:{items:[2,1,2],entries}});
+  assert.equal(all.status(),200);
+  const saved=await all.json();
+  assert.deepEqual(saved.items,[2,1]);
+  assert.deepEqual(saved.asset_ids,[1,1]);
+  const summary=await(await page.request.get(origin+'/api/follow?summary=1')).json();
+  assert.equal(summary.counts.saved,2);
+  assert.equal(summary.counts.seen,0);
 }
 
 async function verifyFollowChecks() {

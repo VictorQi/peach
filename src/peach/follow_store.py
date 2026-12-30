@@ -1,8 +1,8 @@
 """追更订阅与候选条目的 ledger 边界。
 
 这一层只负责登记与候选：`follow_item` 的 `status` 停在 `new`/`seen` 时，不影响任何
-asset、标签或反馈。只有 `save_asset()` 会写出真相，而它要求显式 `confirm=True`，
-并且只 INSERT 一条 `location='online'` 的新 asset，绝不改写既有真相字段。
+asset、标签或反馈。单条和批量保存都要求显式 `confirm=True`。
+已有资产保留原样。需要登记时只新增 `location='online'` 的行。
 
 原始响应按来源存进 `peach-data/sources/follow/`，写下就不改；和上一份相同就不再写，
 每个来源只留最近几份和被条目引用的（`follow_evidence`）。条件请求游标存在
@@ -412,6 +412,57 @@ def _apply_source(connection, source_id, stamp, enabled, guard):
     connection.execute("DELETE FROM follow_item WHERE source_id=?", (source_id,))
     connection.execute("DELETE FROM follow_source WHERE id=?", (source_id,))
     return 'ok'
+
+
+def _save_targets(connection, ids, entries):
+    rows = connection.execute(
+        "SELECT i.id,s.enabled,i.asset_id,a.id,a.disposal IS NOT NULL,coalesce(length(i.url),0)>0,"
+        " found.id,found.disposal IS NOT NULL,s.provider,s.ref,i.external_id,i.hidden_media_json IS NOT NULL"
+        " FROM follow_item i JOIN follow_source s ON s.id=i.source_id"
+        " LEFT JOIN asset a ON a.id=i.asset_id"
+        " LEFT JOIN asset found ON i.asset_id IS NULL AND found.location='online' AND found.path=i.url"
+        " WHERE i.id IN (SELECT value FROM json_each(?))", (json.dumps(ids),)).fetchall()
+    if entries is not None and any(entries.get(row[0]) != entry_key(*row[8:11]) for row in rows):
+        return 'changed', [], []
+    available = {row[0] for row in rows}
+    for key in ids:
+        if key not in available:
+            return 'absent', [], [key]
+    targets, details = {}, []
+    for row in rows:
+        key, enabled, linked, existing, removed, has_url, matched, withdrawn = row[:8]
+        if row[11]:
+            details.append(key)
+        if not enabled or key in targets:
+            return 'unavailable', [], []
+        if linked is not None:
+            if linked != existing or removed:
+                return 'unavailable', [], []
+            targets[key] = linked
+        elif not has_url:
+            return 'missing', [], []
+        elif withdrawn:
+            return 'unavailable', [], []
+        else:
+            targets[key] = matched
+    if len(targets) != len(ids):
+        return 'unavailable', [], []
+    return 'ok', [targets[key] for key in ids], details
+
+
+def _checked_targets(module, connection, ids, entries):
+    status, targets, verify = (module.follow_save_plan(connection, ids, entries) if module
+                               else _save_targets(connection, ids, entries))
+    if status == 'absent':
+        raise FollowSourceError("errors.followStore.itemNotFound", {"id": verify[0]})
+    if status == 'changed':
+        raise UserValueError('api.follow.mediaChanged', status_code=409)
+    if status == 'missing':
+        raise FollowSourceError("errors.followStore.noWorkUrl")
+    if status != 'ok':
+        raise UserValueError('api.follow.itemUnavailable', status_code=409)
+    return targets, verify
+
 
 class FollowStore:
     def __init__(self, connect, *, sources_root: Path | None = None):
@@ -1264,53 +1315,66 @@ class FollowStore:
 
     def save_asset(self, item_id: int, *, confirm: bool = False,
                    moment: datetime | None = None) -> int:
-        """把一个候选保存成 `location='online'` 的 asset。
+        """通过保存入口显式确认，现有资产与手工资料原样保留。"""
+        return self.save_items([item_id], confirm=confirm, moment=moment)[0]
 
-        这是真相写入，必须显式 `confirm=True`。它只 INSERT 新行并回填 `asset_id`，
-        不改写任何既有 asset 的真相字段，也不下载媒体。
-        """
-        if not confirm:
+    def save_items(self, item_ids, *, confirm=False, moment=None, entries=None):
+        """一次核对整批动态再登记，同一网址只新增一次。事务由调用者持有。"""
+        if confirm is not True:
             raise internal_error("writing the ledger requires explicit confirm=True")
+        if not 0 < len(item_ids) <= 1000 or not all(type(i) is int and 0 < i < 2**63 for i in item_ids):
+            raise UserValueError('api.follow.itemUnavailable')
         connection = self._connect()
-        row = connection.execute(
-            self._SELECT + " WHERE i.id=?", (item_id,)).fetchone()
-        if row is None:
-            raise FollowSourceError("errors.followStore.itemNotFound", {"id": item_id})
-        item = self._row(row)
-        if item is None:
-            raise FollowSourceError("errors.followStore.itemNotFound", {"id": item_id})
-        if item.asset_id:
-            return item.asset_id
-        if not item.url:
-            raise FollowSourceError("errors.followStore.noWorkUrl")
+        module = native_stream.extension()
+        targets, verify = _checked_targets(module, connection, item_ids, entries)
+        # 有隐藏记录时沿用完整校验。仅需现有关联时跳过附件与媒体资料。
+        needed = {key for key, asset in zip(item_ids, targets, strict=True) if asset is None}
+        needed.update(verify)
+        items = self.items_by_id(needed) if needed else {}
+        for key in needed:
+            if key not in items:
+                raise FollowSourceError("errors.followStore.itemNotFound", {"id": key})
         stamp = _now_text(moment)
-        existing = connection.execute(
-            "SELECT id FROM asset WHERE location='online' AND path=?", (item.url,)
-        ).fetchone()
-        if existing is not None:
-            asset_id = int(existing[0])
+        created, links = {}, []
+        for key, asset_id in zip(item_ids, targets, strict=True):
+            if asset_id is None:
+                item = items[key]
+                if item.url not in created:
+                    created[item.url] = self._publish_online(connection, item, stamp)
+                asset_id = created[item.url]
+            links.append((key, asset_id))
+        if module:
+            module.follow_save_links(connection, links)
         else:
-            creator = connection.execute(
-                "SELECT canonical_name FROM entity WHERE id=?", (item.entity_id,)
-            ).fetchone() if item.entity_id else None
-            cursor = connection.execute(
-                "INSERT INTO asset(location,path,name,medium,creator,duration,"
-                "release_date,first_seen,last_seen) VALUES('online',?,?,?,?,?,?,?,?)",
-                (item.url, item.title, _medium_for(item), creator[0] if creator else None,
-                 item.duration,
-                 (item.published_at or "")[:10] or None, stamp, stamp),
-            )
-            asset_id = int(cursor.lastrowid)
-            if item.entity_id:
-                connection.execute(
-                    "INSERT OR IGNORE INTO asset_entity(asset_id,entity_id,role,source,"
-                    "confidence,first_seen_at,last_seen_at)"
-                    " VALUES(?,?,'creator',?,1.0,?,?)",
-                    (asset_id, item.entity_id, f"follow:{item.provider}", stamp, stamp))
-        connection.execute(
-            "UPDATE follow_item SET status='saved', asset_id=? WHERE id=?",
-            (asset_id, item_id))
+            connection.execute(
+                "UPDATE follow_item SET status='saved',asset_id=link.value FROM json_each(?) AS link"
+                " WHERE follow_item.id=CAST(link.key AS INTEGER)"
+                " AND (follow_item.asset_id IS NULL OR (follow_item.asset_id=link.value AND follow_item.status<>'saved'))",
+                (json.dumps(dict(links)),))
+        return [asset for _, asset in links]
+
+    @staticmethod
+    def _publish_online(connection, item, stamp):
+        """使用现有账本入口登记新作品。复用已有资产时不进入这里。"""
+        creator = connection.execute(
+            "SELECT canonical_name FROM entity WHERE id=?", (item.entity_id,)
+        ).fetchone() if item.entity_id else None
+        cursor = connection.execute(
+            "INSERT INTO asset(location,path,name,medium,creator,duration,"
+            "release_date,first_seen,last_seen) VALUES('online',?,?,?,?,?,?,?,?)",
+            (item.url, item.title, _medium_for(item), creator[0] if creator else None,
+             item.duration,
+             (item.published_at or "")[:10] or None, stamp, stamp),
+        )
+        asset_id = int(cursor.lastrowid)
+        if item.entity_id:
+            connection.execute(
+                "INSERT OR IGNORE INTO asset_entity(asset_id,entity_id,role,source,"
+                "confidence,first_seen_at,last_seen_at)"
+                " VALUES(?,?,'creator',?,1.0,?,?)",
+                (asset_id, item.entity_id, f"follow:{item.provider}", stamp, stamp))
         return asset_id
+
 
     # ---- 跨作者合集的存量清退 -------------------------------------------
 
