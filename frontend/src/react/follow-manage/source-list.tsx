@@ -340,7 +340,7 @@ export function SourceList(props: SourceListProps) {
     queryKey: FOLLOW_CHECK_KEY,
     taskKey: FOLLOW_CHECK_TASK,
     queryFn: ({ signal }) => fetchCheckJob(signal),
-    start: (ids) => startCheck(ids),
+    start: (ids) => startCheck(ids, byId),
     onError: (cause) => setProblem(errorMessage(cause)),
     onFinish: (state) => {
       void reloadFollowManage();

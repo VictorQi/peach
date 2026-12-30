@@ -160,6 +160,7 @@ it('只检查已启用的失败来源，并随清单隐藏入口', async () => {
   await click(buttonNamed('检查失败项', host)!);
   const request = fetcher.mock.calls.find(([url, init]) => url === FOLLOW_CHECK_URL && init?.method);
   expect(JSON.parse(String(request?.[1]?.body)).sources).toEqual([2, 3]);
+  expect(JSON.parse(String(request?.[1]?.body)).source_keys).toEqual({ 2: 'fixture-2', 3: 'fixture-3' });
   await act(async () => { queryClient.setQueryData(FOLLOW_MANAGE_KEY, { ...data, sources: [source({ id: 1 }),
     source({ id: 4, enabled: false, last_status: 'error' })] }) });
   expect(buttonNamed('检查失败项', host)).toBeNull();
@@ -606,7 +607,7 @@ it('创作者卡上那一枚只检查这位创作者还开着的来源', async (
   const { host, fetcher } = await open({ data: follow({ sources }) });
   await click(buttonLabelled(host, '检查 甲 的全部来源'));
   await settle();
-  expect(sentBody(fetcher, FOLLOW_CHECK_URL)).toEqual([{ sources: [1], background: true }]);
+  expect(sentBody(fetcher, FOLLOW_CHECK_URL)).toEqual([{ sources: [1], source_keys: { 1: 'fixture-1' }, background: true }]);
 });
 
 // ── 创作者身份：名字、首字母与头像 ──────────────────────────────────────────

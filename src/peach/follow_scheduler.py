@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -14,7 +13,7 @@ from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.background import BackgroundScheduler
 from .update_tasks import UpdateBusy
 from .fsutil import atomic_write_text
-from . import interface_text
+from . import interface_text, native_stream
 from .user_messages import UserFacingError, UserValueError
 
 
@@ -65,10 +64,14 @@ class FollowScheduleStore:
 
     @staticmethod
     def validate(enabled: object, interval_minutes: object) -> FollowScheduleConfig:
-        if not isinstance(enabled, bool) or isinstance(interval_minutes, bool):
+        if not isinstance(enabled, bool) or type(interval_minutes) not in (int, str):
             raise ValueError("enabled must be a boolean and interval_minutes an integer")
         interval = int(interval_minutes)
-        if not MIN_INTERVAL_MINUTES <= interval <= MAX_INTERVAL_MINUTES:
+        if module := native_stream.extension():
+            valid = 0 < interval < 2**63 and module.schedule_interval(interval) is not None
+        else:
+            valid = MIN_INTERVAL_MINUTES <= interval <= MAX_INTERVAL_MINUTES
+        if not valid:
             raise ValueError(
                 f"interval_minutes must be between {MIN_INTERVAL_MINUTES} and "
                 f"{MAX_INTERVAL_MINUTES}"
@@ -78,22 +81,31 @@ class FollowScheduleStore:
     def load(self) -> FollowScheduleConfig:
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("invalid schedule")
             return self.validate(payload.get("enabled", self.default.enabled),
                                  payload.get("interval_minutes",
                                              self.default.interval_minutes))
         except FileNotFoundError:
             return self.default
         except (OSError, TypeError, ValueError, json.JSONDecodeError):
-            LOGGER.warning("invalid follow schedule preference at %s; using defaults", self.path)
-            return self.default
+            LOGGER.warning("invalid follow schedule preference at %s; paused", self.path)
+            return FollowScheduleConfig(False, self.default.interval_minutes)
 
     def save(self, config: FollowScheduleConfig) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
-        temporary.write_text(
-            json.dumps(asdict(config), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        os.replace(temporary, self.path)
+        atomic_write_text(self.path, json.dumps(asdict(config), ensure_ascii=False, indent=2) + "\n")
+
+
+def _schedule_result(result):
+    busy, idle, running = bool(result.get('busy')), bool(result.get('idle')), result.get('status') == 'running'
+    rows = [] if busy or idle or running else [
+        (bool(row.get('ok')), max(0, int(row.get('added') or 0))) for row in result.get('results') or ()]
+    if module := native_stream.extension():
+        return module.schedule_result(busy, idle, running, rows)
+    if busy or idle or running:
+        return ('busy' if busy else 'idle' if idle else 'running'), 0, 0
+    return 'finished', sum(not ok for ok, _ in rows), sum(added for _, added in rows)
 
 
 class FollowUpdateScheduler:
@@ -120,7 +132,10 @@ class FollowUpdateScheduler:
         self.scheduler = BackgroundScheduler(timezone=timezone.utc, daemon=True)
         self._started = False
         self._state_lock = threading.Lock()
+        self._change_lock = threading.Lock()
         self._running = False
+        self._queued = False
+        self._generation = 0
         self._last_started_at: str | None = None
         self._last_finished_at: str | None = None
         self._last_skipped_at: str | None = None
@@ -180,27 +195,39 @@ class FollowUpdateScheduler:
             atomic_write_text(self._runtime_path, json.dumps(state, ensure_ascii=False) + '\n')
 
     def start(self) -> None:
-        if self._started or not self.available:
-            return
-        self.scheduler.start()
-        self._started = True
-        self._apply_job()
+        with self._change_lock:
+            if self._started or not self.available:
+                return
+            self.scheduler.start()
+            self._started = True
+            self._apply_job()
 
     def stop(self) -> None:
-        if not self._started:
-            return
-        self.scheduler.shutdown(wait=False)
-        self._started = False
+        with self._change_lock:
+            if not self._started:
+                return
+            with self._state_lock:
+                self._generation += 1
+                self._queued = False
+                self._started = False
+            self.scheduler.shutdown(wait=False)
 
-    def update(self, *, enabled: object, interval_minutes: object) -> dict:
+    def update(self, *, enabled: object = ..., interval_minutes: object = ...) -> dict:
         if not self.available:
             raise (UserValueError(self.unavailable_code) if self.unavailable_code
                    else ValueError(self.unavailable_message))
-        self.config = self.store.validate(enabled, interval_minutes)
-        self.store.save(self.config)
-        if self._started:
-            self._apply_job(reset=True)
-        return self.status()
+        with self._change_lock:
+            if enabled is ... and interval_minutes is ...:
+                return self.status()
+            planned = self.store.validate(
+                self.config.enabled if enabled is ... else enabled,
+                self.config.interval_minutes if interval_minutes is ... else interval_minutes,
+            )
+            self.store.save(planned)
+            self.config = planned
+            if self._started:
+                self._apply_job(reset=True)
+            return self.status()
 
     def run_now(self) -> dict:
         """把下一轮提前到此刻，由调度线程照常跑完并结算失败计数。
@@ -211,12 +238,16 @@ class FollowUpdateScheduler:
         if not self.available:
             raise (UserValueError(self.unavailable_code) if self.unavailable_code
                    else ValueError(self.unavailable_message))
+        with self._change_lock:
+            return self._dispatch()
+
+    def _dispatch(self) -> dict:
         if not self._started or not self.config.enabled:
             raise UserValueError("errors.followScheduler.autoRunOff")
         with self._state_lock:
-            already = self._running
-            # 提前标成运行中：调度线程领走这一轮之前，读状态的人不该再看到旧的失败。
-            self._running = True
+            already = self._running or self._queued
+            if not already:
+                self._queued = True
         if already:
             return self.status()
         accepted = self.status()
@@ -225,8 +256,12 @@ class FollowUpdateScheduler:
             self.scheduler.modify_job(self.job_id, next_run_time=scheduled_at)
         except JobLookupError:
             with self._state_lock:
-                self._running = False
+                self._queued = False
             raise UserValueError("errors.followScheduler.autoRunOff") from None
+        except Exception:
+            with self._state_lock:
+                self._queued = False
+            raise
         self._save_runtime()
         accepted['next_run_at'] = _stamp(scheduled_at)
         return accepted
@@ -237,6 +272,10 @@ class FollowUpdateScheduler:
         return self.tick_minutes or self.config.interval_minutes
 
     def _apply_job(self, *, reset: bool = False) -> None:
+        with self._state_lock:
+            self._generation += 1
+            self._queued = False
+            generation = self._generation
         if not self.config.enabled:
             if self.scheduler.get_job(self.job_id) is not None:
                 self.scheduler.remove_job(self.job_id)
@@ -248,8 +287,9 @@ class FollowUpdateScheduler:
         next_run = (max(now, datetime.fromisoformat(self._next_run_at.replace('Z', '+00:00')))
                     if self._next_run_at and not reset else now + timedelta(minutes=interval))
         self.scheduler.add_job(
-            self._run,
+            self._fire,
             "interval",
+            args=(generation,),
             id=self.job_id,
             minutes=interval,
             next_run_time=next_run,
@@ -266,10 +306,19 @@ class FollowUpdateScheduler:
         第一次失败照原间隔重试——大多数失败只是一次抖动。从第二次起翻倍，
         到 `MAX_BACKOFF_FACTOR` 倍为止，且不超过允许的最大间隔。
         """
-        if failures <= 1:
-            return self.tick
-        factor = min(2 ** (failures - 1), MAX_BACKOFF_FACTOR)
+        if module := native_stream.extension():
+            return module.schedule_delay(self.tick, min(max(failures, 0), 2**32 - 1))
+        factor = min(1 << min(max(failures - 1, 0), 3), MAX_BACKOFF_FACTOR)
         return min(self.tick * factor, MAX_INTERVAL_MINUTES)
+
+    def _fire(self, generation: int) -> None:
+        with self._state_lock:
+            # 关闭、重新开启或调整间隔后，旧计时器排队的调用已经过期。
+            if generation != self._generation or not self._started or not self.config.enabled or self._running:
+                return
+            self._queued = False
+            self._running = True
+        self._run()
 
     def _run(self) -> None:
         with self._state_lock:
@@ -288,7 +337,8 @@ class FollowUpdateScheduler:
                 result = self.run_check()
             except UpdateBusy:
                 result = {'busy': True}
-            if result.get("busy"):
+            status, failed_count, added = _schedule_result(result)
+            if status == 'busy':
                 # 锁被另一次检查占着是互斥的正常结果，不是故障：手动检查正在跑的
                 # 时候自动这一轮什么也没做。这里不抛异常：抛了界面就把它显示成
                 # 「上次失败」，还连带触发退避——真正的失败反而被这种噪声盖住。
@@ -298,8 +348,9 @@ class FollowUpdateScheduler:
                 with self._state_lock:
                     self._last_skipped_at = _stamp()
                     self._last_started_at = started_before
+                    self._last_error, self._last_error_code, self._last_error_params = error_before
                 return
-            if result.get("idle"):
+            if status == 'idle':
                 # 这一跳没有到期的来源（订阅源每半小时一跳，ADR-0134）：什么也没做，
                 # 上一轮的结论原样留着。按成功结算的话，一次真实失败半小时后就从界面上消失，
                 # 而失败的那几个源还要等到下一次到期才重拉。
@@ -308,21 +359,19 @@ class FollowUpdateScheduler:
                     self._last_started_at = started_before
                     self._last_error, self._last_error_code, self._last_error_params = error_before
                 return
-            if result.get("status") == "running":
+            if status == 'running':
                 # 等满 `CHECK_WAIT_SECONDS` 这一轮还没跑完（多半被暂停了）：它开始了，但还没有结论。
                 # 不按成功结算掉上一轮的失败，也不退避；这一轮的结果记在任务中心。
                 skipped = True
                 with self._state_lock:
                     self._last_error, self._last_error_code, self._last_error_params = error_before
                 return
-            rows = result.get("results") or []
-            failures = [row for row in rows if not row.get("ok")]
             with self._state_lock:
                 self._last_checked = int(result.get("checked") or 0)
-                self._last_added = sum(int(row.get("added") or 0) for row in rows)
-                if failures:
-                    self._fail('labels.followScheduler.sourcesFailed', {'count': len(failures)})
-            self._settle(failed=bool(failures))
+                self._last_added = added
+                if failed_count:
+                    self._fail('labels.followScheduler.sourcesFailed', {'count': failed_count})
+            self._settle(failed=bool(failed_count))
         except Exception as error:  # the background job must never terminate the scheduler
             LOGGER.exception("automatic follow update failed")
             with self._state_lock:
@@ -378,7 +427,7 @@ class FollowUpdateScheduler:
                 "available": self.available,
                 "enabled": self.config.enabled,
                 "interval_minutes": self.config.interval_minutes,
-                "running": self._running,
+                "running": self._running or self._queued,
                 "next_run_at": _stamp(next_run) if next_run else None,
                 "last_started_at": self._last_started_at,
                 "last_finished_at": self._last_finished_at,

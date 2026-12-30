@@ -490,8 +490,12 @@ export const fetchSuggestions = (query: string, signal?: AbortSignal) =>
   apiGet<SuggestData>(`${FOLLOW_SUGGEST_URL}?q=${encodeURIComponent(query)}`, signal);
 
 /** 起一趟检查。`sources` 给了就只查这几条，都不给就是全部。 */
-export const startCheck = (sources?: number[]) =>
-  apiSend<CheckJob>(FOLLOW_CHECK_URL, { ...(sources?.length ? { sources } : {}), background: true });
+export const startCheck = (sources?: number[], rows?: ReadonlyMap<number, FollowSource>) => {
+  if (!sources?.length) return apiSend<CheckJob>(FOLLOW_CHECK_URL, { background: true });
+  const keys = rows ? sources.map(id => [id, rows.get(id)?.source_key] as const) : [];
+  const sourceKeys = keys.some(([, key]) => key !== undefined) ? Object.fromEntries(keys) : undefined;
+  return apiSend<CheckJob>(FOLLOW_CHECK_URL, { sources, source_keys: sourceKeys, background: true });
+};
 
 /** 起一趟查找。结果先摆出来由人勾选，这一步不写任何东西。 */
 export const startResolve = (lines: string[]) =>

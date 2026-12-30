@@ -28,6 +28,7 @@ mod resume;
 mod review;
 mod roots;
 mod scan;
+mod schedule;
 mod scrape;
 mod search;
 mod sharing;
@@ -788,6 +789,14 @@ mod _peach_native {
     use super::scan::scan_transfer;
     #[pymodule_export]
     use super::scan::scan_unique;
+    #[pymodule_export]
+    use super::schedule::schedule_delay;
+    #[pymodule_export]
+    use super::schedule::schedule_interval;
+    #[pymodule_export]
+    use super::schedule::schedule_result;
+    #[pymodule_export]
+    use super::schedule::scheduled_sources;
     #[pymodule_export]
     use super::scrape::cover_improves;
     #[pymodule_export]

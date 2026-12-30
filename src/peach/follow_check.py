@@ -14,12 +14,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Mapping
 
-from . import error_reporting, follow_providers
+from . import error_reporting, follow_providers, native_stream
 from .coded_text import Said, from_error
 from .follow import FollowHistoryEnd, FollowSourceError, FollowSourceRateLimited
 from .follow_secrets import CREDENTIAL_GUIDE, CredentialError
 from .follow_sources import SourceFetch, enrichment_mark, history_window, published_stamp
-from .follow_store import RecordOutcome
+from .follow_store import RecordOutcome, entry_key
 
 #: 新来源首次采集至少收下多少条。历史范围只按天数算时，更新稀疏的作者一条都
 #: 进不来；按条数又会让高产作者一下子塞满未看。取 30：大约一屏，kemono 一页 50
@@ -55,7 +55,50 @@ class CheckResult:
     history_skipped: int = 0
 
 
+def _elapsed(moment, stamp):
+    return None if stamp is None else (moment - stamp) // timedelta(microseconds=1)
+
+
+def _check_rows(store, requested, versions, older, allowed, scheduled, moment):
+    rows = [dict(row) for row in store.sources(enabled_only=True, source_ids=requested)]
+    if versions is not None:
+        rows = [row for row in rows if versions.get(str(row['id'])) == source_version(row)]
+    latest = {}
+    if scheduled is not None:
+        moment = moment or datetime.now(timezone.utc)
+        latest = {int(source): _instant(value) for source, value in store.latest_item_stamps()}
+    if module := native_stream.extension():
+        candidates = [(row['id'], not older or row['provider'] in allowed,
+                       _elapsed(moment, _instant(row['last_checked_at'])) if scheduled is not None else None,
+                       _elapsed(moment, latest.get(row['id']))) for row in rows]
+        base = scheduled // timedelta(microseconds=1) if scheduled is not None else None
+        positions = module.scheduled_sources(candidates, None if requested is None else sorted(requested), base)
+        return [rows[index] for index in positions]
+    return [row for row in rows if (requested is None or row['id'] in requested)
+            and (not older or row['provider'] in allowed)
+            and (scheduled is None or due_for_check(row, latest.get(row['id']), scheduled, moment))]
+
+
+def source_version(row):
+    return entry_key(row['provider'], row['ref'], row['created_at'])
+
+
+def _source_access(credentials, provider):
+    """一轮计划只保留各站点的可用状态。真正访问时仍要重新读取当前设置。"""
+    try:
+        credential = credentials.load(provider)
+        guide = CREDENTIAL_GUIDE.get(provider, {})
+        if guide.get('requirement') == 'required':
+            if credential is None:
+                return None
+            credential.require(*guide.get('fields', ()))
+    except CredentialError:
+        return None
+    return credential is not None
+
+
 def plan_check(store, credentials, *, source_id: int | None = None,
+               source_ids: set[int] | None = None, source_versions: dict | None = None,
                older: bool = False,
                backfill_providers: frozenset[str] = frozenset(),
                scheduled: timedelta | None = None,
@@ -69,28 +112,20 @@ def plan_check(store, credentials, *, source_id: int | None = None,
     `scheduled` 是定时检查的基础间隔：给了就只留这一跳到期的来源（`due_for_check`），
     久没更新的按档放慢。手动检查不给，照旧全查。
     """
-    rows = [dict(row) for row in store.sources(enabled_only=True)
-            if (source_id is None or row["id"] == source_id)
-            and (not older or row["provider"] in backfill_providers)]
+    if source_id is not None:
+        source_ids = {source_id} if source_ids is None else source_ids.intersection({source_id})
+    rows = _check_rows(store, source_ids, source_versions, older, backfill_providers, scheduled, moment)
     ready = []
-    if scheduled is not None:
-        moment = moment or datetime.now(timezone.utc)
-        latest = {int(source): _instant(value) for source, value in store.latest_item_stamps()}
-        rows = [row for row in rows
-                if due_for_check(row, latest.get(int(row["id"])), scheduled, moment)]
+    access = {}
     for row in rows:
-        try:
-            credential = credentials.load(row['provider'])
-            guide = CREDENTIAL_GUIDE.get(row['provider'], {})
-            if guide.get('requirement') == 'required':
-                if credential is None:
-                    continue
-                credential.require(*guide.get('fields', ()))
-        except CredentialError:
+        provider = row['provider']
+        if provider not in access:
+            access[provider] = _source_access(credentials, provider)
+        if access[provider] is None:
             # 缺失或不完整的来源会话不进入联网队列；公开来源继续检查。
             continue
         row["force_media_reparse"] = (
-            not older and credential is not None
+            not older and access[provider]
             and store.source_needs_media_reparse(row["id"])
         )
         # 第二阶段跳过谁：细节已经补齐的条目。重取媒体时不跳过任何一条——
