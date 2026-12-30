@@ -110,6 +110,11 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def install_authors(_port):
+    from peach import web_follow
+    web_follow.tag_suggestions = lambda *_a, **_kw: ()
+
+
 def install_post(port):
     import io
     import httpx

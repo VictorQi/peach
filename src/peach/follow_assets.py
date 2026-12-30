@@ -25,6 +25,7 @@ from typing import Callable
 import httpx
 from filelock import FileLock
 
+from . import native_stream
 from .follow_sources import KemonoConnector
 from .images import measure_image_size
 from .fsutil import atomic_path
@@ -115,15 +116,36 @@ def cache_path(root: Path, kind: str, key: str) -> Path:
 
 
 def avatar_cache_key(*, provider='', ref='', service='', id='') -> str:
+    if module := native_stream.extension():
+        return module.follow_avatar_key(provider, ref, service, id)
     return f'mirror:{provider}:{ref}' if provider else f'official:{service}:{id}'
+
+
+def avatar_parameters(values):
+    """每个身份字段只允许一个非空值。官方头像与归档头像不能混用。"""
+    if set(values) not in ({'provider', 'ref'}, {'service', 'id'}):
+        return None
+    if any(len(row) != 1 or not row[0] for row in values.values()):
+        return None
+    return {key: row[0] for key, row in values.items()}
+
+
+def unique_avatar_request(query):
+    identity = {key: query.getlist(key) for key in ('service', 'id', 'provider', 'ref') if key in query}
+    return avatar_parameters(identity) is not None
 
 
 def cached_avatar_urls(root: Path, urls) -> list[str]:
     """固定本机头像代理地址中，已经有缓存的候选保持原顺序。"""
     cached = []
     for url in dict.fromkeys(filter(None, urls)):
-        params = {key: values[0] for key, values in parse_qs(urlsplit(url).query).items()}
-        if cache_path(root, 'avatars', avatar_cache_key(**params)).is_file():
+        if not isinstance(url, str) or not url.startswith('/follow-avatar?'):
+            continue
+        parts = urlsplit(url)
+        if parts.scheme or parts.netloc or parts.path != '/follow-avatar' or parts.fragment:
+            continue
+        params = avatar_parameters(parse_qs(parts.query, keep_blank_values=True))
+        if params and cache_path(root, 'avatars', avatar_cache_key(**params)).is_file():
             cached.append(url)
     return cached
 
@@ -150,13 +172,19 @@ def largest_image(client: httpx.Client, tier_lists: list[list[str]]) -> bytes | 
     ——`_400x400` 那档在原图更小时回的仍是原图。一张都取不到回 None。
     """
     best, best_area = None, 0
+    known = {}
     for tiers in tier_lists:
         for url in tiers:
-            body = fetch_image(client, url)
-            if body is None:
+            if url in known:
+                if known[url]:
+                    break
                 continue
-            size = measure_image_size(body)
-            if size and size[0] * size[1] > best_area:
+            body = fetch_image(client, url)
+            size = measure_image_size(body) if body else None
+            known[url] = bool(size)
+            if not size:
+                continue
+            if size[0] * size[1] > best_area:
                 best, best_area = body, size[0] * size[1]
             break
     return best

@@ -3,6 +3,15 @@ use std::collections::HashMap;
 use peach_catalog::follow::{self, Current, Rejected, Status};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
+#[pyfunction]
+pub fn follow_avatar_key(provider: &str, reference: &str, service: &str, id: &str) -> String {
+    follow::avatar_key(provider, reference, service, id)
+}
+#[pyfunction]
+pub fn follow_suggestions(rows: Vec<(String, usize)>, query: &str, limit: usize) -> Vec<usize> {
+    follow::suggestions(&rows, query, limit)
+}
+
 type Db<'a, 'py> = &'a Bound<'py, PyAny>;
 type Receipt = (&'static str, Vec<(i64, &'static str)>);
 

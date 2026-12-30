@@ -255,15 +255,24 @@ def write_item_tag(connection, item, body):
     key = policy.identity(canonical)[0]
     all_tags = settings.setdefault(ITEM_TAGS_KEY, {})
     all_hidden = settings.setdefault(ITEM_HIDDEN_TAGS_KEY, {})
-    tags = list(all_tags.get(policy.item_key(item), []))
-    hidden = [tag for tag in all_hidden.get(policy.item_key(item), []) if policy.identity(tag)[0] != key]
-    tags = [tag for tag in tags if policy.identity(tag)[0] != key]
-    if operation == 'add':
-        if len(tags) >= 100:
-            raise UserValueError('errors.onlineTagManagement.itemTagLimit')
-        tags.append(canonical)
-    elif operation == 'remove':
-        hidden.append(canonical)
+    original = all_tags.get(policy.item_key(item), [])
+    exclusions = all_hidden.get(policy.item_key(item), [])
+    if module := native_stream.extension():
+        def labels(words):
+            return [(policy.identity(word)[0],word) for word in words]
+        try:
+            tags, hidden = module.follow_item_labels(labels(original), labels(exclusions), key, canonical, operation)
+        except ValueError as error:
+            raise UserValueError('errors.onlineTagManagement.itemTagLimit') from error
+    else:
+        hidden = [tag for tag in exclusions if policy.identity(tag)[0] != key]
+        tags = [tag for tag in original if policy.identity(tag)[0] != key]
+        if operation == 'add':
+            if len(tags) >= 100:
+                raise UserValueError('errors.onlineTagManagement.itemTagLimit')
+            tags.append(canonical)
+        elif operation == 'remove':
+            hidden.append(canonical)
     if tags:
         all_tags[policy.item_key(item)] = tags
     else:

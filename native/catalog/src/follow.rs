@@ -140,9 +140,52 @@ pub fn by_score(rows: &[(i64, f64)], descending: bool, random_scale: Option<u32>
     result
 }
 
+/// Per-provider cache identity. Canonical names and aliases never enter the key.
+pub fn avatar_key(provider: &str, reference: &str, service: &str, id: &str) -> String {
+    if !provider.is_empty() {
+        format!("mirror:{provider}:{reference}")
+    } else {
+        format!("official:{service}:{id}")
+    }
+}
+
+pub fn suggestions(rows: &[(String, usize)], query: &str, limit: usize) -> Vec<usize> {
+    let mut found: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(id, (key, _))| key.contains(query).then_some(id))
+        .collect();
+    found.sort_by_key(|&i| (!rows[i].0.starts_with(query), rows[i].1, rows[i].0.as_str()));
+    found.truncate(limit);
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_identity_keeps_cached_profiles_separate_from_mirrors() {
+        assert_eq!(
+            avatar_key("mirror", "provider/9", "", ""),
+            "mirror:mirror:provider/9"
+        );
+        assert_eq!(
+            avatar_key("", "", "profile", "site:artist"),
+            "official:profile:site:artist"
+        );
+        let names = vec![
+            ("lake".to_owned(), 4),
+            ("blue lake".to_owned(), 9),
+            ("la".to_owned(), 2),
+            ("label".to_owned(), 5),
+            ("lake".to_owned(), 4),
+        ];
+        assert_eq!(suggestions(&names, "la", 4), [2, 0, 4, 3]);
+        assert_eq!(suggestions(&names, "la", 5), [2, 0, 4, 3, 1]);
+        assert!(suggestions(&names, "la", 0).is_empty());
+    }
+
     #[test]
     fn post_ownership_survives_only_the_same_reference() {
         assert_ne!(entry_key("a", "b", "c"), entry_key("ab", "", "c"));

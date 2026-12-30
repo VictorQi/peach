@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'follow-author' ? '/performers?scope=online'
   : action === 'follow-history' ? '/follow'
   : action === 'review-later' ? '/review?category=creator_tags'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
@@ -95,6 +96,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'follow-author') {
+    await verifyAuthor();
   } else if (action === 'follow-history') {
     await verifyHistory();
   } else if (action === 'jav-work') {
@@ -488,6 +491,58 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifyAuthor() {
+  const card=page.locator('#index [data-follow-author="name:lunarstudio"]');
+  await card.waitFor();
+  const origin=new URL(page.url()).origin;
+  const names=await (await page.request.get(origin+'/api/follow/authors')).json();
+  const avatar=names.items[0].avatar;
+  assert.equal(avatar,'/follow-avatar?service=fanbox&id=creator0');
+  const portrait=await page.request.get(origin+avatar);
+  const info=await page.request.head(origin+avatar);
+  assert.equal(portrait.status(),200);
+  assert.equal(info.status(),200);
+  for (const extra of ['&id=creator0', '&provider=kemono&ref=fanbox%2F123', '&service=fanbox']) {
+    assert.equal((await page.request.get(origin+avatar+extra)).status(),404);
+    assert.equal((await page.request.head(origin+avatar+extra)).status(),404);
+  }
+  assert.equal(Number(info.headers()['content-length']),(await portrait.body()).length);
+  const suggest=await(await page.request.get(origin+'/api/follow/suggest?q=Blue')).json();
+  assert.equal(suggest.groups[0].items[0].value,'BlueLake');
+  const field=page.locator('#index [data-index-search] input').first();
+  await field.waitFor();
+  const query=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/authors'&&new URL(r.url()).searchParams.get('q')==='BlueLake');
+  await field.fill('BlueLake');
+  const reply=await (await query).json();
+  assert.equal(reply.total,1);
+  assert.equal(reply.items[0].k,'Lunar Studio');
+  assert.equal(reply.items[0].n,8);
+  assert.equal('_names' in reply.items[0],false);
+  await card.waitFor();
+  await page.screenshot({path:join(artifacts,'author-name.png')});
+  const tags=await (await page.request.get(new URL('/api/follow/tags?types=all&q=Ｆｏｒｅｓｔ',page.url()).href)).json();
+  assert.deepEqual(tags.items.map((v:{k:string;n:number})=>[v.k,v.n]),[['Forest',8]]);
+  await card.click();
+  await page.locator('[data-follow-list] [data-follow-item]').first().waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('author'),'name:lunarstudio');
+  await page.goto(origin+'/posts/1');
+  await page.locator('#stage [data-follow-tags-edit]').click();
+  await page.locator('#stage [data-tag-plus]').click();
+  const picker=page.locator('#stage [data-tag-picker]');
+  await picker.locator('input').fill('晨光');
+  const update=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/follow/tag'&&r.request().method()==='POST');
+  await picker.locator('[data-pick="晨光"]').click();
+  const write=await update;
+  const answer=await write.json();
+  assert.match(answer.item.entry_key,/^[a-f0-9]{64}$/);
+  assert.equal(write.request().postDataJSON().entry_key,answer.item.entry_key);
+  assert.deepEqual(answer.item.custom_tags,['晨光']);
+  await page.locator('#stage [data-follow-tag-editor]').getByText('晨光',{exact:true}).first().waitFor();
+  await page.screenshot({path:join(artifacts,'author-tag.png')});
+  await page.reload();
+  await page.locator('#stage [data-follow-tag-editor]').getByText('晨光',{exact:true}).first().waitFor();
 }
 
 async function verifyHistory() {
