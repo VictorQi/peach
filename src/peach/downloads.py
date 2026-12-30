@@ -598,6 +598,56 @@ def _task_values(task: "DownloadTask") -> tuple[tuple[str, ...], list]:
     return tuple(names), values
 
 
+def landing_identity(title, expected):
+    """按资源检索规则比较标题中全部显式编号，区分无编号与编号冲突。"""
+    if not expected:
+        return None
+    from .resource_search import resource_identity
+    return resource_identity(str(title or ""), expected)
+
+
+def _asset_choice(row, expected):
+    if not expected:
+        return None
+    if row.get("code"):
+        from .catalog_rules import same_release_code
+        return bool(same_release_code(expected, row["code"]))
+    return landing_identity(row.get("name"), expected)
+
+
+def _main_videos(rows, expected):
+    for row in rows:
+        if row.get("medium") != "video":
+            continue
+        identity = _asset_choice(row, expected)
+        promo = bool(re.search(rf"(?i)(?:{PROMO_NAME})", str(row.get("name") or "")))
+        duration = float(row.get("duration") or 0)
+        pixels = max(0, int(row.get("width") or 0)) * max(0, int(row.get("height") or 0))
+        yield (int(row["id"]), identity, promo, duration if 0 < duration < float("inf") else 0.0,
+               min(pixels, 2**64 - 1), max(0, int(row.get("size") or 0)))
+
+
+def choose_main(rows, ledger_path, expected):
+    """有编号的任务只接受正片或已核对目录中的无编号分段。人工编号优先。"""
+    allowed = not expected or landing_identity(PureWindowsPath(ledger_path).name, expected) is True
+    choices = list(_main_videos(rows, expected))
+    if module := native_stream.extension():
+        return module.landing_main(choices, allowed)
+    candidates = [(bool(exact), not promo, duration, pixels, size, -asset)
+                  for asset, exact, promo, duration, pixels, size in choices
+                  if asset > 0 and (exact or (exact is None and allowed and not promo))]
+    return -max(candidates)[-1] if candidates else None
+
+
+def landing_group(rows, main, expected):
+    """重试已移出的影片时，不处理后来使用原目录的其他作品。"""
+    if not any(row['id'] == main for row in rows):
+        return [main]
+    others = (int(row['id']) for row in rows if row['id'] != main
+              and _asset_choice(row, expected) is not False)
+    return list(dict.fromkeys([main, *others]))
+
+
 class DownloadStore:
     """两张表的读写。任务表是运行状态，写入不清聚合缓存（`notify=False`）。"""
 
@@ -805,21 +855,9 @@ class DownloadStore:
         return [dict(row) for row in rows]
 
     def asset_under(self, location: str, ledger_path: str, code: str | None = None) -> int | None:
-        """选择正片，而不是目录中最早登记的一条推广视频。"""
-        from .catalog_rules import release_code_from_filename, same_release_code
-        rows = [row for row in self.assets_under(location, ledger_path)
-                if row.get("medium") == "video"]
-        if not rows:
-            return None
-        def rank(row):
-            shown = row.get("code") or release_code_from_filename(row.get("name") or "")
-            exact = bool(code and shown and same_release_code(code, shown))
-            promo = bool(re.search(rf"(?i)(?:{PROMO_NAME})",
-                                   str(row.get("name") or "")))
-            duration = float(row.get("duration") or 0)
-            pixels = int(row.get("width") or 0) * int(row.get("height") or 0)
-            return (exact, not promo, duration, pixels, int(row.get("size") or 0), -int(row["id"]))
-        return int(max(rows, key=rank)["id"])
+        """只在指定位置的活动影片里选正片。"""
+        return choose_main(self.assets_under(location, ledger_path), ledger_path, code)
+
 
     def pending_postprocess(self, now: float | None = None) -> list[DownloadTask]:
         with self.database.read_connection() as connection:
@@ -874,8 +912,28 @@ class DownloadStore:
                 "postprocess_run_id=NULL,postprocessed_at=NULL,next_check_at=NULL "
                 "WHERE id=? AND state=? AND postprocess_state IN (?,?)", params).rowcount > 0
 
+    def check_postprocess(self, connection, expected, *, writing=True, task_id=None):
+        """只允许启动这轮整理时看到的任务继续写入。恢复账本或更换任务都会使旧操作失效。"""
+        if task_id is not None and task_id != expected.id:
+            raise UserValueError("errors.downloads.taskChanged", status_code=409)
+        if writing and not connection.in_transaction:
+            connection.execute("BEGIN IMMEDIATE")
+        latest = connection.execute(
+            "SELECT state,info_hash,ledger_path,asset_id,code,postprocess_state,postprocess_run_id,"
+            "postprocess_retries,submitted_at FROM download_task WHERE id=?", (expected.id,)).fetchone()
+        wanted = (INGESTED, expected.info_hash, expected.ledger_path, expected.asset_id, expected.code,
+                  expected.postprocess_state, expected.postprocess_run_id, expected.postprocess_retries,
+                  expected.submitted_at)
+        if latest is None or tuple(latest) != wanted or self.database.restore_generation != expected.restore_generation:
+            raise UserValueError("errors.downloads.taskChanged", status_code=409)
+
+    def verify_postprocess(self, task):
+        with self.database.read_connection() as connection:
+            self.check_postprocess(connection, task, writing=False)
+
     def postprocess(self, task_id: int, state: str, *, detail: str | None = None,
-                    run_id: int | None = None, finished: str | None = None) -> None:
+                    run_id: int | None = None, finished: str | None = None,
+                    expected: DownloadTask | None = None) -> None:
         assignments = ["postprocess_state=?", "postprocess_detail=?", "postprocess_detail_code=?",
                        "postprocess_detail_params=?", "next_check_at=NULL"]
         values: list[object] = [state, detail, *columns(detail)]
@@ -886,21 +944,26 @@ class DownloadStore:
             assignments.append("postprocessed_at=?")
             values.append(finished)
         with self.database.write_transaction(notify=False) as connection:
+            if expected is not None:
+                self.check_postprocess(connection, expected, task_id=task_id)
             connection.execute(f"UPDATE download_task SET {','.join(assignments)} WHERE id=?",
                                (*values, int(task_id)))
 
-    def fail_postprocess(self, task_id: int, error: Exception, *, now: float | None = None) -> bool:
+    def fail_postprocess(self, task_id: int, error: Exception, *, now: float | None = None,
+                         expected: DownloadTask | None = None) -> bool:
         """在原任务上排下一次后处理；终止条件与错误都保留，不重交磁力。"""
-        task = self.get(task_id)
+        task = expected or self.get(task_id)
         delay = retry_delay(error, task.postprocess_retries)
         detail = from_error(error, f'{type(error).__name__}: {error}')
         if delay is None:
             if task.postprocess_retries >= len(RETRY_DELAYS):
                 detail = Said("labels.downloads.postprocessRetriesExhausted",
                               retries=task.postprocess_retries, detail=detail)
-            self.postprocess(task_id, POSTPROCESS_FAILED, detail=detail)
+            self.postprocess(task_id, POSTPROCESS_FAILED, detail=detail, expected=expected)
             return False
         with self.database.write_transaction(notify=False) as connection:
+            if expected is not None:
+                self.check_postprocess(connection, expected, task_id=task_id)
             connection.execute(
                 'UPDATE download_task SET postprocess_state=?,postprocess_detail=?,postprocess_detail_code=?,'
                 'postprocess_detail_params=?,postprocess_retries=?,next_check_at=? WHERE id=?',

@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
+  : action === 'download-landing' ? '/jav?tab=wants'
   : action === 'download-settings' ? '/settings/downloads'
   : action === 'download-tasks' ? '/jav?tab=wants'
   : action === 'index-search' ? '/settings/subscriptions'
@@ -114,6 +115,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'download-landing') {
+    await verifyLanding();
   } else if (action === 'download-settings') {
     await verifyChannelSettings();
   } else if (action === 'download-tasks') {
@@ -533,6 +536,58 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifyLanding() {
+  const origin=new URL(page.url()).origin;
+  const endpoint='/api/downloads';
+  const run = async (key:string,code:string)=>{
+    await page.goto(origin+'/jav?tab=wants');
+    await page.getByRole('button',{name:'查找资源',exact:true}).first().click();
+    const form=page.getByRole('form',{name:'提交下载',exact:true});
+    await form.waitFor();
+    await form.locator('input').first().fill('magnet:?xt=urn:btih:'+key.repeat(40));
+    await form.locator('input').last().fill(code);
+    const [result] = await Promise.all([
+      page.waitForResponse(r=>new URL(r.url()).pathname===endpoint && r.request().method()==='POST'),
+      page.getByRole('button',{name:'提交下载',exact:true}).click(),
+    ]);
+    assert.equal(result.status(),200);
+    const initial = (await result.json()).task;
+    assert.equal(initial.display_code,code);
+    await form.waitFor({state:'detached'});
+    await page.goto(origin+'/tasks');
+    const item=page.locator('#cloudDownloads [data-download-id="'+initial.id+'"]');
+    await item.waitFor();
+    const deadline=Date.now()+18000;
+    let latest=initial;
+    const seen=new Set<string>();
+    do {
+      const response=await page.request.get(origin+endpoint);
+      assert.equal(response.status(),200);
+      const records=await response.json();
+      latest=records.tasks.find((row:{id:number})=>row.id===initial.id);
+      seen.add(latest.state+'/'+latest.postprocess_state);
+      if(latest.state==='failed'||latest.postprocess_state==='failed'||latest.postprocess_state==='complete')break;
+      await new Promise(resolve=>setTimeout(resolve,180));
+    }while(Date.now()<deadline);
+    assert.ok(seen.size>0);
+    assert.equal(latest.display_code,code);
+    await page.reload();
+    await item.waitFor();
+    await item.scrollIntoViewIfNeeded();
+    await page.screenshot({path:join(artifacts,'landing-'+key+'.png')});
+    return latest;
+  };
+  const correct = await run('3','PCHX-702');
+  assert.equal(correct.state,'ingested');
+  assert.equal(correct.asset_id,1);
+  assert.equal(correct.postprocess_state,'complete');
+  const wrong = await run('4','PCHX-7024');
+  assert.equal(wrong.state,'failed');
+  assert.equal(wrong.failure,'mismatch');
+  assert.equal(wrong.asset_id,null);
+  assert.equal(wrong.postprocess_state,'not_requested');
 }
 
 async function verifyChannelSettings() {

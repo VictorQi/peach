@@ -16,6 +16,7 @@ mod follow;
 mod indexers;
 mod intake;
 mod jobs;
+mod landing;
 mod lists;
 mod organize;
 mod personal;
@@ -602,6 +603,10 @@ mod _peach_native {
     use super::jobs::task_updates;
     #[pymodule_export]
     use super::jobs::task_window;
+    #[pymodule_export]
+    use super::landing::landing_main;
+    #[pymodule_export]
+    use super::landing::landing_status;
     #[pymodule_export]
     use super::lists::favorite_art;
     #[pymodule_export]

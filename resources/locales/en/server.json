@@ -3258,6 +3258,8 @@
       "loginFailed": "qBittorrent sign-in failed. Check the username and password",
       "addRejected": "qBittorrent did not accept this magnet. Check the resource or the download directory permissions",
       "cancelNoInfohash": "This task has no infohash, so it cannot be canceled",
+      "wrongTask": "The downloader returned a different task ID or an invalid file size. Check the task.",
+      "wrongWork": "The download could not be matched to the requested code. Check the filename and directory.",
       "taskFailed": "qBittorrent reported the task as failed ({{state}})"
     },
     "downloadRpc": {
