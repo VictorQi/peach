@@ -136,6 +136,7 @@ function DownloadForm({ state, settle, receipt, pikpakAccount, active, localAddr
   const { checked, checkFailed } = useCheckReceipt();
   const connection = t('settings:connectionCheck.action', { service: 'CloudDrive2' });
   const [draft, setConfig] = useState<DownloadConfig>(state.config);
+  const [channelKey, setChannelKey] = useState(state.channel_keys?.cloud);
   const [addressEdited, setAddressEdited] = useState(false);
   const address = !addressEdited && localAddress ? localAddress : draft.clouddrive_address;
   const sameAddress = downloadOrigin(address) === downloadOrigin(state.config.clouddrive_address);
@@ -248,13 +249,14 @@ function DownloadForm({ state, settle, receipt, pikpakAccount, active, localAddr
       hours: hoursError(),
     })) return;
     const blankTarget = !target('115').trim();
-    const body = { clouddrive_address: address, targets: config.targets, pikpak_root: config.pikpak_root,
+    const body = { channel_key: channelKey, clouddrive_address: address, targets: config.targets, pikpak_root: config.pikpak_root,
       edition_preferences: config.edition_preferences, wait_hours: hours.trim(), token, pikpak_account: pikpakAccount };
     void action.run('save', (signal) => apiSend<DownloadSaveResult>(DOWNLOADS_URL + '/cloud/save', body, 'POST', signal),
       (next) => {
         const { report: checked, ...settings } = next;
         settle(settings);
         setConfig(settings.config);
+        setChannelKey(settings.channel_keys?.cloud);
         setPathsEdited(false);
         setHours(String(settings.config.wait_hours));
         setToken('');
@@ -301,7 +303,7 @@ function DownloadForm({ state, settle, receipt, pikpakAccount, active, localAddr
 
   // 只在用户点了「新建这个目录」时调 CloudDrive2 建目录，建好后服务端按这个目录再检查一遍。
   const create = (path: string) => {
-    const body = { clouddrive_address: config.clouddrive_address, token, path, pikpak_root: config.pikpak_root,
+    const body = { channel_key: channelKey, clouddrive_address: config.clouddrive_address, token, path, pikpak_root: config.pikpak_root,
       pikpak_account: pikpakAccount };
     void action.run('folder', (signal) => apiSend<DownloadCheckReport>(FOLDER_URL, body, 'POST', signal),
       (next) => {

@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:0074a1a78bee -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:d7654f6eeb66 -->
 
 # Peach Native migration matrix
 
@@ -41,7 +41,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `jav` | Browse remote titles and track wanted items | 12 / 4 | scrape | Original UI verified |
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Original UI verified |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Original UI verified |
-| 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Resource search, submission and task management verified in the original UI (7/21) |
+| 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Resource search, tasks and channel settings verified in the original UI (16/21) |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
 | 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Pending analysis |
 | 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Pending analysis |
@@ -367,3 +367,11 @@ Settings use `GET` and `POST /api/configuration/indexers` to read and update the
 `POST /api/downloads`, `/api/downloads/cancel` and `/api/downloads/postprocess` continue to use the same task row. The original task page identifies the submission from its history. The service rejects old actions after a resubmission in the same second or after restoring the ledger during its lifetime. Rust selects how to handle duplicate requests, cancellation and post-processing retries. Read-only instances cannot schedule retries. Local tracking can still stop when remote cancellation is unavailable.
 
 `test_native_downloads` checks concurrency, reloads, stale actions and retries with a simulated channel. Older clients without a submission identifier retain the existing behavior. Python handles permissions, transactions, channel interactions, scheduling and file operations. Reverting the UI, service and extension preserves existing tasks and their history.
+
+## Save download channels and directory mappings
+
+Settings check and save cloud and local channels separately. Rust validates the wait period, edition preferences and destination path. Cloud paths use forward slashes and client paths retain their drive letter where applicable. Invalid fields in existing settings are reported separately. A new invalid setting is rejected before contacting the channel.
+
+The nine actions under `/api/configuration/downloads` cover legacy and cloud saves, saved and draft checks, client discovery, folder creation, both qBittorrent checks and local client actions. Each card checks the displayed directories, preferences and local connection file revision. Old saves and folder requests are rejected even if a connection update kept the same address. It releases the settings lock during network lookups and preserves changes to unrelated cards.
+
+`test_native_download_channels` uses simulated clients and folders. Python manages permissions, settings persistence, discovery and network access. Older clients without a revision retain their previous behavior. Restoring the previous service, extension and UI keeps the existing settings.

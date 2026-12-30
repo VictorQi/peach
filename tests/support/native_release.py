@@ -130,6 +130,59 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def install_test_downloads(_port):
+    from peach import api, web_downloads, downloads_clouddrive as cloud
+    from peach import downloads_local_detection as detection, downloads_qbittorrent as qb
+
+    from peach import storage_external_cache
+
+    # 测试下载器没有本机外部缓存盘。
+    storage_external_cache.read = lambda _config: {"configured": False}
+    build = web_downloads.build_download_service
+
+    def refuse(_key):
+        raise AssertionError("no transfers allowed")
+
+    def create(**options):
+        roots = options["push_discovery"].declared_roots
+        roots["115"] = ["M:/Cloud"]
+        service = build(**options)
+        service.providers = refuse
+        service.channel_catalog = lambda: {"providers": [], "problems": []}
+        return service
+
+    def read_qb(address, username, password):
+        if address != "http://127.0.0.1:64011" or username or password:
+            raise AssertionError("unexpected local client")
+        return {"ok": True, "version": "Fixture 4.2", "save_path": "B:/Movies",
+                "webapi_version": "2.8", "problems": []}
+
+    def inspect(address, token, target, *, hints):
+        if address != "http://127.0.0.1:64012":
+            raise AssertionError("unexpected cloud client")
+        report = cloud.empty_report(address)
+        if not target:
+            report["suggested_target"] = {"path": "/Library/Incoming", "exists": False}
+        return report
+
+    def create_folder(address, token, path, *, hints):
+        if path != "/Library/Incoming":
+            raise AssertionError("unexpected folder")
+        report = inspect(address, token, path, hints=hints)
+        report["folder"] = {"path": path, "exists": True, "can_offline": True}
+        return report
+
+    api.build_download_service = web_downloads.build_download_service = create
+    web_downloads._browser_login = lambda _service: None
+    cloud.local_address = lambda **kwargs: "http://127.0.0.1:64012"
+    cloud.public_info = lambda _address: None
+    cloud.check = inspect
+    cloud.create_folder = create_folder
+    qb.check = read_qb
+    detection.detect = lambda key: {"found": key == "qbittorrent", "address": "http://127.0.0.1:64011",
+                                    "username": "", "save_path": "B:/Movies", "rpc_enabled": None}
+
+
 def install_download_channel(_port):
     from peach import api, downloads as dl, web_downloads
     original=web_downloads.build_download_service

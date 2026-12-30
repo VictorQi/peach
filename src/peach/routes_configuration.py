@@ -37,7 +37,9 @@ from .jobs import JobAlreadyRunning
 from .routes_auth import (FIRST_ACCESS_DENIED_CODE, login_mode, origin_allowed, require_auth, require_authenticated_client, safe_next, same_origin,
                           set_auth_cookie, sessions as access_sessions)
 from .web_entry import field_errors, runtime_fact_entries
-from .user_messages import UserFacingError, UserOSError, UserTimeoutError, UserValueError, error_detail, message_fields
+from .user_messages import (
+    UserFacingError, UserOSError, UserTimeoutError, UserValueError, error_detail, message_fields, response_status,
+)
 from .web_local_access import local_client, loopback_client, managed_configuration
 from . import (interface_text, release_updates, standalone_update, peach_proxy, desktop_alerts, desktop_startup, desktop_uninstall,
                docker_update, media_tools, listening)
@@ -714,7 +716,7 @@ def save_downloads(request: Request, body: dict = Body(...), _args=Depends(requi
     try:
         return web_downloads.save_settings(service, body, roots, section="cloud" if request.url.path.endswith("/cloud/save") else "legacy")
     except (ValueError, OSError) as exc:
-        raise HTTPException(400, error_detail(exc)) from exc
+        raise HTTPException(response_status(exc) if isinstance(exc, UserFacingError) else 400, error_detail(exc)) from exc
 
 
 @router.get("/api/configuration/mount-dependencies")
@@ -741,7 +743,7 @@ def check_saved_downloads(request: Request, _args=Depends(require_auth)):
     try:
         return web_downloads.check_clouddrive(service, {})
     except ValueError as exc:
-        raise HTTPException(400, error_detail(exc)) from exc
+        raise HTTPException(response_status(exc) if isinstance(exc, UserFacingError) else 400, error_detail(exc)) from exc
 
 
 @router.post("/api/configuration/downloads/check")
@@ -754,7 +756,7 @@ def check_downloads(request: Request, body: dict = Body(default={}), _args=Depen
     try:
         return web_downloads.check_clouddrive(service, body)
     except ValueError as exc:
-        raise HTTPException(400, error_detail(exc)) from exc
+        raise HTTPException(response_status(exc) if isinstance(exc, UserFacingError) else 400, error_detail(exc)) from exc
 
 
 @router.get("/api/configuration/downloads/qbittorrent/check")
@@ -765,7 +767,7 @@ def check_saved_qbittorrent(request: Request, _args=Depends(require_auth)):
     try:
         return web_downloads.check_qbittorrent(service, {}, roots)
     except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+        raise HTTPException(response_status(exc) if isinstance(exc, UserFacingError) else 400, str(exc)) from exc
 
 
 @router.post("/api/configuration/downloads/qbittorrent/check")
@@ -777,7 +779,7 @@ def check_qbittorrent(request: Request, body: dict = Body(default={}), _args=Dep
     try:
         return web_downloads.check_qbittorrent(service, body, roots)
     except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+        raise HTTPException(response_status(exc) if isinstance(exc, UserFacingError) else 400, str(exc)) from exc
 
 
 @router.post("/api/configuration/downloads/local/{client}/{action}")
@@ -793,11 +795,11 @@ def configure_local_client(client: str, action: str, request: Request, body: dic
         try:
             return detect(client)
         except UserValueError as exc:
-            raise HTTPException(400, error_detail(exc)) from exc
+            raise HTTPException(response_status(exc) if isinstance(exc, UserFacingError) else 400, error_detail(exc)) from exc
     try:
         return web_downloads.configure_local_client(service, roots, client, action, body)
     except (ValueError, OSError) as exc:
-        raise HTTPException(400, error_detail(exc)) from exc
+        raise HTTPException(response_status(exc) if isinstance(exc, UserFacingError) else 400, error_detail(exc)) from exc
 
 
 @router.post("/api/configuration/downloads/folder")
@@ -809,7 +811,7 @@ def create_download_folder(request: Request, body: dict = Body(...), _args=Depen
     try:
         return web_downloads.create_clouddrive_folder(service, body)
     except ValueError as exc:
-        raise HTTPException(400, error_detail(exc)) from exc
+        raise HTTPException(response_status(exc) if isinstance(exc, UserFacingError) else 400, error_detail(exc)) from exc
 
 
 @router.post("/api/configuration/downloads/pikpak/login")

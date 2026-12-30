@@ -39,7 +39,7 @@ const addressError = (value: string, label: string) => {
   const code = downloadAddressError(value);
   return code ? serverLabel(code, '', { label }) : '';
 };
-const pathError = (value: string) => invalidDownloadPath(value)
+const pathError = (value: string) => invalidDownloadPath(value, true)
   ? serverLabel('errors.downloads.localTargetInvalid', '') : '';
 
 
@@ -80,6 +80,7 @@ function ClientSettings({ active, state, settle, receipt, client, select }: Loca
   client: LocalClient; select(key: LocalClient): void;
 }) {
   const name = LOCAL_CLIENTS[client];
+  const channelKey = state.channel_keys?.[client];
   const qb = client === 'qbittorrent';
   const checkUrl = qb ? BASE_URL + '/qbittorrent/check' : BASE_URL + '/local/' + client + '/check';
   const saveUrl = BASE_URL + '/local/' + client + '/save';
@@ -131,7 +132,8 @@ function ClientSettings({ active, state, settle, receipt, client, select }: Loca
     setSavePath(undefined);
     setMediaRoot(undefined);
     setUsername(undefined);
-  }, [saved.address, saved.save_path, saved.media_root, saved.username]);
+    setPasswordInput({ identity: '', value: '' });
+  }, [saved.address, saved.save_path, saved.media_root, saved.username, channelKey]);
 
   const body = qb ? {
     qbittorrent_address: address,
@@ -190,7 +192,7 @@ function ClientSettings({ active, state, settle, receipt, client, select }: Loca
     }, cause => setFailure(errorMessage(cause)));
   };
   const forget = () => void action.run('forget', signal => apiSend<DownloadSettingsState>(
-    BASE_URL + '/local/' + client + '/forget', { address, username }, 'POST', signal), next => {
+    BASE_URL + '/local/' + client + '/forget', { address, username, channel_key: channelKey }, 'POST', signal), next => {
     settle(next);
     setPassword('');
     void queryClient.invalidateQueries({ queryKey: ['download-profile', client] });
@@ -201,7 +203,7 @@ function ClientSettings({ active, state, settle, receipt, client, select }: Loca
     event.preventDefault();
     if (!validate(event.currentTarget, false)) return;
     void action.run('save', (signal) => apiSend<DownloadSaveResult>(
-      saveUrl, body, 'POST', signal), (next) => {
+      saveUrl, { ...body, channel_key: channelKey }, 'POST', signal), (next) => {
       const { report: _cloud, qbittorrent_report: checked, ...settings } = next;
       settle(settings);
       setPassword('');
