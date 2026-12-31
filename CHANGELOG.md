@@ -24,7 +24,7 @@ Entries are written for users to scan: one sentence each, saying where something
 
 ### Fixed / 修复
 
-- **Windows** moves folders to the recycle bin and records a file move only after the filesystem confirms it. / **Windows** 回收目录时会实际移动文件夹，移动未成功时保留原账本记录。
+- **Library**: On Windows, recycling a folder now moves it to the recycle bin. A failed move keeps the previous catalog entry. / **馆藏**：Windows 回收目录时会实际移动文件夹，移动未成功时保留原账本记录。
 - **Settings**: Browser tasks keep their previous order if saving fails and stop before searching if you disconnect during a channel check. / **配置**：浏览器任务保存失败时保留原有顺序，检查渠道期间断开连接后不再开始搜索。
 - **Settings**: Screen readers announce the folder path label once during setup. / **配置**：首次设置时，屏幕阅读器只读一次文件夹路径的字段名称。
 - **Desktop**: The Mac app includes the native tools for video scans, contact sheets and playback. / **桌面**：Mac 版内置视频探测、九宫格生成和播放所需的原生工具。
