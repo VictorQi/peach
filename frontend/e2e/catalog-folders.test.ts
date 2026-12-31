@@ -123,6 +123,7 @@ describe('首页文件夹浏览', () => {
         assert.equal(await filterDialog.evaluate(panel => getComputedStyle(panel).outlineStyle), 'none');
         await filterInput.press('Escape');
         await filterDialog.waitFor({ state: 'hidden' });
+        await nameFilter.and(page.locator(':focus')).waitFor({ timeout: 5000 });
         assert.equal(await nameFilter.evaluate(button => button === document.activeElement), true);
       } finally { await opened.close() }
     });
@@ -161,6 +162,7 @@ describe('首页文件夹浏览', () => {
         await page.keyboard.press('Escape');
         await dialog.waitFor({ state: 'hidden' });
         assert.equal(await stage.isVisible(), true, '关闭文件浏览不应关闭播放详情');
+        await reveal.and(page.locator(':focus')).waitFor({ timeout: 5000 });
         assert.equal(await reveal.evaluate(node => node === document.activeElement), true);
         await reveal.click();
         await dialog.getByRole('button', { name: '关闭', exact: true }).click();
