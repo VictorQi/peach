@@ -318,11 +318,25 @@ class OpenAiOAuthTests(unittest.TestCase):
         state = self.state(upstream)
         store = store_for(state)
         oauth._protected_store(store, session(expires_at=1))
-        result = oauth.infer_oauth(state, system="System", text="Sample", image=b"\x01\x02\x03", schema=schema)
+        self.assertNotIn("connection_revision", oauth.status(state))
+        revision = oauth.status(state, for_inference=True)["connection_revision"]
+        self.assertTrue(revision)
+        result = oauth.infer_oauth(state, system="System", text="Sample", image=b"\x01\x02\x03", schema=schema,
+                                   connection_revision=revision)
+        self.assertEqual(oauth.status(state, for_inference=True)["connection_revision"], revision)
         self.assertEqual(result.model, "served-model")
         self.assertEqual(result.data, {"tags": ["glasses"]})
         self.assertEqual(oauth._session(store)["refresh_token"], "rotated-refresh")
         self.assertEqual(order, ["refresh", "infer"])
+
+    def test_changed_connection_stops_before_refresh_or_inference(self):
+        state = self.state(lambda _request: self.fail("stale request contacted provider"))
+        store = store_for(state)
+        oauth._protected_store(store, session())
+        revision = oauth.status(state, for_inference=True)["connection_revision"]
+        oauth._protected_store(store, session(expires_at=1))
+        with self.assertRaises(oauth.InferenceError):
+            oauth.infer_oauth(state, system="System", text="Sample", connection_revision=revision)
 
     def test_counts_usage_from_the_terminal_event_when_output_is_incomplete(self):
         event = {"type": "response.incomplete", "response": {"model": "served-model",

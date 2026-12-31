@@ -12,6 +12,7 @@ const action = process.argv[2];
 const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
+  : action === 'ai-assistant' ? '/settings/ai'
   : action.startsWith('post-') ? '/posts/1'
   : (action === 'download-account' || action === 'browser-link') ? '/settings/downloads'
   : action === 'download-landing' ? '/jav?tab=wants'
@@ -132,6 +133,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'ai-assistant') {
+    await verifyAssistant();
   } else if (action === 'browser-link') {
     await verifyBrowserLink();
   } else if (action === 'download-account') {
@@ -569,6 +572,70 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifyAssistant() {
+  const origin = new URL(page.url()).origin;
+  const root = '/api/ai-library';
+  const post = (suffix: string) => page.waitForResponse(r =>
+    r.request().method() === 'POST' && new URL(r.url()).pathname === root + suffix);
+  const button = (name: string) => page.getByRole('button', {name, exact:true});
+  const provider = page.getByRole('form', {name:'DeepSeek', exact:true});
+  const models = post('/connections/models');
+  await provider.locator('input[type="password"]').fill('offline-fixture-key');
+  assert.equal((await models).status(), 200);
+  const verified = post('/connections/verify');
+  await provider.getByRole('button', {name:'验证连接', exact:true}).click();
+  assert.equal((await verified).status(), 200);
+  const saved = post('/connections');
+  await provider.getByRole('button', {name:'保存配置', exact:true}).click();
+  const snapshot = await (await saved).json();
+  assert.equal(snapshot.providers.find((item:{id:string}) => item.id === 'deepseek').configured, true);
+  assert.equal(JSON.stringify(snapshot).includes('offline-fixture-key'), false);
+  await page.waitForFunction(() => document.querySelector<HTMLInputElement>('form[aria-label="DeepSeek"] input[type="password"]')?.value === '');
+  await button('添加自定义任务').click();
+  const name = page.getByRole('textbox', {name:'任务名称'});
+  await name.fill('摘要样例');
+  await page.getByRole('textbox', {name:'任务提示词'}).fill('Summarize the supplied note.');
+  const created = post('/custom-tasks');
+  await page.locator('form').filter({has:name}).getByRole('button', {name:'保存配置', exact:true}).click();
+  const {id} = await (await created).json();
+  assert.match(id, /^fixed-[a-f0-9]{32}$/);
+  await page.goto(origin+'/ai');
+  const composer = page.locator('[data-ai-search-compose]');
+  await composer.getByRole('combobox', {name:'问 Peach 使用问题，或处理馆藏'}).fill('查找示例');
+  const plan = post('/search-plan');
+  await button('发送').click();
+  const reply = await plan;
+  assert.equal(reply.status(), 200);
+  assert.equal(reply.headers()['cache-control'], 'no-store');
+  assert.equal(reply.request().postDataJSON().use_model, true);
+  assert.deepEqual((await reply.json()).filters, {q:'fourthmovie'});
+  const transcript = page.locator('[data-ai-search-transcript]');
+  await transcript.getByText('fourthmovie.mp4', {exact:true}).waitFor();
+  await button('馆藏工具').click();
+  await page.getByRole('menuitem', {name:'摘要样例', exact:true}).click();
+  await composer.getByRole('textbox').fill('sample');
+  const run = post('/custom-tasks/run');
+  await button('运行自定义任务').click();
+  const answer = await run;
+  assert.equal(answer.request().postDataJSON().id, id);
+  assert.equal((await answer.json()).answer, '离线摘要已生成');
+  const summary = transcript.getByText('离线摘要已生成', {exact:true});
+  await summary.waitFor();
+  await summary.evaluate(node => node.scrollIntoView({block:'center', behavior:'instant'}));
+  await page.screenshot({path:join(artifacts,'ai-summary.png'), animations:'disabled'});
+  const send = (suffix:string, data:Record<string,unknown>) => page.request.post(origin+root+suffix,
+    {headers:{Origin:origin}, data});
+  await page.goto(origin+'/settings/ai');
+  const removed = post('/connections');
+  await provider.getByRole('button', {name:'移除 API Key', exact:true}).click();
+  const removal = await removed;
+  assert.equal(removal.status(),200);
+  assert.equal((await removal.json()).providers.find((item:{id:string}) => item.id === 'deepseek').configured,false);
+  assert.equal((await send('/custom-tasks/run',{id,text:'ignored'})).status(),400);
+  const local = await send('/search-plan',{assistant:true, use_model:false, query:'fourthmovie', scope:'library'});
+  assert.deepEqual((await local.json()).filters, {q:'fourthmovie'});
 }
 
 async function verifyBrowserLink() {

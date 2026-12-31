@@ -96,7 +96,10 @@ def _decode(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
-def _protected_store(store: CredentialStore, value: dict) -> None:
+def _protected_store(store: CredentialStore, value: dict, *, refresh=False) -> None:
+    # 用户重新连接或修改设置后，即使模型名称相同，旧请求也不再属于这次授权。
+    if not refresh:
+        value = {**value, "connection_revision": uuid.uuid4().hex}
     raw = json.dumps(value, ensure_ascii=False).encode("utf-8")
     fields = ({"dpapi": base64.b64encode(_dpapi(raw, protect=True)).decode("ascii")}
               if os.name == "nt" else {"session": raw.decode("utf-8")})
@@ -132,7 +135,7 @@ def _credentials_lock(store: CredentialStore) -> FileLock:
     return FileLock(str(store.path_for(_ENTRY).with_suffix(".lock")), timeout=15)
 
 
-def _status(store: CredentialStore, *, transfer_only: bool = False) -> dict:
+def _status(store: CredentialStore, *, transfer_only: bool = False, for_inference=False) -> dict:
     pending = _PENDING.get(store.root)
     try:
         saved = _session(store)
@@ -156,6 +159,8 @@ def _status(store: CredentialStore, *, transfer_only: bool = False) -> dict:
         status_name = "disconnected"
     result = {"status": status_name, "configured": connected,
               "model": pending.model if pending else saved.get("model", DEFAULT_MODEL)}
+    if for_inference:
+        result["connection_revision"] = saved.get("connection_revision", "")
     if saved.get("share_with_lan") is True:
         result["share_with_lan"] = True
     if saved.get("email"):
@@ -172,9 +177,9 @@ def migrated(state) -> bool:
         return False
 
 
-def status(state, *, transfer_only: bool = False) -> dict:
+def status(state, *, transfer_only: bool = False, for_inference=False) -> dict:
     with _LOCK:
-        return _status(store_for(state), transfer_only=transfer_only)
+        return _status(store_for(state), transfer_only=transfer_only, for_inference=for_inference)
 
 
 def _load_host(store: CredentialStore) -> str:
@@ -503,7 +508,7 @@ def _refresh(client: httpx.Client, store: CredentialStore, saved: dict) -> dict:
     data = _read_json(response)
     fields = _token_fields(data, saved)
     refreshed = {**saved, **fields}
-    _protected_store(store, refreshed)
+    _protected_store(store, refreshed, refresh=True)
     return refreshed
 
 
@@ -518,11 +523,13 @@ def set_lan_sharing(store, enabled: bool) -> None:
         raise InferenceError("auth") from None
 
 
-def _active(state, *, require_shared=False) -> dict:
+def _active(state, *, require_shared=False, connection_revision=None) -> dict:
     store = store_for(state)
     try:
         with _credentials_lock(store):
             saved = _session(store)
+            if connection_revision is not None and saved.get("connection_revision", "") != connection_revision:
+                raise InferenceError("auth")
             if require_shared and saved.get("share_with_lan") is not True:
                 raise InferenceError("permission_required")
             if not saved.get("access_token"):
@@ -637,8 +644,9 @@ def _events(response: httpx.Response, model: str, on_usage: UsageReporter | None
 
 def infer_oauth(state, *, system: str, text: str, image: bytes | None = None,
                 schema: dict | None = None, model: str | None = None, effort: str = "default",
-                on_usage: UsageReporter | None = None, image_media_type: str = "image/jpeg", require_shared=False) -> InferenceResult:
-    saved = _active(state, require_shared=require_shared)
+                on_usage: UsageReporter | None = None, image_media_type: str = "image/jpeg",
+                require_shared=False, connection_revision=None) -> InferenceResult:
+    saved = _active(state, require_shared=require_shared, connection_revision=connection_revision)
     model = model or saved["model"]
     reasoning = validated_effort("openai-oauth", model, effort)
     content = [{"type": "input_text", "text": text}]

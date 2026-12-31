@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from PIL import Image
 
+from . import native_stream
 from .user_messages import UserValueError
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
@@ -67,25 +68,35 @@ def _prepare_video(value: object) -> Attachment:
     return Attachment(video_url=f"data:{mime};base64,{encoded}")
 
 
-def prepare(body: dict) -> Attachment:
+def _kind(body):
+    text = body.get("attachment_text")
+    if "attachment_text" in body and (not isinstance(text, str) or len(text) > MAX_TEXT_BYTES):
+        text = ""
+    if native := native_stream.extension():
+        return native.ai_attachment("image" in body, "video" in body, text, MAX_TEXT_BYTES)
     if sum(field in body for field in ("image", "video", "attachment_text")) > 1:
-        raise UserValueError("api.aiLibrary.onlyOneAttachment")
-    if "video" in body:
-        return _prepare_video(body["video"])
-    if "image" in body:
-        return prepare_image(body["image"])
-    if "attachment_text" not in body:
-        return Attachment()
-    value = body["attachment_text"]
-    if not isinstance(value, str) or not value.strip() or "\x00" in value:
-        raise UserValueError("api.aiLibrary.invalidAttachmentText")
+        return "multiple"
+    if text is not None:
+        return "text" if text.strip() and "\x00" not in text and len(text.encode()) <= MAX_TEXT_BYTES else "invalid"
+    return "video" if "video" in body else "image" if "image" in body else "absent"
+
+
+def prepare(body: dict) -> Attachment:
     try:
-        size = len(value.encode("utf-8"))
+        kind = _kind(body)
     except UnicodeEncodeError:
-        raise UserValueError("api.aiLibrary.invalidAttachmentText") from None
-    if size > MAX_TEXT_BYTES:
+        kind = "invalid"
+    if kind == "multiple":
+        raise UserValueError("api.aiLibrary.onlyOneAttachment")
+    if kind == "video":
+        return _prepare_video(body["video"])
+    if kind == "image":
+        return prepare_image(body["image"])
+    if kind == "absent":
+        return Attachment()
+    if kind != "text":
         raise UserValueError("api.aiLibrary.invalidAttachmentText")
-    return Attachment(text=value)
+    return Attachment(text=body["attachment_text"])
 
 
 def inference_error(code: str, attachment: Attachment) -> UserValueError:

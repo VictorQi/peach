@@ -1034,7 +1034,7 @@ class AILibraryTests(unittest.TestCase):
                     lambda public=public: asyncio.run(routes_api.ai_search_plan(public)),
                     lambda public=public: asyncio.run(routes_api.ai_run_fixed_task(public)),
                     lambda public=public: asyncio.run(routes_api.ai_help_search(public)),
-                    lambda public=public: routes_api.ai_asset_suggest(public, 1, {"task": "translate"}),
+                    lambda public=public: asyncio.run(routes_api.ai_asset_suggest(public, 1, {"task": "translate"})),
                 ):
                     with self.assertRaises(HTTPException) as denied:
                         call()
