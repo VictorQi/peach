@@ -24,6 +24,7 @@ Entries are written for users to scan: one sentence each, saying where something
 
 ### Fixed / 修复
 
+- **Settings**: Browser tasks keep their previous order if saving fails and stop before searching if you disconnect during a channel check. / **配置**：浏览器任务保存失败时保留原有顺序，检查渠道期间断开连接后不再开始搜索。
 - **Settings**: Screen readers announce the folder path label once during setup. / **配置**：首次设置时，屏幕阅读器只读一次文件夹路径的字段名称。
 - **Desktop**: The Mac app includes the native tools for video scans, contact sheets and playback. / **桌面**：Mac 版内置视频探测、九宫格生成和播放所需的原生工具。
 - **Library**: The Mac app keeps the original filename when you request a studio logo using different capitalization. / **馆藏**：在 Mac 上查找厂牌标识时，大小写不同也能保留原文件名。

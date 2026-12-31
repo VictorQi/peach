@@ -29,7 +29,7 @@ catalog = [
     "test_feeds_web.py", "test_native_feeds.py", "test_native_subscriptions.py", "test_native_feed_new.py", "test_wants_web.py", "test_link_marks.py", "test_site_icons.py",
     "test_site_logos.py", "test_public_http.py", "test_avatar_face.py", "test_brand_marks.py",
     "test_studio_icon_variants.py", "test_push_discovery.py", "test_media_probe.py", "test_downloads*.py",
-    "test_web_downloads.py", "test_native_indexers.py", "test_native_downloads.py", "test_native_download_channels.py", "test_native_download_landing.py", "test_native_download_account.py", "test_review_csv.py", "test_related.py", "test_search_suggest.py",
+    "test_web_downloads.py", "test_native_indexers.py", "test_native_downloads.py", "test_native_download_channels.py", "test_native_download_landing.py", "test_native_download_account.py", "test_native_browser.py", "test_review_csv.py", "test_related.py", "test_search_suggest.py",
     "test_subtitles.py", "test_task_runs.py", "test_followups.py", "test_task_center_integration.py",
     "test_background_issues.py", "test_studio_followup.py", "test_creator_identity_followup.py",
     "test_sample_images.py", "test_jav_code_domain.py", "test_taste_history.py", "test_taste_preferences.py",
@@ -389,6 +389,10 @@ scopes = ["sync", "tooling"]
 [[auto_scope_prefixes]]
 prefix = "native/cleanup/"
 scopes = ["catalog", "media", "tooling", "web"]
+
+[[auto_scope_prefixes]]
+prefix = "native/browser/"
+scopes = ["catalog", "web"]
 
 [[auto_scope_prefixes]]
 prefix = "native/review/"

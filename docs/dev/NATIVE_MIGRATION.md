@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:5eeeef1e5704 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:89661ec18c28 -->
 
 # Peach Native migration matrix
 
@@ -42,7 +42,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `follow` | Follow creators and play subscription media | 24 / 10 | review | Original UI verified |
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Original UI verified |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Original UI verified |
-| 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Pending analysis |
+| 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Original UI verified |
 | 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Pending analysis |
 | 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Pending analysis |
 | 6 | `backup` | Upgrade, back up and restore the existing ledger | 3 / 0 | diag | Pending analysis |
@@ -391,3 +391,11 @@ The download settings page retains five actions under `/api/configuration/downlo
 Rust chooses whether to start, reuse, reject or cancel an operation from its action and lifecycle flags. The original page clears completed inputs. Python manages permission checks, user confirmation, provider calls, local storage and shutdown. Older clients that omit a request identifier remain compatible.
 
 `test_native_download_account` uses an in-memory form and simulated window. Together with indexer, download, configuration and post-processing tests, it covers all 21 download endpoints from the original UI or its loopback requests. Verification used no live accounts, provider login, media transfer or asset path edits. Returning to the previous service, extension and UI retains existing settings. It does not restore cleared entries.
+
+## Identify and submit titles from a browser
+
+Connect the current browser in download settings. Cancelling confirmation leaves the connection unchanged. The userscript identifies a title on a registered site and looks up its local status. Repeated clicks queue it once. Priority changes and acknowledgments take effect after the file is saved. Both the channel and the retry timer must be ready. Disconnecting during a channel check prevents a subsequent search.
+
+Rust validates page addresses and query fields, selects pairing steps from local verification results, and handles queue retention, ordering, deadlines, empty search outcomes and acknowledgments. Python keeps access checks, credentials, site and catalog rules, file publication, network calls and ledger transactions. Performer and title pages accept only their own query fields.
+
+`test_native_browser` and `test_downloads_jav_browser` cover settings, the script, identification, people, subscriptions, wants, queue operations, post-processing, updates and error reports. The original settings page uses the bundled script and isolated storage to cancel, pair, reload, identify and disconnect. No live site or downloader is needed. The previous service and extension can read the same queue and receipts. Disconnected browsers need to pair again.

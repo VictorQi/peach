@@ -500,6 +500,10 @@ name = "peach-avatarpick"
 version = "0.1.0"
 
 [[package]]
+name = "peach-browser"
+version = "0.1.0"
+
+[[package]]
 name = "peach-catalog"
 version = "0.1.0"
 dependencies = [
@@ -579,6 +583,7 @@ name = "peach-python"
 version = "0.1.0"
 dependencies = [
  "peach-avatarpick",
+ "peach-browser",
  "peach-catalog",
  "peach-cleanup",
  "peach-edit",

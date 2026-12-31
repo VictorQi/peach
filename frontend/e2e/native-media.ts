@@ -1,6 +1,6 @@
 /* 保存目录、查看并继续首扫、搜索播放都使用同一份隔离配置和账本。 */
 import assert from 'node:assert/strict';
-import { access, mkdir } from 'node:fs/promises';
+import { access, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator } from 'playwright-core';
 import { CONFIGURATION_ROUTE, launch, requiredEnv, visit, VIEWPORTS } from './harness.ts';
@@ -13,7 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
-  : action === 'download-account' ? '/settings/downloads'
+  : (action === 'download-account' || action === 'browser-link') ? '/settings/downloads'
   : action === 'download-landing' ? '/jav?tab=wants'
   : action === 'download-settings' ? '/settings/downloads'
   : action === 'download-tasks' ? '/jav?tab=wants'
@@ -71,6 +71,22 @@ const opened = await visit(browser, route, VIEWPORTS[0], async page => {
   });
   assert.equal(response.status(), 200);
   assert.equal((await page.request.get(origin + '/api/items')).status(), 200);
+  if (action === 'browser-link') {
+    const script = await readFile(new URL('../../web/integrations/peach-jav.user.js', import.meta.url), 'utf8');
+    await page.unroute('**/api/configuration/jav-browser/release');
+    // 桥接页、设置和配对都走原服务。只给隔离浏览器提供脚本管理器的键值接口。
+    page.on('framenavigated', async frame => {
+      if (frame.url() !== origin + '/integrations/peach-userscript-bridge') return;
+      await frame.waitForLoadState('domcontentloaded');
+      await frame.evaluate(() => {
+        Object.assign(window, {
+          GM_getValue: (key: string, fallback: unknown) => JSON.parse(sessionStorage.getItem(key) ?? 'null') ?? fallback,
+          GM_setValue: (key: string, value: unknown) => sessionStorage.setItem(key, JSON.stringify(value)),
+        });
+      });
+      await frame.evaluate(script);
+    });
+  }
   if (action === 'post-video') {
     const saved = await page.request.get(origin + '/follow-stream?id=1&media=0');
     assert.equal(saved.status(), 200);
@@ -116,6 +132,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'browser-link') {
+    await verifyBrowserLink();
   } else if (action === 'download-account') {
     await verifyAccountControls();
   } else if (action === 'download-landing') {
@@ -539,6 +557,47 @@ async function verifyPostVideo() {
   await page.screenshot({path:join(artifacts,'post-video.png')});
   await player.getByRole('button',{name:'关闭',exact:true}).click();
   await video.waitFor({state:'detached'});
+}
+
+async function verifyBrowserLink() {
+  const origin = new URL(page.url()).origin;
+  const region = page.getByRole('region', { name: '浏览器添加 JAV', exact: true });
+  const connect = region.getByRole('button', { name: '连接此浏览器' });
+  await region.locator('[data-userscript-status] [data-copy-key$=".status"]:not([data-copy-key*=".checking."])').waitFor();
+  assert.deepEqual(problems, []);
+  const badge = await region.locator('[data-userscript-status] [data-copy-key$=".status"]').first().getAttribute('data-copy-key');
+  assert.equal(badge, 'userscript.unpaired.status');
+  const actions: string[] = [];
+  page.on('request', req => {
+    if (new URL(req.url()).pathname === '/api/configuration/jav-browser' && req.method() === 'POST') {
+      actions.push(req.postDataJSON().action);
+    }
+  });
+  page.once('dialog', dialog => dialog.dismiss());
+  await connect.click();
+  await region.getByText('已取消连接。', { exact: true }).waitFor();
+  assert.deepEqual(actions, ['pair']);
+  page.once('dialog', dialog => dialog.accept());
+  await connect.click();
+  const connected = region.locator('[data-userscript-status]').getByText('已连接', { exact: true });
+  await connected.waitFor();
+  assert.deepEqual(actions, ['pair', 'pair', 'confirm', 'activate']);
+  await page.reload();
+  await connected.waitFor();
+  const identify = async () => {
+    const token = await page.evaluate(() => JSON.parse(sessionStorage.getItem('peach.jav.pairing')!).token);
+    const result = await page.request.get(origin + '/api/jav-browser/identify', {
+      params: { source_url: 'https://video.dmm.co.jp/av/content/?id=ssis00519' },
+      headers: { Authorization: 'Bearer ' + token },
+    });
+    return [result.status(), (await result.json()).code ?? null];
+  };
+  assert.deepEqual(await identify(), [200, 'SSIS-519']);
+  assert.equal((await page.request.get(origin + '/api/jav-browser/active')).status(), 401);
+  await region.getByRole('button', { name: '断开所有浏览器' }).click();
+  await region.getByText('未启用', { exact: true }).waitFor();
+  assert.deepEqual(await identify(), [401, null]);
+  assert.equal(actions.at(-1), 'disable');
 }
 
 async function verifyAccountControls(){

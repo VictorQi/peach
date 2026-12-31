@@ -18,7 +18,7 @@ import re
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from . import entities, feeds, web_feeds
-from .jav_browser import source_site
+from .jav_browser import source_page, source_site
 from .performer_profile_followup import bind
 from .user_messages import UserValueError
 from .web_jav_browser_people import entity_avatar
@@ -48,11 +48,13 @@ def _names(values) -> list[str]:
 def performer_page(source_url: str, names=()) -> dict:
     """女优页地址 → 站点、站内编号与页面上的名字；不是支持的女优页时报 ValueError。"""
     try:
-        parts = urlsplit(str(source_url or ""))
+        parts = urlsplit(source_page(source_url, performer=True))
+    except UserValueError as error:
+        raise UserValueError("api.javBrowserPerformer.unsupportedPage") from error
     except ValueError as error:
         raise UserValueError("api.javBrowserPerformer.invalidSourceUrl") from error
     host = (parts.hostname or "").lower()
-    site = source_site(host) if parts.scheme == "https" and host else None
+    site = source_site(host)
     page = {"site": site["id"] if site else "", "javdb": "", "dmm": "", "names": _names(names)}
     if page["site"] == "javdb" and (match := JAVDB_ACTOR.match(parts.path)):
         page["javdb"] = match.group(1)
