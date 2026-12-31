@@ -36,12 +36,17 @@ def change_directory(root, cloud, action, source, destination, directory, cloudd
     if current.is_dir() != directory or (not directory and not current.is_file()):
         raise UserValueError('api.fileBrowser.changed')
     if os.name == 'nt':
-        # Windows 的 rename 不覆盖目标；复用现有挂载移动及仅改大小写的处理。
+        # Windows 的 rename 不覆盖目标。挂载文件移动只接受普通文件，目录由系统直接改名。
+        if directory:
+            current.rename(target)
+            return
         result = move(str(current), str(target), str(current).casefold() == str(target).casefold())
         if result == 'taken':
             raise FileExistsError(str(target))
         if result == 'missing':
             raise FileNotFoundError(str(current))
+        if result != 'ok':
+            raise UserValueError('api.fileBrowser.changed')
     elif sys.platform.startswith('linux'):
         rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
         try:

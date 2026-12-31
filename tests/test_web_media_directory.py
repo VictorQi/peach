@@ -240,6 +240,20 @@ class MediaDirectoryTests(unittest.TestCase):
         self.assertEqual(cloud.submissions, [])
         self.assertFalse((self.folder / 'other.mp4').exists())
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows rename')
+    def test_a_changed_file_or_occupied_folder_never_counts_as_a_completed_move(self):
+        with patch.object(file_browser_io, 'move', return_value='changed'):
+            with self.assertRaises(UserValueError):
+                file_browser_io.change_directory(self.media, False, 'move', ('series', 'movie.mp4'),
+                                                 ('series', 'other.mp4'), False)
+        (self.folder / 'taken').mkdir()
+        with self.assertRaises(FileExistsError):
+            file_browser_io.change_directory(self.media, False, 'move', ('series', 'child'),
+                                             ('series', 'taken'), True)
+        self.assertTrue((self.folder / 'child').is_dir())
+        self.assertTrue((self.folder / 'taken').is_dir())
+        self.assertEqual((self.folder / 'movie.mp4').read_bytes(), b'not read')
+
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux renameat2')
     def test_local_linux_einval_does_not_fall_back_to_clouddrive(self):
         with patch.object(file_browser_io, '_atomic_rename', side_effect=OSError(errno.EINVAL, 'invalid')):
