@@ -327,6 +327,18 @@ try {
   await browser.close();
 }
 
+// 按住直到收到了实际的确认响应。浏览器繁忙时两秒的计时器可能晚于驱动的固定松键时间。
+async function holdUntilConfirmed<T>(button: Locator, reply: Promise<T>) {
+  await button.click({trial: true});
+  await button.focus();
+  await page.keyboard.down('Enter');
+  try {
+    return await reply;
+  } finally {
+    await page.keyboard.up('Enter');
+  }
+}
+
 async function verifyClip() {
   const title = page.locator('[data-jav-info] h1');
   await title.waitFor();
@@ -754,12 +766,18 @@ async function verifyChannelSettings() {
   const client = await click(local,'检查连接','/qbittorrent/check');
   assert.equal(client.ok,true);
   assert.equal(client.save_path,'B:/Movies');
+  // 下载器的盘符和服务器实际的临时媒体根可以不同，按用户路径明确选择映射。
+  assert.equal(setting.local_roots.length,1);
+  const root = setting.local_roots[0].root;
+  await local.locator('[data-settings-field="mediaRoot"] button[aria-haspopup="listbox"]').click();
+  await page.getByRole('option').filter({hasText:root}).click();
   const apply = page.waitForRequest(r=>new URL(r.url()).pathname===path+'/local/qbittorrent/save');
   const result = await click(local,'保存配置','/local/qbittorrent/save');
   assert.equal((await apply).postDataJSON().channel_key,setting.channel_keys.qbittorrent);
   assert.equal(result.channel_keys.cloud,setting.channel_keys.cloud);
   assert.notEqual(result.channel_keys.qbittorrent,setting.channel_keys.qbittorrent);
   assert.equal(result.qbittorrent.save_path,'B:/Movies');
+  assert.equal(result.qbittorrent.media_root,root);
   assert.equal(result.config.wait_hours,48);
   await page.screenshot({path:join(artifacts,'channel-local.png')});
   assert.equal((await saved('/qbittorrent/check')).save_path,'B:/Movies');
@@ -1033,8 +1051,7 @@ async function verifySubscriptionSources() {
   assert.equal((await list()).length,2);
   await remove.click();
   const confirmed=post();
-  await dialog.locator('[data-hold-confirm]').press('Enter',{delay:2100});
-  const cleared=await confirmed;
+  const cleared=await holdUntilConfirmed(dialog.locator('[data-hold-confirm]'), confirmed);
   assert.equal(cleared.status(),200);
   const actual=cleared.request().postDataJSON();
   assert.equal(actual.source_key,held.source_key);
@@ -1296,8 +1313,7 @@ async function verifySourceFields() {
   await panel.getByRole('button',{name:'清除',exact:true}).click();
   await confirm.waitFor();
   const clear=write();
-  await confirm.press('Enter',{delay:2100});
-  const cleared=await clear;
+  const cleared=await holdUntilConfirmed(confirm, clear);
   assert.equal(cleared.status(),200);
   assert.deepEqual(cleared.request().postDataJSON(),{provider:'rule34xxx',values:{},revision:partial.revision});
   await panel.getByRole('button',{name:'清除',exact:true}).waitFor({state:'detached'});
@@ -1385,8 +1401,7 @@ async function verifyIntake() {
   const confirm=modal.locator('[data-hold-confirm]');
   await confirm.waitFor();
   const removing=send('/api/follow/source');
-  await confirm.press('Enter',{delay:2100});
-  const removed=await removing;
+  const removed=await holdUntilConfirmed(confirm, removing);
   assert.equal(removed.status(),200);
   assert.deepEqual(removed.request().postDataJSON(),{action:'remove',id:extraId,
     source_key:receipt.source_key,expected:true});
@@ -1810,8 +1825,7 @@ async function checkResources() {
   const started = page.waitForResponse(r => new URL(r.url()).pathname === applyUrl && r.request().method() === 'POST');
   const complete = page.waitForResponse(async r => new URL(r.url()).pathname === applyUrl
     && r.ok() && (await r.json()).status === 'complete');
-  await confirm.press('Enter', { delay: 2100 });
-  const post = await started;
+  const post = await holdUntilConfirmed(confirm, started);
   assert.equal(post.status(), 200, await post.text());
   assert.equal(post.request().postDataJSON().confirm, true);
   const done = await (await complete).json();

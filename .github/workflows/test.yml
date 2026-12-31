@@ -231,6 +231,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'uv 锁定安装失败' }
           uv pip check --python .venv/Scripts/python.exe
           if ($LASTEXITCODE -ne 0) { throw 'uv 依赖检查失败' }
+      - name: 安装 macOS 依赖
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          uv sync --locked --all-extras --python python
+          uv pip check --python .venv/bin/python
+      - name: 为离线头像验收准备并校验 YuNet
+        if: matrix.runtime_tools && (matrix.scope == 'full' || contains(matrix.scope, 'metadata'))
+        shell: bash
+        run: |
+          uv run --no-sync python - <<'PY'
+          import os
+          from pathlib import Path
+          from peach import face_detect
+          root = Path("build/face-models").resolve()
+          face_detect.fetch_model(root / face_detect.MODEL_PATH.name, face_detect.MODEL_URL,
+                                  face_detect.MODEL_SHA256, allow_download=True, label=face_detect.MODEL_LABEL)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+              print(f"{face_detect.BUNDLE_ENV}={root}", file=stream)
+          PY
       - name: 运行 Windows 正式测试
         if: runner.os == 'Windows'
         shell: pwsh
@@ -238,12 +258,6 @@ jobs:
           New-Item -ItemType Directory -Path build -Force | Out-Null
           & .\scripts\test.ps1 -Scope ${{ matrix.scope }} -Fresh -Base $env:BASE_SHA -ShardIndex ${{ matrix.shard_index }} -ShardCount ${{ matrix.shard_count }} *>&1 | Tee-Object -FilePath build/ci-tests.log
           if ($LASTEXITCODE -ne 0) { throw 'Python 分片未通过，详见 ci-tests.log' }
-      - name: 安装 macOS 依赖
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          uv sync --locked --all-extras --python python
-          uv pip check --python .venv/bin/python
       - name: 运行 macOS 正式测试
         if: runner.os == 'macOS'
         shell: bash
