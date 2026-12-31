@@ -130,6 +130,41 @@ def install_detail(port):
     preview.prestige_preview = lambda *_: ''
 
 
+def trace_native(*names):
+    """仅在临时服务内核对发布扩展，留存已返回的函数名，不记入参或返回值。"""
+    from peach import native_stream
+
+    module = native_stream.extension()
+    release = Path(__file__).resolve().parents[2] / "target" / "release"
+    if module is None or Path(module.__file__).resolve().parent != release:
+        raise AssertionError("expected this worktree's release extension")
+    path = Path(os.environ["PEACH_DATA_ROOT"]) / "native-calls"
+
+    def traced(name, invoke):
+        def call(*args, **kwargs):
+            result = invoke(*args, **kwargs)
+            with path.open("a", encoding="utf8") as log:
+                log.write(name + "\n")
+            return result
+        return call
+
+    for name in names:
+        setattr(module, name, traced(name, getattr(module, name)))
+
+
+def native_calls(data):
+    return (data / "native-calls").read_text(encoding="utf8").splitlines()
+
+
+def install_browser(port):
+    from peach import jav_editions, routes_jav_browser
+
+    install_test_downloads(port)
+    jav_editions.EditionProbe = lambda *_: None
+    routes_jav_browser.public_userscript_version = lambda _: None
+    trace_native("browser_pair", "browser_source")
+
+
 def install_account_controls(_port):
     from peach import api, web_downloads, downloads_pikpak as pik, downloads_clouddrive as cloud
     from peach import downloads_local_detection as detection

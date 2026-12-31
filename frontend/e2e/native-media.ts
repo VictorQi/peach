@@ -1,6 +1,6 @@
 /* 保存目录、查看并继续首扫、搜索播放都使用同一份隔离配置和账本。 */
 import assert from 'node:assert/strict';
-import { access, mkdir } from 'node:fs/promises';
+import { access, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator } from 'playwright-core';
 import { CONFIGURATION_ROUTE, launch, requiredEnv, visit, VIEWPORTS } from './harness.ts';
@@ -13,7 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action.startsWith('post-') ? '/posts/1'
-  : action === 'download-account' ? '/settings/downloads'
+  : (action === 'download-account' || action === 'browser-link') ? '/settings/downloads'
   : action === 'download-landing' ? '/jav?tab=wants'
   : action === 'download-settings' ? '/settings/downloads'
   : action === 'download-tasks' ? '/jav?tab=wants'
@@ -71,6 +71,22 @@ const opened = await visit(browser, route, VIEWPORTS[0], async page => {
   });
   assert.equal(response.status(), 200);
   assert.equal((await page.request.get(origin + '/api/items')).status(), 200);
+  if (action === 'browser-link') {
+    const script = await readFile(new URL('../../web/integrations/peach-jav.user.js', import.meta.url), 'utf8');
+    await page.unroute('**/api/configuration/jav-browser/release');
+    // 桥接页、设置和配对都走原服务。只给隔离浏览器提供脚本管理器的键值接口。
+    page.on('framenavigated', async frame => {
+      if (frame.url() !== origin + '/integrations/peach-userscript-bridge') return;
+      await frame.waitForLoadState('domcontentloaded');
+      await frame.evaluate(() => {
+        Object.assign(window, {
+          GM_getValue: (key: string, fallback: unknown) => JSON.parse(sessionStorage.getItem(key) ?? 'null') ?? fallback,
+          GM_setValue: (key: string, value: unknown) => sessionStorage.setItem(key, JSON.stringify(value)),
+        });
+      });
+      await frame.evaluate(script);
+    });
+  }
   if (action === 'post-video') {
     const saved = await page.request.get(origin + '/follow-stream?id=1&media=0');
     assert.equal(saved.status(), 200);
@@ -116,6 +132,8 @@ try {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
     await verifyPost();
+  } else if (action === 'browser-link') {
+    await verifyBrowserLink();
   } else if (action === 'download-account') {
     await verifyAccountControls();
   } else if (action === 'download-landing') {
@@ -307,6 +325,18 @@ try {
   secondSegment.resolve();
   await opened.close();
   await browser.close();
+}
+
+// 按住直到收到了实际的确认响应。浏览器繁忙时两秒的计时器可能晚于驱动的固定松键时间。
+async function holdUntilConfirmed<T>(button: Locator, reply: Promise<T>) {
+  await button.click({trial: true});
+  await button.focus();
+  await page.keyboard.down('Enter');
+  try {
+    return await reply;
+  } finally {
+    await page.keyboard.up('Enter');
+  }
 }
 
 async function verifyClip() {
@@ -541,6 +571,47 @@ async function verifyPostVideo() {
   await video.waitFor({state:'detached'});
 }
 
+async function verifyBrowserLink() {
+  const origin = new URL(page.url()).origin;
+  const region = page.getByRole('region', { name: '浏览器添加 JAV', exact: true });
+  const connect = region.getByRole('button', { name: '连接此浏览器' });
+  await region.locator('[data-userscript-status] [data-copy-key$=".status"]:not([data-copy-key*=".checking."])').waitFor();
+  assert.deepEqual(problems, []);
+  const badge = await region.locator('[data-userscript-status] [data-copy-key$=".status"]').first().getAttribute('data-copy-key');
+  assert.equal(badge, 'userscript.unpaired.status');
+  const actions: string[] = [];
+  page.on('request', req => {
+    if (new URL(req.url()).pathname === '/api/configuration/jav-browser' && req.method() === 'POST') {
+      actions.push(req.postDataJSON().action);
+    }
+  });
+  page.once('dialog', dialog => dialog.dismiss());
+  await connect.click();
+  await region.getByText('已取消连接。', { exact: true }).waitFor();
+  assert.deepEqual(actions, ['pair']);
+  page.once('dialog', dialog => dialog.accept());
+  await connect.click();
+  const connected = region.locator('[data-userscript-status]').getByText('已连接', { exact: true });
+  await connected.waitFor();
+  assert.deepEqual(actions, ['pair', 'pair', 'confirm', 'activate']);
+  await page.reload();
+  await connected.waitFor();
+  const identify = async () => {
+    const token = await page.evaluate(() => JSON.parse(sessionStorage.getItem('peach.jav.pairing')!).token);
+    const result = await page.request.get(origin + '/api/jav-browser/identify', {
+      params: { source_url: 'https://video.dmm.co.jp/av/content/?id=ssis00519' },
+      headers: { Authorization: 'Bearer ' + token },
+    });
+    return [result.status(), (await result.json()).code ?? null];
+  };
+  assert.deepEqual(await identify(), [200, 'SSIS-519']);
+  assert.equal((await page.request.get(origin + '/api/jav-browser/active')).status(), 401);
+  await region.getByRole('button', { name: '断开所有浏览器' }).click();
+  await region.getByText('未启用', { exact: true }).waitFor();
+  assert.deepEqual(await identify(), [401, null]);
+  assert.equal(actions.at(-1), 'disable');
+}
+
 async function verifyAccountControls(){
   const origin=new URL(page.url()).origin;
   const path='/api/configuration/downloads/pikpak';
@@ -695,12 +766,18 @@ async function verifyChannelSettings() {
   const client = await click(local,'检查连接','/qbittorrent/check');
   assert.equal(client.ok,true);
   assert.equal(client.save_path,'B:/Movies');
+  // 下载器的盘符和服务器实际的临时媒体根可以不同，按用户路径明确选择映射。
+  assert.equal(setting.local_roots.length,1);
+  const root = setting.local_roots[0].root;
+  await local.locator('[data-settings-field="mediaRoot"] button[aria-haspopup="listbox"]').click();
+  await page.getByRole('option').filter({hasText:root}).click();
   const apply = page.waitForRequest(r=>new URL(r.url()).pathname===path+'/local/qbittorrent/save');
   const result = await click(local,'保存配置','/local/qbittorrent/save');
   assert.equal((await apply).postDataJSON().channel_key,setting.channel_keys.qbittorrent);
   assert.equal(result.channel_keys.cloud,setting.channel_keys.cloud);
   assert.notEqual(result.channel_keys.qbittorrent,setting.channel_keys.qbittorrent);
   assert.equal(result.qbittorrent.save_path,'B:/Movies');
+  assert.equal(result.qbittorrent.media_root,root);
   assert.equal(result.config.wait_hours,48);
   await page.screenshot({path:join(artifacts,'channel-local.png')});
   assert.equal((await saved('/qbittorrent/check')).save_path,'B:/Movies');
@@ -974,8 +1051,7 @@ async function verifySubscriptionSources() {
   assert.equal((await list()).length,2);
   await remove.click();
   const confirmed=post();
-  await dialog.locator('[data-hold-confirm]').press('Enter',{delay:2100});
-  const cleared=await confirmed;
+  const cleared=await holdUntilConfirmed(dialog.locator('[data-hold-confirm]'), confirmed);
   assert.equal(cleared.status(),200);
   const actual=cleared.request().postDataJSON();
   assert.equal(actual.source_key,held.source_key);
@@ -1237,8 +1313,7 @@ async function verifySourceFields() {
   await panel.getByRole('button',{name:'清除',exact:true}).click();
   await confirm.waitFor();
   const clear=write();
-  await confirm.press('Enter',{delay:2100});
-  const cleared=await clear;
+  const cleared=await holdUntilConfirmed(confirm, clear);
   assert.equal(cleared.status(),200);
   assert.deepEqual(cleared.request().postDataJSON(),{provider:'rule34xxx',values:{},revision:partial.revision});
   await panel.getByRole('button',{name:'清除',exact:true}).waitFor({state:'detached'});
@@ -1326,8 +1401,7 @@ async function verifyIntake() {
   const confirm=modal.locator('[data-hold-confirm]');
   await confirm.waitFor();
   const removing=send('/api/follow/source');
-  await confirm.press('Enter',{delay:2100});
-  const removed=await removing;
+  const removed=await holdUntilConfirmed(confirm, removing);
   assert.equal(removed.status(),200);
   assert.deepEqual(removed.request().postDataJSON(),{action:'remove',id:extraId,
     source_key:receipt.source_key,expected:true});
@@ -1751,8 +1825,7 @@ async function checkResources() {
   const started = page.waitForResponse(r => new URL(r.url()).pathname === applyUrl && r.request().method() === 'POST');
   const complete = page.waitForResponse(async r => new URL(r.url()).pathname === applyUrl
     && r.ok() && (await r.json()).status === 'complete');
-  await confirm.press('Enter', { delay: 2100 });
-  const post = await started;
+  const post = await holdUntilConfirmed(confirm, started);
   assert.equal(post.status(), 200, await post.text());
   assert.equal(post.request().postDataJSON().confirm, true);
   const done = await (await complete).json();

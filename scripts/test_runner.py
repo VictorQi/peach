@@ -1374,7 +1374,9 @@ def isolated_temp(base: Path | None = None):
     if inherited and Path(inherited).is_dir():
         yield Path(inherited)
         return
-    base = Path(tempfile.gettempdir()) if base is None else base
+    # 系统临时根可能是 macOS 的 /var 链接或 Windows 短路径。只解析受信任的根，
+    # 测试创建的缓存子目录仍按生产规则拒绝重定向。
+    base = (Path(tempfile.gettempdir()) if base is None else base).resolve(strict=True)
     sweep_stale_runs(base)
     saved = {name: os.environ.get(name) for name in (RUN_TEMP, *TEMP_VARIABLES)}
     previous = tempfile.tempdir

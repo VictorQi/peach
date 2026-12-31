@@ -66,6 +66,14 @@ export async function verifyTablePreferences(page: Page, table: Locator, label: 
     await settle(page);
   };
   await resizeViewport(true);
+  // 工具栏检查刚从窄屏切回。等 ResizeObserver 和表格都按新容器排完列，再记录默认列宽。
+  await page.waitForFunction(async node => {
+    const grid = node!.closest('table')!, frame = grid.parentElement!;
+    const available = frame.clientWidth, gridWidth = grid.clientWidth, column = node!.getBoundingClientRect().width;
+    if (!column || gridWidth < available) return false;
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    return available === frame.clientWidth && gridWidth === grid.clientWidth && column === node!.getBoundingClientRect().width;
+  }, await header.elementHandle(), { timeout: 5000 });
   const initial = await width();
   const handle = header.getByRole('slider');
   await withPageDiagnostics(page, `${label}进入键盘列宽调整`, async () => {
@@ -84,9 +92,14 @@ export async function verifyTablePreferences(page: Page, table: Locator, label: 
   await handle.press('Tab');
   const resized = await width(); assert.ok(resized > initial, `${label}: ${initial} → ${resized}`);
   await resizeViewport(false);
+  const expectWidth = async (expected: number) => {
+    await page.waitForFunction(({ node, expected }) => node && Math.abs(node.getBoundingClientRect().width - expected) <= 1,
+      { node: await header.elementHandle(), expected }, { timeout: 5000 });
+    assert.ok(Math.abs(await width() - expected) <= 1, label);
+  };
   const expectResizedWidth = async () => {
     await resizeViewport(true);
-    assert.ok(Math.abs(await width() - resized) <= 1, label);
+    await expectWidth(resized);
     await resizeViewport(false);
   };
   const scroll = table.locator('..');
@@ -176,9 +189,7 @@ export async function verifyTablePreferences(page: Page, table: Locator, label: 
   await layoutMenu.getByRole('button', { name: '重置列宽', exact: true }).click();
   await page.keyboard.press('Escape');
   await resizeViewport(true);
-  await page.waitForFunction(({ node, initial }) => node && Math.abs(node.getBoundingClientRect().width - initial) <= 1,
-    { node: await header.elementHandle(), initial }, { timeout: 5000 });
-  assert.ok(Math.abs(await width() - initial) <= 1, label);
+  await expectWidth(initial);
   assert.ok(await table.locator('th[data-table-space]').evaluate(node => node.getBoundingClientRect().width) <= 1,
     `${label} 默认剩余空间由名称列承接`);
   await resizeViewport(false);

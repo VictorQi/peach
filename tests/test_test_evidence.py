@@ -2019,6 +2019,20 @@ class RunTemporaryFolderTests(unittest.TestCase):
         self.assertEqual(tempfile.tempdir, previous)
         self.assertNotIn(runner.RUN_TEMP, os.environ)
 
+    def test_a_system_temp_alias_is_resolved_before_workers_create_cache_paths(self):
+        from tests.support.native_stream import link_directory
+
+        root = self.base / "storage"
+        root.mkdir()
+        alias = self.base / "alias"
+        link_directory(alias, root)
+        with runner.isolated_temp(alias) as folder:
+            self.assertEqual(folder.parent, root)
+            self.assertEqual(Path(tempfile.gettempdir()), folder)
+            for name in (runner.RUN_TEMP, *runner.TEMP_VARIABLES):
+                self.assertEqual(Path(os.environ[name]), folder)
+        self.assertEqual(list(root.iterdir()), [])
+
     def test_shard_children_share_the_parent_folder(self):
         with runner.isolated_temp(self.base) as folder, runner.isolated_temp(self.base) as nested:
             self.assertEqual(nested, folder)

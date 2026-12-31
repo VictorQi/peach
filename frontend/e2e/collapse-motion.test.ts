@@ -19,7 +19,8 @@ async function motion(page: Page, trigger: Locator) {
     const initialTransform = [initialStyle.transform, initialStyle.rotate];
     const height = body.getBoundingClientRect().height;
     (button as HTMLElement).click();
-    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    // 点击提交后立即读取过渡。繁忙时下一帧可能晚于整段动画和收尾计时器。
+    await Promise.resolve();
     const transition = body.getAnimations().find(animation =>
       animation instanceof CSSTransition && animation.transitionProperty === 'height');
     if (transition) {

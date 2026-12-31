@@ -47,6 +47,11 @@ class SlotFixture:
             time.sleep(0.02)
         self.assertTrue(condition())
 
+    def wait_for_full_queue(self, lock):
+        # Windows 读着旧记录时会挡住原子替换。等全量请求入队后再核对两份已发布的名额记录。
+        self.until(lambda: any(evidence.queue_path(lock).glob("*.json")))
+        self.assertEqual(sorted(note["slot"] for note in slots.holders(self.folder, 2) if note.get("gate")), [1, 2])
+
     def taken(self, need, **kwargs):
         """在别的线程里排队取名额，取到就放，返回取到的编号。"""
         with self.hold(need, **kwargs) as numbers:
@@ -354,14 +359,11 @@ class SlotGateTests(SlotFixture, unittest.TestCase):
     def gate(self):
         return evidence.held(self.lock, wait_seconds=20, scope="full")
 
-    def gated(self):
-        return sorted(note["slot"] for note in slots.holders(self.folder, 2) if note.get("gate"))
-
     def test_a_full_run_waits_for_the_lock_holding_ownership_but_not_use(self):
         with ThreadPoolExecutor(max_workers=2) as pool, redirect_stderr(io.StringIO()):
             with evidence.held(self.lock, scope="integrate"):
                 full = pool.submit(self.taken, 2, scope="full", wait_seconds=20, gate=self.gate)
-                self.until(lambda: self.gated() == [1, 2])
+                self.wait_for_full_queue(self.lock)
                 self.assertIn("全量锁", slots.describe(self.folder, 2, 1, 0, math.inf))
                 # 排全量锁时不占使用锁，也不借给回填：何时开跑估不出。
                 self.assertIsNone(slots.backfill_window(self.folder, 2, 2))
@@ -584,7 +586,7 @@ class RunnerSlotTests(SlotFixture, unittest.TestCase):
                 redirect_stdout(io.StringIO()):
             with evidence.held(lock, scope="integrate"):
                 full = self.run_full_in(pool)
-                self.until(lambda: len([note for note in slots.holders(self.folder, 2) if note.get("gate")]) == 2)
+                self.wait_for_full_queue(lock)
                 # 集成持锁补验要名额，全量占着名额等锁：补验直接用这两个空着的名额，两边不互等。
                 with runner.machine_slots("auto", full=True, priority=True) as taken:
                     self.assertEqual(taken, [1, 2])

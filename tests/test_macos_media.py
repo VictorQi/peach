@@ -72,7 +72,7 @@ class MacMediaBundleTests(unittest.TestCase):
         with patch("subprocess.check_output", return_value=f"p300\nn/old/{library.name}\n") as opened:
             with self.assertRaises(AssertionError):
                 assert_macos_reader(300, library)
-            opened.return_value = f"p300\nn{library}\n"
+            opened.return_value = f"p300\nn{library.as_posix()}\n"
             assert_macos_reader(300, library)
 
     def test_both_tools_require_matching_architecture_and_complete_sources(self):

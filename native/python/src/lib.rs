@@ -2,6 +2,7 @@
 mod account;
 mod avatarpick;
 mod bindings;
+mod browser;
 mod catalog;
 mod cleanup;
 mod credentials;
@@ -380,6 +381,18 @@ mod _peach_native {
     use super::bindings::creator_decision;
     #[pymodule_export]
     use super::bindings::creator_owners;
+    #[pymodule_export]
+    use super::browser::browser_dismiss;
+    #[pymodule_export]
+    use super::browser::browser_pair;
+    #[pymodule_export]
+    use super::browser::browser_queue;
+    #[pymodule_export]
+    use super::browser::browser_schedule;
+    #[pymodule_export]
+    use super::browser::browser_search;
+    #[pymodule_export]
+    use super::browser::browser_source;
     #[pymodule_export]
     use super::catalog::CatalogPage;
     #[pymodule_export]
