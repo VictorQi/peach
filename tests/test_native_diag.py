@@ -78,13 +78,12 @@ class DiagnosticExportTests(TestCase):
     def test_docker_allows_a_direct_private_download_but_rejects_forwarding(self):
         self.start()
         url = self.finish("complete")["download_url"]
-        private = self.enterContext(TestClient(self.local.app, base_url=LOCAL, client=("192.168.1.12", 6003)))
-        self.assertEqual(private.get(url).status_code, 403)
+        self.assertEqual(self.remote.get(url).status_code, 403)
         with patch.dict("os.environ", {"PEACH_HEADLESS_MANAGED": "1"}):
-            for header in ("Forwarded", "X-Forwarded-For"):
+            for header, value in (("Forwarded", "for=192.0.2.56"), ("X-Forwarded-For", "192.0.2.56")):
                 with self.subTest(header=header):
-                    self.assertEqual(private.get(url, headers={header: "192.168.1.13"}).status_code, 403)
-            direct = private.get(url)
+                    self.assertEqual(self.remote.get(url, headers={header: value}).status_code, 403)
+            direct = self.remote.get(url)
             self.assertEqual(direct.status_code, 200)
             self.assertEqual(direct.content, self.local.get(url).content)
 
