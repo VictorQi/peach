@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:781ad42178f8 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:374f82ca22e0 -->
 
 # Peach Native migration matrix
 
@@ -46,7 +46,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Original UI verified |
 | 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Original UI verified |
 | 6 | `backup` | Upgrade, back up and restore the existing ledger | 3 / 0 | diag | Original UI verified |
-| 6 | `auth` | Complete setup and enforce library access | 16 / 3 | backup | Pending analysis |
+| 6 | `auth` | Complete setup and enforce library access | 16 / 3 | backup | Original UI verified |
 | 6 | `pages` | Serve the existing pages and assets | 0 / 161 | auth | Pending analysis |
 | 6 | `service` | Host settings, network and health endpoints | 11 / 5 | pages | Pending analysis |
 | 6 | `scheduler` | Resume scheduled jobs and file discovery | — | service | Pending analysis |
@@ -421,3 +421,9 @@ Rust determines severity, startup record retention and library issue groups. It 
 On the original Settings page, cancelling a restore leaves the same backup available. After confirmation, Peach checks the ledger, applies pending migrations and verifies foreign keys in a temporary copy. When the current ledger is readable, Peach saves it and carries its task history and revision counters into that copy. Only a verified copy reaches the live ledger. After an interruption, Peach checks the live ledger, staging and the saved copy in order. If none is usable, the marker stays in place and automatic migration and ledger-dependent background tasks stop.
 
 Rust checks migration versions, checksums, backup names and retention, selects the recovery step and restores task history through the existing SQLite connection. Python handles permissions, the writer role, jobs, files, SQLite backups and migration execution. `test_native_backup` compares all three endpoints on separate temporary ledgers and verifies cancellation, confirmation and both jobs on the original Settings page. Migration files and storage formats stay unchanged. Settle any interrupted restore and retain the saved copy before rolling back the service and extension together.
+
+## First setup and device revocation
+
+Setup checks the request origin and configuration state. Sharing requires an explicit choice for the current scope. Older formats apply only to saved choices. Settings shows active sessions with this device first. An invalid device selection leaves other logins intact. Only an explicit choice to revoke other devices signs them all out.
+
+Rust selects setup and login modes, session lifetimes, session actions, device order, revocation targets, sharing consent versions and tutorial progress. Python handles origin checks, credentials, signatures, certificates and file I/O. The single-user access model is unchanged. `test_native_auth` compares setup and session endpoints on isolated configurations and uses two browser contexts on the original pages to verify only the selected device loses access. Roll back the service and extension together and keep the local configuration and revocation records.

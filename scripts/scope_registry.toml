@@ -135,7 +135,7 @@ delivery = [
 # 的域映射门槛会在本地就红。
 web = [
     "test_ai_inference.py", "test_ai_library.py", "test_ai_openai_oauth.py", "test_native_ai.py",
-    "test_native_diag.py", "test_native_backup.py", "test_web_media_directory.py",
+    "test_native_diag.py", "test_native_backup.py", "test_native_auth.py", "test_web_media_directory.py",
     "test_frontend_build.py", "test_frontend_preflight.py", "test_web_ui.py", "test_web_js.py",
     "test_web_e2e.py", "test_tag_management.py", "test_subtitle_search.py", "test_subtitle_memory.py",
     "test_legacy_shell_routes.py", "test_web_perf.py", "test_copy_final_state.py", "test_agency_entity.py",
@@ -410,6 +410,10 @@ scopes = ["core", "tooling", "web"]
 [[auto_scope_prefixes]]
 prefix = "native/backup/"
 scopes = ["core", "tooling", "web"]
+
+[[auto_scope_prefixes]]
+prefix = "native/auth/"
+scopes = ["core", "web"]
 
 [[auto_scope_prefixes]]
 prefix = "native/review/"

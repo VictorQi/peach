@@ -278,6 +278,11 @@ def install_account_controls(_port):
     pik.account = summary
 
 
+def install_access(_port):
+    trace_native("access_login", "access_lifetime", "access_session", "access_revoke", "access_sessions",
+                 "access_tutorial")
+
+
 def install_backups(_port):
     trace_native("backup_plan", "backup_retention", "backup_history", "backup_name")
 

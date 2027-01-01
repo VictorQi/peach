@@ -1788,7 +1788,8 @@ def revoke_access_sessions(request: Request, body: dict[str, Any] = Body(default
     same_origin(request)
     store = access_sessions(request)
     session_id, others = body.get("id"), body.get("scope") == "others"
-    if store is None or (not others and not isinstance(session_id, str)) or (others and session_id is not None):
+    if (store is None or (not others and (not isinstance(session_id, str) or not session_id))
+            or (others and session_id is not None)):
         raise HTTPException(400, message_fields("api.configuration.chooseDeviceToRevoke"))
     policy = access.load(request.app.state.settings.access_path)
     if body.get("revision") != policy["revision"]:
@@ -1797,7 +1798,7 @@ def revoke_access_sessions(request: Request, body: dict[str, Any] = Body(default
     if not others and any(row["id"] == session_id and row["current"] for row in store.rows(policy["revision"], current)):
         raise HTTPException(400, message_fields("api.configuration.cannotRevokeThisDevice"))
     try:
-        removed = store.revoke(policy["revision"], session_id="" if others else session_id, keep=current)
+        removed = store.revoke(policy["revision"], session_id=session_id, keep=current)
     except Timeout:
         raise HTTPException(409, message_fields("api.configuration.sessionsWriting")) from None
     if not others and not removed:

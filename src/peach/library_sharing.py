@@ -65,13 +65,15 @@ def useful_payload(payload):
                 or window['observed_days'] or window['activity_observed_days'] or window['cleaned_bytes'] is not None)
 
 
-def valid_consent_version(value):
+def valid_consent_version(value, *, stored=True):
     """同意范围版本独立于上传格式，兼容同一范围的历史记录。"""
-    version = value.get('consent_schema')
-    legacy = value.get('schema')
-    if 'consent_schema' not in value and type(legacy) is int and legacy in (5, 6):
-        version = 5
-    return type(version) is int and version == CONSENT_SCHEMA
+    legacy = stored and 'consent_schema' not in value
+    version = value.get('schema' if legacy else 'consent_schema')
+    if type(version) is not int or not 0 <= version <= 0xffffffff:
+        return False
+    if module := native_stream.extension():
+        return module.access_consent(version, legacy, CONSENT_SCHEMA)
+    return (CONSENT_SCHEMA == 5 and version in (5, 6)) if legacy else version == CONSENT_SCHEMA
 
 
 def consent(config):

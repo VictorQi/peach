@@ -5,6 +5,7 @@ import json
 import re
 import time
 
+from . import native_stream
 from .profiles import DEFAULT_PROFILE_ID, read_settings
 from .user_messages import UserValueError
 
@@ -31,6 +32,20 @@ def _identifier(body, key):
     if not isinstance(value, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', value):
         raise UserValueError('api.tutorial.invalidIdentifier')
     return value
+
+
+def _record_step(row, step, skipped):
+    if module := native_stream.extension():
+        result = module.access_tutorial(row['read'], row['skipped'], step, skipped)
+        if result is None:
+            raise UserValueError('api.tutorial.tooManySteps')
+        row['read'], row['skipped'] = result
+        return
+    if step not in row['read'] + row['skipped'] and len(row['read']) + len(row['skipped']) >= 200:
+        raise UserValueError('api.tutorial.tooManySteps')
+    row['read'] = [value for value in row['read'] if value != step]
+    row['skipped'] = [value for value in row['skipped'] if value != step]
+    row['skipped' if skipped else 'read'].append(step)
 
 
 def w_tutorial_progress(contract, body):
@@ -64,11 +79,7 @@ def w_tutorial_progress(contract, body):
             row = chapters.setdefault(chapter, {'next': 0, 'read': [], 'skipped': []})
             row['next'] = position
             if action == 'step':
-                if step not in row['read'] + row['skipped'] and len(row['read']) + len(row['skipped']) >= 200:
-                    raise UserValueError('api.tutorial.tooManySteps')
-                row['read'] = [value for value in row['read'] if value != step]
-                row['skipped'] = [value for value in row['skipped'] if value != step]
-                row['skipped' if body['skipped'] else 'read'].append(step)
+                _record_step(row, step, body['skipped'])
         updated = connection.execute(
             'UPDATE profile SET settings_json=?,updated_at=? WHERE id=?',
             (json.dumps(settings, ensure_ascii=False), time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),

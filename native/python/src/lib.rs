@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod account;
 mod ai;
+mod auth;
 mod avatarpick;
 mod backup;
 mod bindings;
@@ -372,6 +373,22 @@ mod _peach_native {
     use super::ai::ai_select_tags;
     #[pymodule_export]
     use super::ai::ai_translation;
+    #[pymodule_export]
+    use super::auth::access_consent;
+    #[pymodule_export]
+    use super::auth::access_lifetime;
+    #[pymodule_export]
+    use super::auth::access_login;
+    #[pymodule_export]
+    use super::auth::access_revoke;
+    #[pymodule_export]
+    use super::auth::access_session;
+    #[pymodule_export]
+    use super::auth::access_sessions;
+    #[pymodule_export]
+    use super::auth::access_setup;
+    #[pymodule_export]
+    use super::auth::access_tutorial;
     #[pymodule_export]
     use super::avatarpick::alias_plan;
     #[pymodule_export]

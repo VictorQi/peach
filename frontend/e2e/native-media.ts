@@ -34,6 +34,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'share-preview' ? '/performers/73'
   : action === 'diagnostic-export' ? '/settings/diagnostics'
   : action === 'ledger-backup' ? '/settings/maintenance'
+  : action === 'device-access' ? '/settings/network'
   : action === 'resource-clean' ? '/data-cleanup/resource-sync'
   : action === 'work-resources' ? '/works/259LUXU-891'
   : (action === 'jav-work' || action === 'work-clip') ? '/works/259LUXU-891'
@@ -138,6 +139,8 @@ try {
     await verifyDiagnostics();
   } else if (action === 'ledger-backup') {
     await verifyLedgerBackup();
+  } else if (action === 'device-access') {
+    await verifyDeviceAccess();
   } else if (action === 'post-video') {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
@@ -407,6 +410,40 @@ async function verifyClip() {
   await page.screenshot({path:join(artifacts,'source-clip.png')});
   await page.locator('[data-jav-preview-toggle]').click();
   await el.waitFor({state:'detached'});
+}
+
+async function verifyDeviceAccess() {
+  const origin = new URL(page.url()).origin;
+  const devices = origin + '/api/configuration/access/sessions';
+  const second = await browser.newContext({ locale: 'zh-CN' });
+  try {
+    const login = await second.newPage();
+    await login.goto(origin + '/login?next=/settings/network');
+    await login.locator('input[name="token"]').fill(requiredEnv('PEACH_E2E_PASSWORD'));
+    await login.locator('form button[type="submit"]').click();
+    await login.waitForURL(origin + '/settings/network');
+    assert.equal((await second.request.get(devices)).status(), 200);
+    await page.reload();
+    const revoke = page.getByRole('button', { name: /^撤销 .+ 的登录$/ });
+    await revoke.click();
+    const result = page.waitForResponse(r => r.url() === devices + '/revoke' && r.request().method() === 'POST');
+    await page.getByRole('button', { name: '撤销登录', exact: true }).click();
+    const reply = await result;
+    assert.equal(reply.status(), 200);
+    assert.equal((await reply.json()).removed, 1);
+    await revoke.waitFor({ state: 'detached' });
+    assert.equal((await second.request.get(origin + '/api/items')).status(), 401);
+    assert.equal((await page.request.get(origin + '/api/items')).status(), 200);
+    const progress = origin + '/api/tutorial-progress';
+    const campaign = (await (await page.request.get(progress)).json()).campaign;
+    const saved = await page.request.post(progress, { headers: { Origin: origin }, data: {
+      campaign, action: 'step', chapter: 'basics', step: 'search', skipped: false, next: 1,
+    } });
+    assert.equal(saved.status(), 200);
+    assert.deepEqual((await (await page.request.get(progress)).json()).chapters.basics.read, ['search']);
+  } finally {
+    await second.close();
+  }
 }
 
 async function verifyLedgerBackup() {
