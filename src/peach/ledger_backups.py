@@ -37,12 +37,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import interface_text
+from . import interface_text, native_stream
 from .fsutil import atomic_write_text
 from .migrations import plan as migration_plan, sqlite_backup, upgrade as migration_upgrade
 from .migrations import readonly_uri, sqlite_uri
 from .task_stages import stage as stage_fields
-from .user_messages import UserFacingError, nested_message
+from .user_messages import UserFacingError, UserRuntimeError, nested_message
 
 log = logging.getLogger(__name__)
 
@@ -145,7 +145,7 @@ def list_backups(directory: Path, pattern: re.Pattern[str] = BACKUP_PATTERN) -> 
         return []
     found = [
         path for path in directory.iterdir()
-        if path.is_file() and pattern.match(path.name)
+        if pattern.fullmatch(path.name) and path.is_file(follow_symlinks=False)
     ]
     return sorted(found, key=lambda path: path.stat().st_mtime)
 
@@ -217,16 +217,20 @@ def plan(
                                                "params": {"check": check}})
     moment = now or datetime.now()
     live_mtime = _live_mtime(live)
-    recent = set(backups[-keep_recent:]) if keep_recent > 0 else set()
-    keep: list[Path] = []
-    remove: list[Path] = []
+    observations = []
     for backup in backups:
         mtime = backup.stat().st_mtime
-        young = moment - datetime.fromtimestamp(mtime) < min_age
-        if backup in recent or young or mtime > live_mtime or _is_held(backup):
-            keep.append(backup)
-        else:
-            remove.append(backup)
+        age = (moment - datetime.fromtimestamp(mtime)).total_seconds()
+        observations.append((mtime, age, _is_held(backup)))
+    recent = min(len(backups), max(0, keep_recent))
+    if module := native_stream.extension():
+        retained = module.backup_retention(observations, recent, min_age.total_seconds(), live_mtime)
+    else:
+        retained = [i >= len(backups) - recent or held or age < min_age.total_seconds() or mtime > live_mtime
+                    for i, (mtime, age, held) in enumerate(observations)]
+    keep, remove = [], []
+    for backup, retain in zip(backups, retained, strict=True):
+        (keep if retain else remove).append(backup)
     return BackupPlan(
         tuple(keep), tuple(remove), orphans=orphans,
         removable_bytes=(sum(_size_with_sidecars(path) for path in remove)
@@ -365,10 +369,15 @@ def resolve(live: Path, organize_directory: Path, ident: object) -> Path:
     location, _, name = str(ident or "").partition("/")
     directory, pattern = {"database": (live.parent, BACKUP_PATTERN),
                           "organize": (organize_directory, ORGANIZE_PATTERN)}.get(location, (None, None))
-    if directory is None or not pattern.match(name) or Path(name).name != name:
+    if module := native_stream.extension():
+        valid = module.backup_name(location, name)
+    else:
+        valid = pattern is not None and pattern.fullmatch(name) and not any(
+            c in "/\\:" or ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)
+    if directory is None or not valid:
         raise BackupRejected("errors.ledgerBackups.chooseBackup")
     path = directory / name
-    if not path.is_file():
+    if not path.is_file(follow_symlinks=False):
         raise BackupRejected("errors.ledgerBackups.backupGone")
     return path
 
@@ -411,6 +420,12 @@ def _page_size(path: Path) -> int:
         return int(connection.execute("PRAGMA page_size").fetchone()[0])
 
 
+def _has_inventory(path: Path) -> bool:
+    # 空文件也能通过 integrity_check。旧账本在登记迁移版本前就已有这三个字段。
+    with closing(sqlite3.connect(readonly_uri(path), uri=True)) as connection:
+        return {"id", "path", "medium"} <= {row[1] for row in connection.execute("PRAGMA table_info(asset)")}
+
+
 def _copy_into(source: Path, live: Path) -> None:
     """把 `source` 整库写进 `live`：走 SQLite Backup API，一步写完。
 
@@ -418,40 +433,45 @@ def _copy_into(source: Path, live: Path) -> None:
     `live` 还是原来的账本，不会只剩半份。这是不直接换文件的原因：Windows 上服务的连接还开着，
     WAL 模式下 `-wal` 里也可能有没合进主文件的已提交内容。
     """
-    src = sqlite3.connect(readonly_uri(source), uri=True)
-    dst = sqlite3.connect(live, timeout=30)
-    try:
+    with closing(sqlite3.connect(readonly_uri(source), uri=True)) as src, closing(sqlite3.connect(live, timeout=30)) as dst:
         src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
 
 
 def _replace_file(source: Path, live: Path) -> None:
     """当前账本坏到 SQLite 打不开时的退路：整份文件换掉，连同旧的 `-wal`／`-shm`。"""
-    for suffix in SIDECAR_SUFFIXES:
-        live.with_name(live.name + suffix).unlink(missing_ok=True)
-    shutil.copy2(source, live.with_name(live.name + PART_SUFFIX))
-    live.with_name(live.name + PART_SUFFIX).replace(live)
+    part = live.with_name(live.name + PART_SUFFIX)
+    try:
+        shutil.copy2(source, part)
+        for suffix in SIDECAR_SUFFIXES:
+            live.with_name(live.name + suffix).unlink(missing_ok=True)
+        part.replace(live)
+    finally:
+        part.unlink(missing_ok=True)
 
 
-def _carry_operational(live: Path, saved: Path) -> None:
-    """恢复后把运行记录接回来：任务历史用恢复前的，账本版本号只增不减。
+def _carry_operational(staging: Path, saved: Path) -> None:
+    """在暂存库里接回运行记录，保留恢复前的任务历史，账本版本号只增不减。
 
     `task_run` 记的是这台机器上跑过什么、正在跑什么（包括这次恢复自己），不是馆藏数据；
     退回备份里的旧行，正在跑的这一轮就没有行可结算，旧的 `running` 行还会占着互斥键。
     `ledger_revision` 是聚合缓存的键，退回旧值后再写几次就会撞上恢复前缓存过的版本号。
     """
-    connection = sqlite3.connect(sqlite_uri(live.resolve()), uri=True, timeout=30, isolation_level=None)
+    connection = sqlite3.connect(sqlite_uri(staging.resolve()), uri=True, timeout=30, isolation_level=None)
     try:
         connection.execute("ATTACH DATABASE ? AS saved", (readonly_uri(saved),))
         def columns(schema: str, table: str) -> list[str]:
             return [row[1] for row in connection.execute(f"PRAGMA {schema}.table_info({table})")]
 
         connection.execute("BEGIN IMMEDIATE")
-        shared = [name for name in columns("main", "task_run") if name in set(columns("saved", "task_run"))]
+        target, previous = columns("main", "task_run"), columns("saved", "task_run")
+        revisions = bool(columns("main", "ledger_revision") and columns("saved", "ledger_revision"))
+        if module := native_stream.extension():
+            module.backup_history(connection, target, previous, revisions)
+            connection.execute("COMMIT")
+            return
+        shared = [name for name in target if name in previous]
         if shared:
-            names = ", ".join(f'"{name}"' for name in shared)
+            names = ", ".join('"' + name.replace('"', '""') + '"' for name in shared)
             connection.execute("DELETE FROM main.task_run")
             connection.execute(f"INSERT INTO main.task_run ({names}) SELECT {names} FROM saved.task_run")
             # 只查编号存在不够：退回备份后同一编号可能是别的任务，要按任务类型与这条下载的互斥键、后继键核对。
@@ -461,7 +481,7 @@ def _carry_operational(live: Path, saved: Path) -> None:
                 "AND t.task_key='download-postprocess' AND ("
                 "t.mutex_key='download-ingest:'||main.download_task.id OR "
                 "t.followup_key='download-postprocess:'||main.download_task.id))")
-        if columns("main", "ledger_revision") and columns("saved", "ledger_revision"):
+        if revisions:
             connection.execute(
                 "UPDATE main.ledger_revision SET n = max(n, coalesce((SELECT s.n FROM saved.ledger_revision s "
                 "WHERE s.tbl = main.ledger_revision.tbl), 0)) + 1")
@@ -472,6 +492,24 @@ def _carry_operational(live: Path, saved: Path) -> None:
         raise
     finally:
         connection.close()
+
+
+def _prepare_restore(backup: Path, draft: Path, migrations_dir: Path, progress) -> tuple[str, ...]:
+    """只将可读的原账本升级到当前版本，中断时恢复标记看不到未验收的副本。"""
+    _copy(backup, draft, progress, "backup.copyBackup")
+    if not _has_inventory(draft):
+        raise BackupRejected("errors.ledgerBackups.chooseBackup")
+    try:
+        _, pending = migration_plan(draft, migrations_dir)
+    except RuntimeError as exc:
+        raise BackupRejected("errors.ledgerBackups.schemaMismatch", {"error": str(exc)}) from exc
+    if pending:
+        progress(**stage_fields('backup.migrateBackup'))
+        migration_upgrade(draft, migrations_dir)
+    check = integrity(draft, foreign_keys=True)
+    if check != "ok":
+        raise BackupRejected("errors.ledgerBackups.migratedIntegrityFailed", {"check": check})
+    return tuple(migration.version for migration in pending)
 
 
 def restore(live: Path, backup: Path, *, migrations_dir: Path, progress=None,
@@ -488,21 +526,12 @@ def restore(live: Path, backup: Path, *, migrations_dir: Path, progress=None,
     if check != "ok":
         raise BackupRejected("errors.ledgerBackups.thisBackupIntegrityFailed", {"check": check})
     staging = _staging(live)
-    _unlink_all(staging)
+    draft = staging.with_name(staging.name + PART_SUFFIX)
+    _unlink_all(draft)
     try:
-        sqlite_backup(backup, staging, pages=COPY_PAGES, progress=_pages(progress, "backup.copyBackup"))
-        try:
-            _, pending = migration_plan(staging, migrations_dir)
-        except RuntimeError as exc:
-            raise BackupRejected("errors.ledgerBackups.schemaMismatch", {"error": str(exc)}) from exc
-        if pending:
-            report(**stage_fields('backup.migrateBackup'))
-            migration_upgrade(staging, migrations_dir)
-        check = integrity(staging, foreign_keys=True)
-        if check != "ok":
-            raise BackupRejected("errors.ledgerBackups.migratedIntegrityFailed", {"check": check})
+        migrated = _prepare_restore(backup, draft, migrations_dir, report)
         healthy = live.is_file() and integrity(live) == "ok"
-        if healthy and _page_size(live) != _page_size(staging):
+        if healthy and _page_size(live) != _page_size(draft):
             raise BackupRejected("errors.ledgerBackups.pageSizeMismatch")
         report(**stage_fields('backup.saveCurrent'))
         saved = None
@@ -513,12 +542,18 @@ def restore(live: Path, backup: Path, *, migrations_dir: Path, progress=None,
                 if integrity(saved) != "ok":
                     _unlink_all(saved)
                     raise BackupRejected("errors.ledgerBackups.savedCopyIntegrityFailed")
+                _carry_operational(draft, saved)
+                check = integrity(draft, foreign_keys=True)
+                if check != "ok":
+                    raise BackupRejected("errors.ledgerBackups.migratedIntegrityFailed", {"check": check})
             else:
                 # 坏账本 SQLite 未必读得出来，按文件原样留一份，连同 `-wal`。
                 for suffix in ("", "-wal"):
                     source = live.with_name(live.name + suffix)
                     if source.is_file():
                         shutil.copy2(source, saved.with_name(saved.name + suffix))
+        _unlink_all(staging)
+        draft.replace(staging)
         marker = _marker(live)
         atomic_write_text(marker, json.dumps({
             "state": "copying", "backup": str(backup), "saved": str(saved) if saved else "",
@@ -540,24 +575,38 @@ def restore(live: Path, backup: Path, *, migrations_dir: Path, progress=None,
                                            "params": {"error": nested_message(exc)}}, state="failed")
             raise BackupRejected("errors.ledgerBackups.restoreSettled", {
                 "message": {"code": settled["message_code"], "params": settled["message_params"]}}) from exc
-        if healthy and saved is not None:
-            try:
-                _carry_operational(live, saved)
-            except sqlite3.Error:
-                log.warning("Failed to reattach task history and the ledger version after restore", exc_info=True)
         marker.unlink(missing_ok=True)
         live.with_name(RESULT_NAME).unlink(missing_ok=True)
     finally:
-        _unlink_all(staging)
+        _unlink_all(draft)
+        if not _marker(live).exists():
+            _unlink_all(staging)
     try:
         prune(live, apply=True, keep_recent=keep_recent)
     except Exception:
         log.warning("Ledger backup retention cleanup failed", exc_info=True)
-    return RestoreOutcome(backup, saved, tuple(migration.version for migration in pending))
+    return RestoreOutcome(backup, saved, migrated)
 
 
 #: 恢复中断后由启动时收拾的原因。
 INTERRUPTED = {"code": "labels.ledgerBackups.settle.interrupted"}
+
+
+def _recoverable(path: Path) -> bool:
+    return path.is_file(follow_symlinks=False) and integrity(path, foreign_keys=True) == "ok" and _has_inventory(path)
+
+
+def _recovery_choice(live: Path, staging: Path, saved: Path | None) -> str:
+    current = _recoverable(live)
+    staged = not current and _recoverable(staging)
+    previous = not current and not staged and saved is not None and _recoverable(saved)
+    if module := native_stream.extension():
+        return module.backup_recovery(current, staged, previous)
+    if current:
+        return "kept"
+    if staged:
+        return "completed"
+    return "rolled-back" if previous else "unresolved"
 
 
 def settle(live: Path, *, reason: dict = INTERRUPTED, state: str = "interrupted") -> dict:
@@ -574,33 +623,36 @@ def settle(live: Path, *, reason: dict = INTERRUPTED, state: str = "interrupted"
         data = json.loads(marker.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = {}
-    saved = Path(data["saved"]) if data.get("saved") else None
+    if not isinstance(data, dict):
+        data = {}
+    value = data.get("saved")
+    saved = Path(value) if isinstance(value, str) and value else None
+    if saved and (saved.parent != live.parent or not re.fullmatch(r"ledger\.pre-restore-.+\.db", saved.name)):
+        saved = None
     staging = _staging(live)
-    if live.is_file() and integrity(live) == "ok":
-        outcome = "kept"
-    elif staging.is_file() and integrity(staging) == "ok":
+    outcome = _recovery_choice(live, staging, saved)
+    if outcome == "completed":
         _replace_file(staging, live)
-        outcome = "completed"
-    elif saved is not None and saved.is_file() and integrity(saved) == "ok":
+    elif outcome == "rolled-back" and saved is not None:
         if live.is_file():
             try:
                 _copy_into(saved, live)
             except sqlite3.Error:
                 _replace_file(saved, live)
         else:
-            shutil.copy2(saved, live)
-        outcome = "rolled-back"
-    else:
+            _replace_file(saved, live)
+    if outcome in ("completed", "rolled-back") and not _recoverable(live):
         outcome = "unresolved"
     code = SETTLED[outcome]
     params: dict = {"reason": reason}
     if saved is not None and outcome != "rolled-back":
         code, params = "labels.ledgerBackups.settle.savedAs", {"message": {"code": code, "params": params},
                                                                 "name": saved.name}
-    _unlink_all(staging)
     result = _record(live, state=state, outcome=outcome, message=interface_text.text(f"server:{code}", params),
-                     message_code=code, message_params=params, backup=Path(data.get("backup") or "").name)
-    marker.unlink(missing_ok=True)
+                     message_code=code, message_params=params, backup=Path(str(data.get("backup") or "")).name)
+    if outcome != "unresolved":
+        _unlink_all(staging)
+        marker.unlink(missing_ok=True)
     log.warning("Ledger restore marker processed: %s", outcome)
     return result
 
@@ -615,7 +667,10 @@ def recover(live: Path) -> dict | None:
     """有中断标记就处理它；没有返回 None。"""
     if not _marker(live).is_file():
         return None
-    return settle(live)
+    result = settle(live)
+    if result["outcome"] == "unresolved":
+        raise UserRuntimeError(result["message_code"], result["message_params"])
+    return result
 
 
 class LedgerBackups:

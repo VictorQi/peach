@@ -3,11 +3,13 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePath, PureWindowsPath
 from urllib.parse import quote, urlencode
 
+from . import native_stream
 from .user_messages import UserRuntimeError
 
 MIGRATION_TABLE_SQL = """
@@ -99,6 +101,13 @@ def plan(db_path: Path, directory: Path) -> tuple[list[Migration], list[Migratio
         done = applied(connection)
     finally:
         connection.close()
+    if module := native_stream.extension():
+        indices, error = module.backup_plan([(m.version, m.checksum) for m in all_migrations], done)
+        if error == "":
+            raise UserRuntimeError('errors.migrations.unsupportedMigrations')
+        if error is not None:
+            raise UserRuntimeError("errors.migrations.checksumChanged", {"version": error})
+        return all_migrations, [all_migrations[i] for i in indices]
     unknown = set(done) - {migration.version for migration in all_migrations}
     if unknown:
         raise UserRuntimeError('errors.migrations.unsupportedMigrations')
@@ -111,15 +120,13 @@ def plan(db_path: Path, directory: Path) -> tuple[list[Migration], list[Migratio
 def sqlite_backup(source: Path, destination: Path, *, pages: int = -1, progress=None) -> None:
     """`pages` 与 `progress` 原样交给 `Connection.backup`：分页复制时每页之间放开源库的读锁，并报进度。"""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists():
-        raise FileExistsError(destination)
-    src = sqlite3.connect(source)
-    dst = sqlite3.connect(destination)
+    destination.touch(exist_ok=False)
     try:
-        src.backup(dst, pages=pages, progress=progress)
-    finally:
-        dst.close()
-        src.close()
+        with closing(sqlite3.connect(readonly_uri(source), uri=True)) as src, closing(sqlite3.connect(destination)) as dst:
+            src.backup(dst, pages=pages, progress=progress)
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
 
 
 #: 迁移文件用这一行申明「我要重建一张被别的表引用的父表」。

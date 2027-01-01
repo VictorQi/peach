@@ -237,8 +237,12 @@ def _migrate(args: argparse.Namespace) -> int:
         raise SystemExit("refusing to modify the real ledger without --yes")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     backup = args.db.with_name(f"{args.db.stem}.pre-migrate-{stamp}{args.db.suffix}")
-    done = upgrade(args.db, MIGRATIONS_DIR, backup)
-    print(f"backup: {backup}")
+    existing = args.db.exists()
+    if not existing:
+        args.db.parent.mkdir(parents=True, exist_ok=True)
+    done = upgrade(args.db, MIGRATIONS_DIR, backup if existing else None)
+    if existing:
+        print(f"backup: {backup}")
     print("applied: " + ", ".join(item.version for item in done))
     return 0
 

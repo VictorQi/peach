@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:60fe702cd55e -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:781ad42178f8 -->
 
 # Peach Native migration matrix
 
@@ -45,7 +45,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Original UI verified |
 | 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Original UI verified |
 | 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Original UI verified |
-| 6 | `backup` | Upgrade, back up and restore the existing ledger | 3 / 0 | diag | Pending analysis |
+| 6 | `backup` | Upgrade, back up and restore the existing ledger | 3 / 0 | diag | Original UI verified |
 | 6 | `auth` | Complete setup and enforce library access | 16 / 3 | backup | Pending analysis |
 | 6 | `pages` | Serve the existing pages and assets | 0 / 161 | auth | Pending analysis |
 | 6 | `service` | Host settings, network and health endpoints | 11 / 5 | pages | Pending analysis |
@@ -415,3 +415,9 @@ Settings shows startup records, service health and library issues. Ignoring or r
 Rust determines severity, startup record retention and library issue groups. It checks client reports, export transitions, feedback destinations and selected public images, and saves item feedback in the existing ledger transaction. Python handles authentication, origin checks, sampling, log redaction, files, compression, scheduling and delivery. Manual feedback requires an explicit submission. A destination change or uncertain delivery stops further sends. Automatic reporting keeps its existing settings.
 
 `test_native_diag` compares 14 endpoints on two temporary ledgers. The original Diagnostics page uses synthetic logs to cancel an export, start another and download a ZIP. Tests open the archive and check status codes and redactions. No feedback went to external services. To roll back, restore the service and extension together and export again. Saved item feedback and ignored issues remain available.
+
+## Back up the ledger and restore task history
+
+On the original Settings page, cancelling a restore leaves the same backup available. After confirmation, Peach checks the ledger, applies pending migrations and verifies foreign keys in a temporary copy. When the current ledger is readable, Peach saves it and carries its task history and revision counters into that copy. Only a verified copy reaches the live ledger. After an interruption, Peach checks the live ledger, staging and the saved copy in order. If none is usable, the marker stays in place and automatic migration and ledger-dependent background tasks stop.
+
+Rust checks migration versions, checksums, backup names and retention, selects the recovery step and restores task history through the existing SQLite connection. Python handles permissions, the writer role, jobs, files, SQLite backups and migration execution. `test_native_backup` compares all three endpoints on separate temporary ledgers and verifies cancellation, confirmation and both jobs on the original Settings page. Migration files and storage formats stay unchanged. Settle any interrupted restore and retain the saved copy before rolling back the service and extension together.

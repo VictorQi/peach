@@ -504,6 +504,10 @@ name = "peach-avatarpick"
 version = "0.1.0"
 
 [[package]]
+name = "peach-backup"
+version = "0.1.0"
+
+[[package]]
 name = "peach-browser"
 version = "0.1.0"
 
@@ -592,6 +596,7 @@ version = "0.1.0"
 dependencies = [
  "peach-ai",
  "peach-avatarpick",
+ "peach-backup",
  "peach-browser",
  "peach-catalog",
  "peach-cleanup",

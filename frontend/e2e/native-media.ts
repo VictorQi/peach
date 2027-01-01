@@ -33,6 +33,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'share-preview' ? '/performers/73'
   : action === 'diagnostic-export' ? '/settings/diagnostics'
+  : action === 'ledger-backup' ? '/settings/maintenance'
   : action === 'resource-clean' ? '/data-cleanup/resource-sync'
   : action === 'work-resources' ? '/works/259LUXU-891'
   : (action === 'jav-work' || action === 'work-clip') ? '/works/259LUXU-891'
@@ -46,6 +47,9 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
 const opened = await visit(browser, route, VIEWPORTS[0], async page => {
   const origin = requiredEnv('PEACH_E2E_ORIGIN');
   assert.equal((await page.request.get(origin + '/api/items')).status(), 401);
+  if (action === 'ledger-backup') {
+    assert.equal((await page.request.get(origin + '/api/configuration/ledger-backups')).status(), 401);
+  }
   if (action === 'follow-fields') {
     assert.equal((await page.request.get(origin + '/api/follow/credentials')).status(), 401);
     const rejected = await page.request.post(origin + '/api/follow/credential', {
@@ -132,6 +136,8 @@ try {
     await verifyResources();
   } else if (action === 'diagnostic-export') {
     await verifyDiagnostics();
+  } else if (action === 'ledger-backup') {
+    await verifyLedgerBackup();
   } else if (action === 'post-video') {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
@@ -401,6 +407,37 @@ async function verifyClip() {
   await page.screenshot({path:join(artifacts,'source-clip.png')});
   await page.locator('[data-jav-preview-toggle]').click();
   await el.waitFor({state:'detached'});
+}
+
+async function verifyLedgerBackup() {
+  const url = '/api/configuration/ledger-backups';
+  const post = (name: string) => page.waitForResponse(r =>
+    r.request().method() === 'POST' && new URL(r.url()).pathname === url + '/' + name);
+  const section = page.locator('#ledgerBackups');
+  const backup = post('backup');
+  await section.getByRole('button', { name: '立即备份', exact: true }).click();
+  assert.equal((await backup).status(), 200);
+  await section.getByText(/^手动 · /).first().waitFor();
+  const restore = section.getByRole('button', { name: '恢复', exact: true }).first();
+  await restore.click();
+  await page.getByRole('button', { name: '替换当前账本', exact: true }).waitFor();
+  await page.getByRole('alertdialog').getByRole('button', { name: '取消', exact: true }).click();
+  const read = async () => (await page.request.get(new URL(url, page.url()).href)).json();
+  const before = await read();
+  assert.equal(before.restore.status, 'idle');
+  assert.equal(before.backup.status, 'complete');
+  assert.equal(before.backups[0].source, 'manual');
+  await restore.click();
+  const confirm = post('restore');
+  await page.getByRole('button', { name: '替换当前账本', exact: true }).click();
+  const response = await confirm;
+  assert.equal(response.status(), 200, await response.text());
+  assert.deepEqual(response.request().postDataJSON(), { id: before.backups[0].id, confirm: true });
+  await section.getByText(/自动 · 恢复前/).first().waitFor();
+  const after = await read();
+  assert.equal(after.restore.status, 'complete');
+  assert.equal(after.backups[0].name, after.restore.saved);
+  await section.screenshot({ path: join(artifacts, 'ledger-backup.png'), animations: 'disabled' });
 }
 
 async function verifyDiagnostics() {
