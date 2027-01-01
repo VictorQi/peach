@@ -13,6 +13,8 @@ import sqlite3
 import threading
 from importlib.metadata import PackageNotFoundError, version
 
+from . import native_stream
+
 CODECS = ('h264', 'h264High', 'hevc', 'av1', 'vp9', 'aac', 'ac3', 'opus')
 BROWSER_TEXT = ('user_agent', 'platform', 'platform_hint', 'language', 'timezone', 'protocol')
 BROWSER_BOOL = ('mobile', 'secure_context', 'online', 'cookies_enabled', 'local_storage', 'media_source', 'media_capabilities',
@@ -96,10 +98,25 @@ def playback(value):
     return result
 
 
+def client_record(data):
+    kind = data.get('kind')
+    playback = isinstance(data.get('playback'), dict)
+    if module := native_stream.extension():
+        return module.diag_client(kind if isinstance(kind, str) and kind.isascii() else '', playback)
+    if kind in ('performance', 'context'):
+        return kind
+    return 'playback' if playback else 'fault'
+
+
 def performance_timing(phase, value):
     fields = _fields(value, numbers=('elapsed_ms', 'ttfb_ms', 'headers_ms', 'asset_id', 'ready_state'),
                      booleans=('pending',))
-    if phase not in PERFORMANCE_PHASES or not 1000 <= fields.get('elapsed_ms', 0) <= 600_000:
+    elapsed = fields.get('elapsed_ms', 0)
+    if module := native_stream.extension():
+        valid = phase.isascii() and module.diag_timing(phase, elapsed)
+    else:
+        valid = phase in PERFORMANCE_PHASES and 1000 <= elapsed <= 600_000
+    if not valid:
         return None
     return {'phase': phase, **{key: item for key, item in fields.items() if item >= 0}}
 

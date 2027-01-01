@@ -30,12 +30,12 @@ def redact(value: str) -> str:
     text = re.sub(r"(?i)\b(?:https?|ftp|file)://[^\s<>\"']+", "<url>", text)
     text = re.sub(r"(?i)\b(?:bearer|basic)\s+[\w+/=.-]+", "<credential>", text)
     text = re.sub(
-        r"(?i)(--(?:[a-z0-9_]+-)*(?:password|passwd|token|api[_-]?key|secret|cookie|authorization|access[_-]?key)\s+)"
+        r"(?i)(--(?:[a-z0-9]+[-_])*(?:password|passwd|token|api[_-]?key|secret|cookie|authorization|access[_-]?key|ticket|session(?:[_-]?id)?)\s+)"
         r"(?:\"[^\"]*\"|'[^']*'|[^\s,;}]+)", r"\1<redacted>", text,
     )
     text = re.sub(r"(?im)(\b(?:cookie|set-cookie|authorization)[\"']?\s*:\s*)[^\r\n]*", r"\1<redacted>", text)
     text = re.sub(
-        r"(?i)([\"']?(?:password|passwd|token|api[_-]?key|secret|cookie|authorization|access[_-]?key)"
+        r"(?i)([\"']?(?:password|passwd|token|api[_-]?key|secret|cookie|authorization|access[_-]?key|ticket|session(?:[_-]?id)?)"
         r"[\"']?\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;}]+)",
         r"\1<redacted>", text,
     )
@@ -97,7 +97,7 @@ def scrub(value):
                     count += 1
                     name = f"{base}#{count}"
             result[name] = "<redacted>" if re.search(
-                r"(?i)password|passwd|token|api.?key|secret|cookie|authorization|credential|access.?key",
+                r"(?i)password|passwd|token|api.?key|secret|cookie|authorization|credential|access.?key|ticket|session(?:.?id)?$",
                 str(key)) else scrub(item)
         return result
     if isinstance(value, (tuple, list)):

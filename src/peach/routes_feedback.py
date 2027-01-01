@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, feedback_github, feedback_r2
+from . import __version__, feedback_github, feedback_r2, native_stream
 from .interface_text import template
 from .remote_reporting import dsn
 from .reporting_transport import transport_class
@@ -159,8 +159,13 @@ def _prepare_images(data: dict, publish_github: bool) -> tuple[list[tuple[str, b
         raise ValueError
     github_images = data.get("githubImages", [])
     if (not isinstance(github_images, list) or len(github_images) > len(images)
-            or any(type(index) is not int or not 0 <= index < len(images) for index in github_images)
-            or len(set(github_images)) != len(github_images) or (github_images and not publish_github)):
+            or any(type(index) is not int or not 0 <= index < len(images) for index in github_images)):
+        raise ValueError
+    if module := native_stream.extension():
+        allowed = module.diag_public_images(len(images), github_images, publish_github)
+    else:
+        allowed = not github_images or (publish_github and len(set(github_images)) == len(github_images))
+    if not allowed:
         raise ValueError
     return [_image(value) for value in images], github_images
 
@@ -237,16 +242,35 @@ def _send(target: str, description: str, images: list[tuple[str, bytes]], catego
     return identity, outcomes[0]["status"] if outcomes else "unknown"
 
 
-def require_feedback_environment(request: Request) -> None:
-    if not local_client(request) and not authenticated_client(request):
+def _access(request: Request, *, logs=False) -> str:
+    local = local_client(request)
+    loopback = logs and loopback_client(request)
+    authenticated = (logs or not local) and not loopback and authenticated_client(request)
+    if module := native_stream.extension():
+        scope = module.diag_access(local, loopback, authenticated)
+    else:
+        scope = "logs" if loopback or authenticated else "health" if local else "deny"
+    if scope == "deny":
         raise HTTPException(401, message_fields(ACCESS_REQUIRED))
+    return scope
+
+
+def require_feedback_environment(request: Request) -> None:
+    _access(request)
 
 
 def require_feedback_diagnostics(request: Request) -> bool:
-    can_read_logs = loopback_client(request) or authenticated_client(request)
-    if not can_read_logs and not local_client(request):
-        raise HTTPException(401, message_fields(ACCESS_REQUIRED))
-    return can_read_logs
+    return _access(request, logs=True) == "logs"
+
+
+def _delivery(status, backup, public, unchanged):
+    if module := native_stream.extension():
+        return module.diag_delivery(status, backup, public, unchanged)
+    if status == "failed" and backup and unchanged:
+        return "backup"
+    if status == "accepted":
+        return "publish" if public and unchanged else "private"
+    return "reject"
 
 
 def require_feedback_submission(request: Request) -> None:
@@ -293,21 +317,36 @@ async def feedback(request: Request):
         if len(body) + len(part) > MAX_BODY_BYTES:
             raise _reject(413, "tooLarge")
         body.extend(part)
+    return await run_in_threadpool(_deliver, sentry, backup, body)
+
+
+def _deliver(sentry, backup, body):
+    """在同一工作线程准备并送达，每次外发前复查原来的接收配置。"""
+    def unchanged():
+        return sentry == dsn() and backup == feedback_r2.destination()
+
     try:
-        title, description, github_description, images, category, github_images = await run_in_threadpool(_prepare, body)
+        title, description, github_description, images, category, github_images = _prepare(body)
     except (ValueError, OSError, SyntaxError, Image.DecompressionBombError):
         raise _reject(400, "invalid") from None
     private_description = title + "\n\n" + description if title else description
+    if not unchanged():
+        raise _reject(503, "unavailable")
     if sentry:
-        identity, status = await run_in_threadpool(_send, sentry, private_description, images, category)
+        identity, status = _send(sentry, private_description, images, category)
     else:
         identity, status = uuid.uuid4().hex, "failed"
-    if status == "failed" and backup is not None:
-        status = await run_in_threadpool(feedback_r2.store, backup, identity, private_description, images, category)
-    if status != "accepted":
+    public = github_description is not None
+    action = _delivery(status, backup is not None, public, unchanged())
+    if action == "backup":
+        status = feedback_r2.store(backup, identity, private_description, images, category)
+        action = _delivery(status, False, public, unchanged())
+    if action == "reject":
         raise _reject(502, "unknown" if status == "unknown" else "sendFailed")
-    if github_description is not None:
-        github = await run_in_threadpool(feedback_github.publish, title, github_description, GITHUB_ISSUE_TYPES[category],
-                                        [images[index] for index in github_images])
+    if action == "publish":
+        github = feedback_github.publish(title, github_description, GITHUB_ISSUE_TYPES[category],
+                                         [images[index] for index in github_images])
         return {"id": identity, "github": github}
+    if public:
+        return {"id": identity, "github": {"status": "unavailable"}}
     return {"id": identity}

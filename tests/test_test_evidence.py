@@ -1559,6 +1559,13 @@ class VerificationTests(unittest.TestCase):
         self.assertTrue(Path(item["path"]).is_dir())
         self.assertTrue(any(row["path"] == item["path"] for row in report["kept"]))
 
+    def test_diagnostic_changes_exercise_the_original_api_with_the_native_extension(self):
+        for path in ("native/diag/src/lib.rs", "native/python/src/diag.rs", "src/peach/routes_feedback.py"):
+            with self.subTest(path=path):
+                scopes, _ = runner.scopes_for_changes([path])
+                files = {file.name for scope in scopes for file in runner.selected_files(scope)}
+                self.assertIn("test_native_diag.py", files)
+
     def test_auto_uses_scope_union_and_full_for_shared_inputs(self):
         self.assertEqual(runner.scopes_for_changes([])[0], ("checks",))
         self.assertEqual(runner.scopes_for_changes(["docs/HANDOFF.md"])[0], ("checks",))

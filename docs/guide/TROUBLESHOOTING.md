@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/guide/TROUBLESHOOTING.md sha256:0932baf90369 -->
+<!-- translated-from: docs/zh-CN/guide/TROUBLESHOOTING.md sha256:127ff615d9b8 -->
 
 # Troubleshooting
 
@@ -123,7 +123,8 @@ A diagnostics report is a redacted ZIP. Attach it when you report a problem. For
 - If the target file you specify already exists, it isn't overwritten. Use a different file name.
 - Desktop deployments only allow downloading the report on the computer running Peach. Docker deployments allow signed-in devices on a private network to download it; requests forwarded through a reverse proxy are rejected.
 - Reports and error logs are saved in `logs` in the data directory by default. If that directory isn't writable, `Peach/logs` under the system temp directory is used.
-- The report on the Diagnostics page is generated in the background and can be canceled. After you refresh the page, you still see the same task. After the service restarts, you need to generate it again.
+- The Diagnostics page generates reports in the background. Refreshing the page keeps the current task visible. You can cancel it even while it is paused.
+- Download the report within one hour of completion. Starting another export or restarting the service invalidates the old link. If the link expires, generate a new report on the Diagnostics page.
 - If the system blocks the program before Python starts, the process is killed directly, or the disk can't be written at all, Peach may not have time to leave a record. In that case, keep the system message and the complete dialog content.
 
 Before sending, open the report and check it: remove personal paths and source URLs, and don't attach the `secrets` directory, the database, cookies, or signed image URLs.

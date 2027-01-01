@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from filelock import FileLock
 
-from . import interface_text
+from . import interface_text, native_stream
 from .catalog_rules import release_code_from_text
 from .fsutil import atomic_write_text
 from .user_messages import UserValueError
@@ -155,11 +155,21 @@ def change_ignored(config, group_key, asset_ids, ignore):
     with FileLock(str(path) + ".lock"):
         state = _ignored(path)
         ids = state.setdefault(group_key, set())
-        if ignore:
+        if module := native_stream.extension():
+            state[group_key] = module.diag_edit_ignored(list(ids), asset_ids, ignore)
+        elif ignore:
             ids.update(asset_ids)
         else:
             ids.difference_update(asset_ids)
         atomic_write_text(path, json.dumps({key: sorted(values) for key, values in state.items() if values}))
+
+
+def _visible_items(assets, items, ignored, show_ignored):
+    if module := native_stream.extension():
+        visible, count = module.diag_group([item["id"] for item in items], list(ignored), show_ignored)
+        return [assets[identity] for identity in visible], count
+    count = sum(item["id"] in ignored for item in items)
+    return [item for item in items if (item["id"] in ignored) == show_ignored], count
 
 
 def library(settings, config, filters=None, *, show_ignored=False, searches=None):
@@ -176,9 +186,7 @@ def library(settings, config, filters=None, *, show_ignored=False, searches=None
     ignored = _ignored(_ignored_path(config))
 
     def grouped(key, items):
-        ids = ignored.get(key, set())
-        ignored_count = sum(item["id"] in ids for item in items)
-        visible = [item for item in items if (item["id"] in ids) == show_ignored]
+        visible, ignored_count = _visible_items(assets, items, ignored.get(key, set()), show_ignored)
         term = (searches or {}).get(key, "").strip().casefold()
         if term:
             visible = [item for item in visible if any(term in str(item.get(field) or "").casefold()

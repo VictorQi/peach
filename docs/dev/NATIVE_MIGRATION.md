@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:4ba1bddf1197 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:60fe702cd55e -->
 
 # Peach Native migration matrix
 
@@ -44,7 +44,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Original UI verified |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Original UI verified |
 | 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Original UI verified |
-| 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Pending analysis |
+| 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Original UI verified |
 | 6 | `backup` | Upgrade, back up and restore the existing ledger | 3 / 0 | diag | Pending analysis |
 | 6 | `auth` | Complete setup and enforce library access | 16 / 3 | backup | Pending analysis |
 | 6 | `pages` | Serve the existing pages and assets | 0 / 161 | auth | Pending analysis |
@@ -407,3 +407,11 @@ Choose a connection in Settings, verify it and save it. The assistant can then s
 Rust checks access, selects a connection, validates attachment type and text size in bytes, and filters model output into search criteria. It also checks translations, verbatim evidence and the entire tag selection. Suggestions belong to one library. Approval checks the asset revision and the source material again before writing. Python handles identity, credentials, image and video processing, model requests, usage records, signing and transactions on the original ledger.
 
 `test_native_ai` compares the 23 routes on two temporary libraries and covers denied access, stale sources, timeouts and disconnects. The original Settings and assistant pages use a local stand-in to verify setup, search, saved tasks and removal. No data goes to a real model or account. To roll back, restore the service and extension together and regenerate pending suggestions. Existing settings and saved translations remain usable.
+
+## Inspect failures and export diagnostics
+
+Settings shows startup records, service health and library issues. Ignoring or restoring issues affects only the selected group. Diagnostic reports and fetch logs run in the background. You can cancel a paused export. Only the current completed export is available for download. Its link expires one hour after completion or sooner if you start another export or restart the service. Desktop deployments restrict downloads to the host. Docker also accepts direct connections from signed-in clients on private networks and rejects forwarded requests.
+
+Rust determines severity, startup record retention and library issue groups. It checks client reports, export transitions, feedback destinations and selected public images, and saves item feedback in the existing ledger transaction. Python handles authentication, origin checks, sampling, log redaction, files, compression, scheduling and delivery. Manual feedback requires an explicit submission. A destination change or uncertain delivery stops further sends. Automatic reporting keeps its existing settings.
+
+`test_native_diag` compares 14 endpoints on two temporary ledgers. The original Diagnostics page uses synthetic logs to cancel an export, start another and download a ZIP. Tests open the archive and check status codes and redactions. No feedback went to external services. To roll back, restore the service and extension together and export again. Saved item feedback and ignored issues remain available.

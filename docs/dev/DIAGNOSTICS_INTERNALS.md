@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/DIAGNOSTICS_INTERNALS.md sha256:70129681406f -->
+<!-- translated-from: docs/zh-CN/dev/DIAGNOSTICS_INTERNALS.md sha256:e7271272fce7 -->
 
 # Diagnostics implementation
 
@@ -70,7 +70,9 @@ Write requests rely on the browser-set `Sec-Fetch-Site: same-origin`; `cross-sit
 | `GET /api/diagnostics/exports/{job_id}/download` | Only accepts the identifier of the currently completed task |
 
 - The endpoints keep the sign-in and local administration checks, and write requests check same origin. Desktop deployments only allow local downloads; Docker deployments allow signed-in clients on private networks and reject proxy forwarding.
-- The background task state is `idle`, `running`, `cancelling`, `complete`, `cancelled`, or `failed`. Generation and ZIP merging write to temporary files in chunks; regenerating reclaims the previous output of the same manager; after a service restart, you need to generate again.
+- Background task states are `idle`, `running`, `cancelling`, `complete`, `cancelled` and `failed`. Cancellation and service shutdown wake a paused task. The task checks for cancellation during writes and before publication.
+- An export checks free space before starting. The background task writes a `.part` file in chunks. The 256 MiB ZIP limit includes metadata such as the central directory. Only the current task can rename its finished file to `.zip`. Cancellation or a write failure removes the temporary file created by that task.
+- Download links expire one hour after completion. The service checks the task ID, deadline and file identity, then verifies the open handle. Expired, replaced or unfinished files return `404`. The next status check, download, export or normal shutdown cleans up expired files and leaves replacements alone. Starting another export invalidates the previous link. Generate a new report after restarting the service.
 - A regular diagnostic report automatically merges the detailed fetch log if it is no larger than 100 MiB compressed; above that limit, it keeps the summary and suggests exporting by code separately. A fetch log accepts up to 20 codes, or reads recent videos if left empty. It includes source fields, candidates, current ownership, and review decisions, and only reads existing metadata. Automatic error evidence only attaches the fetch summary.
 - `Peach.exe --diagnostic-report [target file]` in the Windows standalone package and `python -m peach.support_bundle [target file]` from source save the report directly without starting the service, and don't overwrite existing files.
 

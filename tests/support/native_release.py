@@ -278,6 +278,31 @@ def install_account_controls(_port):
     pik.account = summary
 
 
+def install_diagnostics(_port):
+    from peach import diagnostic_exports, error_reporting, routes_feedback
+
+    trace_native("diag_access", "diag_client", "diag_codes", "diag_edit_ignored", "diag_export", "diag_fits", "diag_group",
+                 "diag_retain", "diag_severity", "write_feedback")
+    routes_feedback.dsn = lambda: ""
+    routes_feedback.feedback_r2.destination = lambda: None
+    original = diagnostic_exports.DiagnosticExports._produce
+    first = True
+
+    def produce(self, identity, cancelled, write):
+        nonlocal first
+        if first:
+            first = False
+            if not cancelled.wait(30):
+                raise AssertionError("no diagnostic cancellation")
+        return original(self, identity, cancelled, write)
+
+    diagnostic_exports.DiagnosticExports._produce = produce
+    path = Path(os.environ["PEACH_DATA_ROOT"]) / "logs" / "tray.log"
+    error_reporting.log_directories = lambda: [path.parent]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('status=503 ticket=private-fixture https://private.invalid/sample\n', encoding="utf8")
+
+
 def install_landing(_port):
     from contextlib import nullcontext
     from peach import api, web_downloads, downloads as dl, downloads_qbittorrent as qb, download_postprocess as post

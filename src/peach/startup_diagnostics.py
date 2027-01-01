@@ -13,6 +13,7 @@ from pathlib import Path
 import psutil
 from filelock import FileLock, Timeout
 
+from . import native_stream
 from .fsutil import atomic_write_text
 
 NAME = "startup-diagnostics.json"
@@ -76,13 +77,21 @@ def _status(run: dict) -> str:
 
 def _retain(run: dict) -> bool:
     status = _status(run)
+    elapsed = 0
     if status in {"capturing", "completed"}:
         end = _now() if status == "capturing" else run["finished_at"]
-        if end - run["started_at"] >= SLOW_START_MS:
-            return True
-    return (run.get("reason") in REASONS or status in {"failed", "interrupted"}
-            or any(row.get("status") in {"failed", "unavailable"} for row in run.get("stages", []))
-            or bool(MOUNT_ISSUES.intersection(run.get("mounts", {}))))
+        start = run["started_at"]
+        if type(start) is not int or type(end) is not int:
+            raise ValueError("Invalid startup diagnostics timestamp")
+        elapsed = end - start
+    requested = run.get("reason") in REASONS
+    stages = [row.get("status", "") for row in run.get("stages", [])]
+    mount_issue = bool(MOUNT_ISSUES.intersection(run.get("mounts", {})))
+    if module := native_stream.extension():
+        return module.diag_retain(status, max(0, min(elapsed, SLOW_START_MS)), SLOW_START_MS,
+                                  requested, stages, mount_issue)
+    return (elapsed >= SLOW_START_MS or requested or status in {"failed", "interrupted"}
+            or any(stage in {"failed", "unavailable"} for stage in stages) or mount_issue)
 
 
 def snapshot(state: Path) -> dict:

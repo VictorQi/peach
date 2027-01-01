@@ -181,6 +181,88 @@ fn require_asset(db: Db<'_, '_>, id: i64) -> PyResult<()> {
 }
 
 #[pyfunction]
+pub fn write_feedback(
+    db: Db<'_, '_>,
+    id: i64,
+    kind: &str,
+    stamp: f64,
+    value: i64,
+    purging: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    use personal::Feedback;
+    let mut current: Option<String> = None;
+    let mut disposal: Option<String> = None;
+    if matches!(kind, "seen" | "dislike" | "dispose") {
+        let row = db
+            .call_method1(
+                "execute",
+                ("SELECT feedback,disposal FROM asset WHERE id=?", (id,)),
+            )?
+            .call_method0("fetchone")?;
+        current = row.get_item(0)?.extract()?;
+        disposal = row.get_item(1)?.extract()?;
+    }
+    match personal::feedback(kind, current.as_deref(), disposal.as_deref(), value) {
+        Feedback::Mark(marker) => {
+            db.call_method1(
+                "execute",
+                (
+                    "UPDATE asset SET feedback=?,feedback_at=? WHERE id=?",
+                    (marker, stamp, id),
+                ),
+            )?;
+        }
+        Feedback::Vanished => {
+            return Err(PyValueError::new_err(
+                "vanished assets cannot be moved to the recycle bin",
+            ));
+        }
+        Feedback::Restore => {
+            if purging.call1((vec![id],))?.is_truthy()? {
+                return reject(db.py(), "errors.webBatch.purgingCannotRestore", None);
+            }
+            db.call_method1(
+                "execute",
+                (
+                    "UPDATE asset SET disposal=NULL,disposal_reason=NULL,feedback_at=? WHERE id=?",
+                    (stamp, id),
+                ),
+            )?;
+        }
+        Feedback::Recycle => {
+            let sql = "UPDATE asset SET disposal='trash',disposal_reason='manual',feedback_at=? WHERE id=?";
+            db.call_method1("execute", (sql, (stamp, id)))?;
+        }
+        Feedback::Increment => {
+            db.call_method1(
+                "execute",
+                (
+                    "UPDATE asset SET o_count=COALESCE(o_count,0)+1 WHERE id=?",
+                    (id,),
+                ),
+            )?;
+        }
+        Feedback::Undo => {
+            db.call_method1(
+                "execute",
+                (
+                    "UPDATE asset SET o_count=MAX(COALESCE(o_count,0)-1,0) WHERE id=?",
+                    (id,),
+                ),
+            )?;
+        }
+        Feedback::Rate(rating) => {
+            db.call_method1(
+                "execute",
+                ("UPDATE asset SET rating=? WHERE id=?", (rating, id)),
+            )?;
+        }
+        Feedback::Unchanged => {}
+    }
+    Ok(())
+}
+
+#[pyfunction]
 pub fn write_later(db: Db<'_, '_>, profile: &str, id: i64) -> PyResult<bool> {
     require_asset(db, id)?;
     let execute = db.getattr("execute")?;

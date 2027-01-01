@@ -176,14 +176,15 @@ def diagnostic_export_cancel(request: Request, identity: str, _args=Depends(requ
 
 @router.get('/api/diagnostics/exports/{identity}/download')
 def diagnostic_export_download(request: Request, identity: str, _args=Depends(require_auth)):
-    from .diagnostic_exports import manager
+    from .diagnostic_exports import ArchiveReader, manager
     from .streaming import BufferedFileResponse
     local_only(request)
     try:
-        path, name = manager(request).download(identity)
+        path, name, known = manager(request).download(identity, with_stat=True)
     except FileNotFoundError as error:
         raise HTTPException(404, error_detail(error)) from error
-    return BufferedFileResponse(path, filename=name, media_type='application/zip', headers={'Cache-Control': 'no-store'})
+    return BufferedFileResponse(path, filename=name, media_type='application/zip', stat_result=known,
+                                native_source=ArchiveReader(path, known), headers={'Cache-Control': 'no-store'})
 
 
 _CLIENT_ERROR_LOCK = threading.Lock()
@@ -229,11 +230,12 @@ async def client_error(request: Request):
     same_origin(request)
     if not local_client(request):
         require_authenticated_client(request)
+    from .scraping_diagnostics import fits
     body = bytearray()
     async for part in request.stream():
-        body.extend(part)
-        if len(body) > 16 * 1024:
+        if not fits(len(body), len(part), 16 * 1024):
             raise HTTPException(413, message_fields("api.configuration.clientErrorTooLong"))
+        body.extend(part)
     try:
         data = json.loads(body)
     except (ValueError, UnicodeError):
@@ -241,7 +243,8 @@ async def client_error(request: Request):
     if not isinstance(data, dict) or not isinstance(data.get("message"), str):
         raise HTTPException(400, message_fields("api.configuration.clientErrorMissingMessage"))
     from . import diagnostic_context
-    if data.get('kind') == 'performance':
+    record = diagnostic_context.client_record(data)
+    if record == 'performance':
         timing = diagnostic_context.performance_timing(data['message'], data.get('timing'))
         if timing is None:
             raise HTTPException(400, message_fields("api.configuration.clientErrorInvalid"))
@@ -262,11 +265,11 @@ async def client_error(request: Request):
             if shipped(key) and isinstance(value, str) and len(value) == 36}
     fields['user_agent'] = request.headers.get('user-agent', '')[:512]
     context = {'browser': diagnostic_context.browser(data.get('browser'), user_agent=fields['user_agent'])}
-    if data.get('kind') == 'context':
+    if record == 'context':
         return {'recorded': _record_browser_context(request, context)}
     if not _client_diagnostic_slot(request):
         raise HTTPException(429, message_fields('api.configuration.clientErrorRateLimited'))
-    if isinstance(data.get('playback'), dict):
+    if record == 'playback':
         context['playback'] = diagnostic_context.playback(data['playback'])
         recorded = error_reporting.local_event('browser', **fields, **context)
     else:

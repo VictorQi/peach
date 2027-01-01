@@ -8,6 +8,7 @@ mod catalog;
 mod cleanup;
 mod credentials;
 mod detail;
+mod diag;
 mod directory;
 mod dmm;
 mod downloads;
@@ -489,6 +490,30 @@ mod _peach_native {
     #[pymodule_export]
     use super::detail::saved_sources;
     #[pymodule_export]
+    use super::diag::diag_access;
+    #[pymodule_export]
+    use super::diag::diag_client;
+    #[pymodule_export]
+    use super::diag::diag_codes;
+    #[pymodule_export]
+    use super::diag::diag_delivery;
+    #[pymodule_export]
+    use super::diag::diag_edit_ignored;
+    #[pymodule_export]
+    use super::diag::diag_export;
+    #[pymodule_export]
+    use super::diag::diag_fits;
+    #[pymodule_export]
+    use super::diag::diag_group;
+    #[pymodule_export]
+    use super::diag::diag_public_images;
+    #[pymodule_export]
+    use super::diag::diag_retain;
+    #[pymodule_export]
+    use super::diag::diag_severity;
+    #[pymodule_export]
+    use super::diag::diag_timing;
+    #[pymodule_export]
     use super::directory::directory_changes;
     #[pymodule_export]
     use super::directory::directory_conflict;
@@ -666,6 +691,8 @@ mod _peach_native {
     use super::personal::change_shortcuts;
     #[pymodule_export]
     use super::personal::playlist_write;
+    #[pymodule_export]
+    use super::personal::write_feedback;
     #[pymodule_export]
     use super::personal::write_history;
     #[pymodule_export]
