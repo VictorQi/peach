@@ -59,6 +59,7 @@ sync = [
     "test_sync*.py", "test_platform.py", "test_mount.py", "test_tray*.py", "test_macos_standalone.py",
     "test_log_retention.py", "test_mdns.py", "test_netwatch.py", "test_certs.py", "test_review_mirror.py",
     "test_runtime_prepare.py", "test_listening.py", "test_desktop_alerts.py",
+    "test_native_service.py",
 ]
 metadata = [
     "test_native_release_codes.py", "test_native_sample_identity.py", "test_native_sample_scope.py",
@@ -435,6 +436,10 @@ scopes = ["media", "metadata", "web", "packaging"]
 [[auto_scope_prefixes]]
 prefix = "native/pages/"
 scopes = ["web"]
+
+[[auto_scope_prefixes]]
+prefix = "native/service/"
+scopes = ["core", "sync", "tooling", "web"]
 
 [[auto_scope_prefixes]]
 prefix = "native/read/"

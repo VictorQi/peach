@@ -18,7 +18,7 @@ import re
 import time
 from typing import Protocol
 
-from . import wants
+from . import native_stream, wants
 from . import view_preferences
 from .catalog_rules import CodePatternError, compile_code_patterns
 from . import feeds
@@ -267,7 +267,10 @@ def normalise_sidebar_order(raw) -> list[str]:
     一个点不开的入口。全部丢光时回落到默认顺序，空侧栏没有可用性可言。
     """
     if not isinstance(raw, list):
-        return list(DEFAULT_SIDEBAR_ORDER)
+        raw = []
+    if module := native_stream.extension():
+        keys = [key for key in raw if isinstance(key, str)]
+        return module.service_order(keys, SIDEBAR_KEY_ALIASES, ALL_SIDEBAR_KEYS, DEFAULT_SIDEBAR_ORDER)
     seen: list[str] = []
     for raw_key in raw:
         if not isinstance(raw_key, str):

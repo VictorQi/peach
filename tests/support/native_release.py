@@ -197,6 +197,10 @@ def install_ai(_port):
     library.infer = infer
 
 
+def install_service(_port):
+    trace_native("service_bind", "service_ready", "service_route", "service_order", "service_proxy")
+
+
 def install_browser(port):
     from peach import jav_editions, routes_jav_browser
 

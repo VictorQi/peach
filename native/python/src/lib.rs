@@ -44,6 +44,7 @@ mod scan;
 mod schedule;
 mod scrape;
 mod search;
+mod service;
 mod sharing;
 mod sidecar;
 mod stats;
@@ -1000,6 +1001,18 @@ mod _peach_native {
     use super::search::shortcut_filters;
     #[pymodule_export]
     use super::search::suggest;
+    #[pymodule_export]
+    use super::service::service_bind;
+    #[pymodule_export]
+    use super::service::service_gated;
+    #[pymodule_export]
+    use super::service::service_order;
+    #[pymodule_export]
+    use super::service::service_proxy;
+    #[pymodule_export]
+    use super::service::service_ready;
+    #[pymodule_export]
+    use super::service::service_route;
     #[pymodule_export]
     use super::sharing::sharing_budget;
     #[pymodule_export]

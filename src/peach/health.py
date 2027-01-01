@@ -3,7 +3,7 @@ import sqlite3
 import re
 from contextlib import closing
 
-from . import distribution
+from . import distribution, native_stream
 from .config import MIGRATIONS_DIR, PeachSettings
 from .migrations import applied, discover, readonly_uri
 from .repository import is_ledger_corruption
@@ -84,16 +84,22 @@ def readiness(settings: PeachSettings, *, background_ready: bool | None = None, 
     另带 `setup: true`。否则镜像的 HEALTHCHECK 会在首启窗口里把容器标成 unhealthy，等它健康
     才启动的 Watchtower 也跟着卡住（ADR-0149）。
     """
-    if not settings.configured and distribution.docker():
-        return {"ready": True, "setup": True, "checks": {"web": _web_ready(settings)}}
+    docker_setup = not settings.configured and distribution.docker()
     checks = {"configured": bool(settings.configured),
               "web": _web_ready(settings), "database": False, "schema": False}
-    if not migrating:
+    if not migrating and not docker_setup:
         inspected = inspect_database(settings.db_path, known_corruption=known_corruption)
         checks.update(database=inspected["readable"], schema=inspected["schema"] == "current")
     if background_ready is not None:
         checks["background"] = background_ready
-    return {"ready": all(checks.values()), "checks": checks}
+    if module := native_stream.extension():
+        ready, setup = module.service_ready(checks["configured"], docker_setup, checks["web"],
+                                            checks["database"], checks["schema"], background_ready)
+    else:
+        ready, setup = docker_setup or all(checks.values()), docker_setup
+    if setup:
+        return {"ready": ready, "setup": True, "checks": {"web": checks["web"]}}
+    return {"ready": ready, "checks": checks}
 
 
 def app_readiness(app, settings: PeachSettings) -> dict:

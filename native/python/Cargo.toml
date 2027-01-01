@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+peach-service = { path = "../service" }
 peach-pages = { path = "../pages" }
 peach-auth = { path = "../auth" }
 peach-backup = { path = "../backup" }

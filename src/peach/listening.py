@@ -13,6 +13,7 @@ from collections.abc import Callable
 
 import ifaddr
 
+from . import native_stream
 from .user_messages import message_fields
 
 
@@ -79,8 +80,10 @@ def bind(host: str, port: int, *, ipv4_only: bool = False) -> tuple[socket.socke
                 if not ipv6_unavailable(exc):
                     raise
                 LOGGER.info("IPv6 listening unavailable (%s); listening on IPv4 only", exc)
-        return _inheritable(socket.create_server(("0.0.0.0", port))), False
+        return _ipv4_listener("0.0.0.0", port), False
     address = _parse(host)
+    if isinstance(address, ipaddress.IPv4Address):
+        return _ipv4_listener(str(address), port), False
     if address is None:
         family = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][0]
         target = (host, port)
@@ -90,9 +93,19 @@ def bind(host: str, port: int, *, ipv4_only: bool = False) -> tuple[socket.socke
     return _inheritable(socket.create_server(target, family=family)), family == socket.AF_INET6
 
 
+def _ipv4_listener(host: str, port: int) -> socket.socket:
+    if module := native_stream.extension():
+        return _inheritable(module.service_bind(host, port))
+    return _inheritable(socket.create_server((host, port)))
+
+
 def _inheritable(sock: socket.socket) -> socket.socket:
-    sock.set_inheritable(True)
-    return sock
+    try:
+        sock.set_inheritable(True)
+        return sock
+    except OSError:
+        sock.close()
+        raise
 
 
 def _unmapped(pair):

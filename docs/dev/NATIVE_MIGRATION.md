@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:6659161d8ff9 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:f16617c62c97 -->
 
 # Peach Native migration matrix
 
@@ -48,7 +48,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 6 | `backup` | Upgrade, back up and restore the existing ledger | 3 / 0 | diag | Original UI verified |
 | 6 | `auth` | Complete setup and enforce library access | 16 / 3 | backup | Original UI verified |
 | 6 | `pages` | Serve the existing pages and assets | 0 / 161 | auth | Original UI verified |
-| 6 | `service` | Host settings, network and health endpoints | 11 / 5 | pages | Pending analysis |
+| 6 | `service` | Host settings, network and health endpoints | 11 / 5 | pages | Original UI verified |
 | 6 | `scheduler` | Resume scheduled jobs and file discovery | — | service | Pending analysis |
 | 6 | `cli` | Preserve CLI and maintenance commands | — | scheduler | Pending analysis |
 | 6 | `desktop` | Start, update and quit from the Windows tray | 11 / 2 | cli | Pending analysis |
@@ -433,3 +433,9 @@ Rust selects setup and login modes, session lifetimes, session actions, device o
 The old configuration link opens library settings and refresh keeps the same page. Signed-out users follow the original login redirect and the login page loads its public entry assets. Fixed names use version checks. Hashed app chunks are cached privately. Explicitly declining gzip takes precedence over the wildcard and the outer compression middleware.
 
 Rust assembles the main page and entity context and selects redirect targets, editor access, bundle names, encodings and cache rules. Python retains authentication, route registration, entity reads, file delivery and the compression cache. The same service mounts vendor files. `test_native_pages` replays 161 entries against two temporary apps and checks redirects and reloads in the original browser UI. Restore the service and extension together with their matching assets to roll back.
+
+## Starting the service and saving network settings
+
+The original service uses one listening socket and releases the port after assembly failures, startup failures and normal shutdown. Readiness checks avoid the ledger during migration. First setup remains available in containers. Settings can save a separate connection choice for website search. Invalid choices leave the previous configuration in place.
+
+Rust binds IPv4 endpoints and hands the socket to the existing server. It evaluates readiness, migration access, read-only dispatch, sidebar ordering and connection modes. Python keeps dual-stack and hostname support, ASGI, TLS, authentication, proxy addresses, credentials and transactions. `test_native_service` compares requests on temporary ledgers, checks port contention and startup failures, and verifies saved settings on the original page after restarting on the same loopback port. Roll back the service and extension together. Network settings and profile preferences remain usable.

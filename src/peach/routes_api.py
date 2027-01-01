@@ -900,15 +900,29 @@ def api_get(request: Request, route: str, args: dict[str, str] = Depends(require
     return _api_get(request, route, args)
 
 
-def _api_get(request: Request, route: str, args: dict[str, str]):
-    if f"/api/{route}" in LOCAL_ONLY_ROUTES:
-        request.app.state.local_only(request)
+def _dispatch_policy(request: Request, path: str, *, write: bool) -> tuple[bool, bool]:
     state = request.app.state
-    sync = state.sync
+    read_only = state.sync is not None and bool(state.sync.read_only)
+    local = path in LOCAL_ONLY_ROUTES
+    query = path in web_contract.READ_ONLY_POST_ROUTES
+    if module := native_stream.extension():
+        local, blocked, mirror = module.service_route(path, write, local, read_only, query)
+    else:
+        blocked = write and read_only and not query
+        mirror = not write and read_only and path == "/api/review"
+    if local:
+        state.local_only(request)
+    return blocked, mirror
+
+
+def _api_get(request: Request, route: str, args: dict[str, str]):
+    path = f"/api/{route}"
+    _, mirror = _dispatch_policy(request, path, write=False)
+    state = request.app.state
     try:
         payload = web_contract.dispatch_api_get(
-            state.web_contract, f"/api/{route}", args)
-        if route == "review" and sync is not None and sync.read_only:
+            state.web_contract, path, args)
+        if mirror:
             payload = state.review_mirror.resolve(payload)
     except TaskRunConflict as exc:
         return _conflict(exc)
@@ -953,10 +967,8 @@ def api_post(
 def _api_post(request: Request, route: str, body: dict[str, Any]):
     sync = request.app.state.sync
     route_path = f"/api/{route}"
-    if route_path in LOCAL_ONLY_ROUTES:
-        request.app.state.local_only(request)
-    if (sync is not None and sync.read_only
-            and route_path not in web_contract.READ_ONLY_POST_ROUTES):
+    blocked, _ = _dispatch_policy(request, route_path, write=True)
+    if blocked:
         # 非写入端或冲突状态都只读；继续写只会产生无法自动合并的分叉。
         # 但只读的 POST 要放行：它们用 POST 只是因为要带请求体，并不碰账本。
         # `detail` 是诊断信息，`message` 是给用户的可读解释与恢复方式。

@@ -13,6 +13,7 @@ const hls = action === 'hls' || action === 'hls-buffered';
 const secondSegment = Promise.withResolvers<void>();
 const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'ai-assistant' ? '/settings/ai'
+  : action.startsWith('service-') ? '/settings/network#peachProxy'
   : action.startsWith('post-') ? '/posts/1'
   : (action === 'download-account' || action === 'browser-link') ? '/settings/downloads'
   : action === 'download-landing' ? '/jav?tab=wants'
@@ -141,6 +142,25 @@ try {
     assert.equal((await response.json()).saved, true);
   } else if (action === 'review-later' || action === 'review-approve') {
     await reviewCreator();
+  } else if (action.startsWith('service-')) {
+    const origin = new URL(page.url()).origin;
+    const health = await page.request.get(origin + '/healthz?ready=1');
+    assert.equal(typeof (await health.json()).ready, 'boolean');
+    const form = page.getByRole('form', { name: 'Peach 代理', exact: true });
+    const website = form.getByRole('button', { name: /Peach 官网搜索/ });
+    await website.waitFor();
+    if (action === 'service-save') {
+      await website.click();
+      await page.getByRole('option', { name: '沿用 Peach 代理' }).click();
+      const saved = page.waitForResponse(r => r.url() === origin + '/api/configuration/peach-proxy'
+        && r.request().method() === 'POST');
+      await form.locator('button[type=submit]').click();
+      const response = await saved;
+      assert.equal(response.status(), 200);
+      assert.equal((await response.json()).website_mode, 'peach');
+    }
+    assert.match(await website.innerText(), /沿用 Peach 代理/);
+    await form.screenshot({ path: join(artifacts, action + '.png') });
   } else if (action === 'share-preview') {
     await sharePreview();
   } else if (action === 'resource-clean') {
