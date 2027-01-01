@@ -278,6 +278,10 @@ def install_account_controls(_port):
     pik.account = summary
 
 
+def install_backups(_port):
+    trace_native("backup_plan", "backup_retention", "backup_history", "backup_name")
+
+
 def install_diagnostics(_port):
     from peach import diagnostic_exports, error_reporting, routes_feedback
 

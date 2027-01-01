@@ -2,6 +2,7 @@
 mod account;
 mod ai;
 mod avatarpick;
+mod backup;
 mod bindings;
 mod browser;
 mod catalog;
@@ -391,6 +392,16 @@ mod _peach_native {
     use super::avatarpick::avatar_replace;
     #[pymodule_export]
     use super::avatarpick::avatar_square;
+    #[pymodule_export]
+    use super::backup::backup_history;
+    #[pymodule_export]
+    use super::backup::backup_name;
+    #[pymodule_export]
+    use super::backup::backup_plan;
+    #[pymodule_export]
+    use super::backup::backup_recovery;
+    #[pymodule_export]
+    use super::backup::backup_retention;
     #[pymodule_export]
     use super::bindings::creator_alias;
     #[pymodule_export]

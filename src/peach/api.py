@@ -408,6 +408,7 @@ def _start_ledger_services(settings: PeachSettings, contract, services, migratio
         ledger_backups.recover(settings.db_path)
     except Exception:
         LOGGER.exception('Could not process the ledger restore marker')
+        return False
     status = inspect_database(settings.db_path, known_corruption=contract.database.corrupted)
     repairs = getattr(contract, 'upgrade_repairs', None)
     if status['schema'] == 'pending' and repairs is not None and repairs.available:
