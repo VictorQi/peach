@@ -15,7 +15,7 @@ from collections import OrderedDict
 import threading
 import time
 from urllib.parse import urlsplit
-from . import access, distribution, interface_text, tunnel
+from . import access, distribution, interface_text, native_stream, tunnel
 from .user_messages import message_fields
 from .web_entry import page_shell
 from .web_local_access import local_client
@@ -355,11 +355,16 @@ def login_mode(request: Request) -> str:
     （`setup`），来源须过 `local_client`：本机或私有网络、不带代理转发头。来源不满足的是
     `denied`，只能用口令登录（ADR-0149）。
     """
-    if access.load(request.app.state.settings.access_path)["mode"] != "legacy":
+    legacy = access.load(request.app.state.settings.access_path)["mode"] == "legacy"
+    docker = legacy and distribution.docker()
+    local = docker and local_client(request)
+    if module := native_stream.extension():
+        return module.access_login(legacy, docker, local)
+    if not legacy:
         return "password"
-    if not distribution.docker():
+    if not docker:
         return "legacy"
-    return "setup" if local_client(request) else "denied"
+    return "setup" if local else "denied"
 
 
 def login_html(next_path: str, *, mode: str = "password", invalid: bool = False, error: str = "",

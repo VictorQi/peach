@@ -448,24 +448,28 @@ def _setup_guard(request: Request, *, submit: bool) -> None:
     收本机与私有网络、不带代理转发头的来源（ADR-0149），403 正文带 `docker` 让页面说清楚去哪里打开。
     提交再按 `origin_allowed` 看来源：从别的页面发来的表单不收，隧道地址在首启时不算本机。
     """
-    settings = request.app.state.settings
-    if settings.configured:
-        raise HTTPException(status_code=404, detail="not found")
-    if distribution.docker():
-        if not local_client(request):
-            raise HTTPException(status_code=403, detail={**message_fields(FIRST_ACCESS_DENIED_CODE),
-                                                         "docker": True})
-        if submit and not origin_allowed(request, guard="setup", tunnels=False):
-            raise HTTPException(status_code=403, detail=message_fields("api.pages.submitFromSetup"))
-        return
+    configured = request.app.state.settings.configured
+    docker = not configured and distribution.docker()
     host = request.client.host if request.client else ""
-    if host == "localhost" or not listening.is_loopback(host):
+    local = not configured and (local_client(request) if docker else host != "localhost" and listening.is_loopback(host))
+    host_allowed = docker or not local or not distribution.standalone() or listening.is_loopback(request.url.hostname or "")
+    if module := native_stream.extension():
+        decision = module.access_setup(configured, docker, local, host_allowed)
+    elif configured:
+        decision = "configured"
+    elif not local:
+        decision = "private" if docker else "loopback"
+    else:
+        decision = "allow" if host_allowed else "host"
+    if decision == "configured":
+        raise HTTPException(status_code=404, detail="not found")
+    if decision == "private":
+        raise HTTPException(status_code=403, detail={**message_fields(FIRST_ACCESS_DENIED_CODE), "docker": True})
+    if decision == "loopback":
         raise HTTPException(status_code=403, detail="setup is loopback-only")
-    if distribution.standalone() and not listening.is_loopback(request.url.hostname or ""):
+    if decision != "allow":
         raise HTTPException(status_code=403, detail=message_fields("api.pages.openSetupLocally"))
-    if not submit:
-        return
-    if not origin_allowed(request, guard="setup", tunnels=False):
+    if submit and not origin_allowed(request, guard="setup", tunnels=False):
         raise HTTPException(status_code=403, detail=message_fields("api.pages.submitFromSetup"))
 
 
@@ -666,8 +670,7 @@ def _setup_library_sharing_choice(body: dict, errors: dict) -> bool:
 
     sharing = body["library_sharing"]
     if (isinstance(sharing, dict) and sharing.get("consent") is True
-            and type(sharing.get("consent_schema")) is int
-            and sharing["consent_schema"] == library_sharing.CONSENT_SCHEMA):
+            and library_sharing.valid_consent_version(sharing, stored=False)):
         return True
     errors["library_sharing"] = UserValueError("api.pages.librarySharingReview")
     return False

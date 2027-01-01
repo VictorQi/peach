@@ -20,6 +20,7 @@ import time
 from filelock import FileLock
 from itsdangerous import BadData, URLSafeSerializer
 
+from . import native_stream
 from .fsutil import atomic_write_text
 from .user_messages import UserValueError
 
@@ -113,9 +114,14 @@ def digest(value: str) -> str:
 def issue(policy: dict, days: int, sessions: Sessions | None = None, *,
           device: str = "", network: str = "", remote: bool = False, password_login: bool = False) -> tuple[str, int | None]:
     """签发令牌并登记这台设备；记录写不进去时抛 OSError，不发一个校验不过的令牌。"""
-    if type(days) is not int or not 0 <= days <= 365:
+    if type(days) is not int or not 0 <= days <= 0xffffffff:
         raise UserValueError("errors.access.invalidRememberDays")
-    seconds = days * 86400 if days else 43200
+    if module := native_stream.extension():
+        seconds = module.access_lifetime(days)
+    else:
+        seconds = (days * 86400 if days else 43200) if days <= 365 else None
+    if seconds is None:
+        raise UserValueError("errors.access.invalidRememberDays")
     expires = int(time.time()) + seconds
     # 随机 `id` 让同一秒、同一时长的两次登录也各得一个令牌，记录里才是两行。
     value = _signer(policy).dumps({"revision": policy["revision"], "expires": expires,
@@ -202,6 +208,18 @@ def _empty(revision: str) -> dict:
     return {"revision": revision, "sessions": {}, "revoked": {}}
 
 
+def _session_action(legacy: bool, revoked: bool, row: dict | None) -> str:
+    now = time.time()
+    record = (row["expires"] > now, now - row["last_seen"] >= ACTIVITY_INTERVAL) if row is not None else None
+    if module := native_stream.extension():
+        return module.access_session(legacy, revoked, record)
+    if revoked or (record is not None and not record[0]):
+        return "deny"
+    if record is None:
+        return "register" if legacy else "deny"
+    return "touch" if record[1] else "keep"
+
+
 class Sessions:
     """访问策略旁的设备记录。
 
@@ -229,7 +247,8 @@ class Sessions:
                 raise ValueError("invalid sessions")
             data["sessions"] = {key: row for key, row in data["sessions"].items()
                                 if isinstance(row, dict) and _FIELDS <= row.keys()
-                                and all(type(row[field]) is int for field in ("created_at", "last_seen", "expires"))}
+                                and all(type(row[field]) is int and -(1 << 63) <= row[field] < 1 << 63
+                                        for field in ("created_at", "last_seen", "expires"))}
             data["revoked"] = {key: expires for key, expires in data["revoked"].items() if type(expires) is int}
         except (OSError, ValueError, AttributeError):
             # 读不出来就当作没有记录：新令牌一律不认，宁可重新登录也不放过已撤销的设备。
@@ -277,56 +296,71 @@ class Sessions:
         data = self._read()
         current = data["revision"] == revision
         row = data["sessions"].get(key) if current else None
-        if row is None:
-            if not legacy or (current and key in data["revoked"]):
-                return False
-
+        action = _session_action(legacy, current and key in data["revoked"], row)
+        if action == "deny":
+            return False
+        if action == "register":
             def register(data, now):
                 if key in data["revoked"]:
                     return False
                 data["sessions"].setdefault(key, self._row(now, expires, device, network, remote, legacy=True))
             # 补登失败照旧放行：它在升级前本来就有效，下一个请求会再试着登记。
             try:
-                self._update(revision, register, authoritative=False, timeout=0)
+                return self._update(revision, register, authoritative=False, timeout=0)
             except OSError:
-                pass
-            return True
-        if time.time() - row["last_seen"] >= ACTIVITY_INTERVAL:
+                return True
+        if action == "touch":
             def touch(data, now):
                 if key not in data["sessions"]:
                     return False
                 data["sessions"][key].update(last_seen=int(now), device=device or data["sessions"][key]["device"],
                                              network=network, remote=remote)
             try:
-                self._update(revision, touch, authoritative=False, timeout=0)
+                return self._update(revision, touch, authoritative=False, timeout=0)
             except OSError:
                 pass
-        return True
+        return action in {"keep", "touch"}
 
     def rows(self, revision: str, current: str = "") -> list[dict]:
         data = self._read()
         if data["revision"] != revision:
             return []
         now = time.time()
-        rows = [{"id": row["id"], "device": _current_device(row["device"]), "network": row["network"], "remote": row["remote"],
+        entries = list(data["sessions"].items())
+        if module := native_stream.extension():
+            indices = module.access_sessions([(row["expires"] > now, key == current, row["last_seen"])
+                                              for key, row in entries])
+            visible = (entries[i] for i in indices)
+        else:
+            visible = sorted((pair for pair in entries if pair[1]["expires"] > now),
+                             key=lambda pair: (pair[0] != current, -pair[1]["last_seen"]))
+        return [{"id": row["id"], "device": _current_device(row["device"]), "network": row["network"], "remote": row["remote"],
                  "created_at": row["created_at"], "last_seen": row["last_seen"], "expires": row["expires"],
                  "legacy": row["legacy"], "current": key == current}
-                for key, row in data["sessions"].items() if row["expires"] > now]
-        return sorted(rows, key=lambda row: (not row["current"], -row["last_seen"]))
+                for key, row in visible]
 
-    def revoke(self, revision: str, *, session_id: str = "", keep: str = "") -> int:
+    def revoke(self, revision: str, *, session_id: str | None = None, keep: str = "") -> int:
         """撤销一行（`session_id`）或除 `keep` 以外的全部；返回撤销了几台。"""
-        if session_id and not _ID.fullmatch(session_id):
+        if session_id is not None and not _ID.fullmatch(session_id):
             return 0
         removed = []
 
         def change(data, now):
-            for key, row in list(data["sessions"].items()):
-                if (row["id"] == session_id) if session_id else key != keep:
-                    del data["sessions"][key]
-                    removed.append(key)
-                    if row["legacy"]:
-                        data["revoked"][key] = row["expires"]
+            entries = list(data["sessions"].items())
+            others = session_id is None
+            matches = [(key == keep, row["id"] == session_id) for key, row in entries]
+            if module := native_stream.extension():
+                indices = module.access_revoke(others, matches)
+            else:
+                indices = [i for i, (current, match) in enumerate(matches) if not current and (others or match)]
+                if not others and len(indices) != 1:
+                    return False
+            for index in indices:
+                key, row = entries[index]
+                del data["sessions"][key]
+                removed.append(key)
+                if row["legacy"]:
+                    data["revoked"][key] = row["expires"]
             return bool(removed)
         self._update(revision, change, authoritative=False)
         return len(removed)
