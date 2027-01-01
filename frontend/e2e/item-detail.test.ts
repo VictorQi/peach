@@ -960,6 +960,7 @@ describe('作品详情岛', () => {
       await pathIs(page, path);
       assert.deepEqual(await ids(page, '#stage [data-queue-row]', 'data-queue-row'), [14, 11, 15, 16]);
       assert.deepEqual(writes().map(({ body }) => body.asset_ids), [[14, 11, 15, 16]]);
+      await trigger.and(page.locator(':focus')).waitFor({ timeout: 5000 });
       assert.deepEqual(await stageKept(page), { same: true, skeleton: false, focused: true });
       assert.equal(await current(page), '11');
     } finally {

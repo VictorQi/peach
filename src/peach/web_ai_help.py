@@ -180,7 +180,7 @@ def _website_sources(state, query: str, *, topic: str | None, language: str) -> 
 
 
 def search(state, body: dict, *, allow_oauth, on_usage, prompt_language: str,
-           public_topic_only=False, classify_topic=True, observed=None, oauth_only=False) -> dict:
+           public_topic_only=False, classify_topic=True, observed=None, oauth_only=False, cancelled=None) -> dict:
     query, attachment, attached = _help_input(body, observed)
     summarize = attached or body.get("summarize") is True
     search_query, topic, evidence = _search_context(body, query, prompt_language, attached=attached,
@@ -190,7 +190,7 @@ def search(state, body: dict, *, allow_oauth, on_usage, prompt_language: str,
     def request_model():
         return web_ai_library.task_request(
             state, "search", allow_oauth=allow_oauth, oauth_only=oauth_only, selection=body.get("connection"),
-            on_usage=on_usage, prompt_scope="system", prompt_language=prompt_language,
+            on_usage=on_usage, prompt_scope="system", prompt_language=prompt_language, cancelled=cancelled,
         )[1]
 
     if attached:
@@ -209,8 +209,11 @@ def search(state, body: dict, *, allow_oauth, on_usage, prompt_language: str,
         try:
             infer = request_model()
             primary_topic = _classified_topic(infer, evidence)
+        except web_ai_library.RequestChanged:
+            raise
         except (UserValueError, InferenceError):
             pass
+    web_ai_library.require_current(cancelled)
     result, fallback, website_error = _help_sources(
         state, search_query, primary_topic, prompt_language, public_topic_only=public_topic_only,
         observation=evidence.get("attachment_observation"),
@@ -325,6 +328,8 @@ def _summarize_reply(infer, request_model, evidence, result, fallback):
                 "Omit links, which Peach adds separately."
             ),
         )
+    except web_ai_library.RequestChanged:
+        raise
     except (InferenceError, UserValueError):
         return {**fallback, "summary_failed": True}
     answer = reply.data.get("answer")

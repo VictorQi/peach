@@ -21,8 +21,10 @@ import secrets
 import sqlite3
 import subprocess
 import uuid
+from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
+from threading import Event
 from typing import Any
 from urllib.parse import unquote
 
@@ -33,7 +35,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from . import web_ai_custom_tasks, web_ai_library, ai_openai_oauth, ai_prompts, web_ai_search, ai_usage, interface_text, push_discovery, web_contract, web_tasks
-from . import chatgpt_transfer, distribution, web_ai_attachment, web_ai_help
+from . import chatgpt_transfer, distribution, native_stream, web_ai_attachment, web_ai_help
 from .field_owners import RevisionConflict
 from .folder_rules import FolderRuleConflict
 from .interaction import reveal_path
@@ -62,16 +64,22 @@ def provider_health(request: Request, args: dict[str, str] = Depends(require_aut
 def _ai_access(request: Request, *, subscription=False, discovery=False) -> bool:
     """Return True when access is limited to the shared ChatGPT subscription."""
     site = request.headers.get("sec-fetch-site", "").lower()
-    if site and site != "same-origin":
-        raise HTTPException(403, message_fields("api.auth.submitFromSettings"))
-    if not private_ai_client(request):
-        raise HTTPException(403, message_fields("api.aiLibrary.privateAccess"))
-    if (site == "same-origin" and host_ai_client(request)) or authenticated_client(request):
-        return False
-    if subscription and open_access(request) and (
-            (discovery and distribution.docker()) or _oauth_client(request)):
-        return True
-    raise HTTPException(403, message_fields("api.aiLibrary.lanSignIn"))
+    origin = not site or site == "same-origin"
+    private = origin and private_ai_client(request)
+    member = private and ((site == "same-origin" and host_ai_client(request)) or authenticated_client(request))
+    shared = private and not member and subscription and open_access(request) and (
+        (discovery and distribution.docker()) or _oauth_client(request))
+    if native := native_stream.extension():
+        grant = native.ai_access(origin, private, bool(member), bool(shared))
+    elif not origin:
+        grant = "api.auth.submitFromSettings"
+    elif not private:
+        grant = "api.aiLibrary.privateAccess"
+    else:
+        grant = "member" if member else "subscription" if shared else "api.aiLibrary.lanSignIn"
+    if grant not in ("member", "subscription"):
+        raise HTTPException(403, message_fields(grant))
+    return grant == "subscription"
 
 
 def _ai_admin(request: Request):
@@ -199,6 +207,29 @@ async def _read_ai_attachment_payload(request: Request) -> dict:
     return payload
 
 
+async def _ai_worker(request: Request, task, *args, **kwargs):
+    """请求体已读完。断开时阻止下一次外发并丢弃在途结果，回收本请求的监听。"""
+    stopped = Event()
+
+    async def watch():
+        while True:
+            event = await request.receive()
+            if event["type"] == "http.disconnect":
+                stopped.set()
+                return
+
+    listener = asyncio.create_task(watch())
+    try:
+        result = await run_in_threadpool(task, *args, cancelled=stopped.is_set, **kwargs)
+        web_ai_library.require_current(stopped.is_set)
+        return result
+    finally:
+        stopped.set()
+        listener.cancel()
+        with suppress(asyncio.CancelledError):
+            await listener
+
+
 async def _run_ai_attachment_task(request: Request, task, *, assistant_usage=False):
     shared_only = _ai_access(request, subscription=True)
     usage = None
@@ -220,8 +251,8 @@ async def _run_ai_attachment_task(request: Request, task, *, assistant_usage=Fal
     try:
         payload = await _read_ai_attachment_payload(request)
         aggregate = assistant_usage and payload.get("assistant") is True
-        result = await run_in_threadpool(
-            task, request.app.state, payload, allow_oauth=_oauth_client(request), on_usage=receive_usage,
+        result = await _ai_worker(
+            request, task, request.app.state, payload, allow_oauth=_oauth_client(request), on_usage=receive_usage,
             **({"oauth_only": True} if shared_only else {}),
             prompt_language=_ai_language(request, payload.get("prompt_language")),
         )
@@ -272,8 +303,8 @@ async def ai_help_search(request: Request, _args=Depends(require_auth)):
 
     try:
         payload = await _read_ai_attachment_payload(request)
-        result = await run_in_threadpool(
-            web_ai_help.search,
+        result = await _ai_worker(
+            request, web_ai_help.search,
             request.app.state, payload, allow_oauth=_oauth_client(request), on_usage=receive_usage,
             **({"oauth_only": True} if shared_only else {}),
             prompt_language=_ai_language(request, payload.get("prompt_language")),
@@ -417,14 +448,17 @@ def ai_asset_detail(request: Request, asset_id: int, _args=Depends(require_auth)
 
 
 @router.post("/api/ai-library/assets/{asset_id}")
-def ai_asset_suggest(request: Request, asset_id: int, body: dict = Body(...), _args=Depends(require_auth)):
+async def ai_asset_suggest(request: Request, asset_id: int, body: dict = Body(...), _args=Depends(require_auth)):
     shared_only = _ai_access(request, subscription=True)
     allow_oauth = _oauth_client(request)
     if body.get("provider") == "openai-oauth" and not allow_oauth:
         raise HTTPException(403, message_fields("api.configuration.openOnHost"))
     try:
-        return web_ai_library.suggest(request.app.state, asset_id, body, allow_oauth=allow_oauth, oauth_only=shared_only,
-                                  prompt_language=_ai_language(request, body.get("prompt_language")))
+        return await _ai_worker(
+            request, web_ai_library.suggest, request.app.state, asset_id, body,
+            allow_oauth=allow_oauth, oauth_only=shared_only,
+            prompt_language=_ai_language(request, body.get("prompt_language")),
+        )
     except UserFacingError as exc:
         return JSONResponse(error_fields(exc), status_code=response_status(exc))
 

@@ -48,11 +48,11 @@ describe('横向导航提示', () => {
       await row.waitFor();
       await settle(opened.page);
       await scrollPositions(row);
-      await opened.page.setViewportSize({ width: 1280, height: 844 });
-      await opened.page.waitForFunction(() => {
-        const node = document.querySelector('[role="tablist"][aria-label="复核分类"]');
-        return node?.getAttribute('aria-orientation') === 'vertical';
-      });
+      const switchToDesktop = async () => {
+        await opened.page.setViewportSize({ width: 1280, height: 844 });
+        await row.and(opened.page.locator('[aria-orientation="vertical"]')).waitFor();
+      };
+      await switchToDesktop();
       assert.equal(await row.evaluate(node => getComputedStyle(node).maskImage), 'none');
       await opened.page.setViewportSize({ width: 390, height: 844 });
       await row.evaluate(node => { node.scrollLeft = 0 });
@@ -71,7 +71,7 @@ describe('横向导航提示', () => {
       assert.equal(await tabs.last().getAttribute('aria-selected'), 'true');
       await opened.page.keyboard.press('ArrowLeft');
       assert.equal(await tabs.nth(-2).getAttribute('aria-selected'), 'true');
-      await opened.page.setViewportSize({ width: 1280, height: 844 });
+      await switchToDesktop();
       await tabs.nth(-2).focus();
       await opened.page.keyboard.press('ArrowRight');
       assert.equal(await tabs.nth(-2).getAttribute('aria-selected'), 'true');

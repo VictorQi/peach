@@ -165,34 +165,43 @@ class OfflineProxy:
         self.url = f"http://127.0.0.1:{self.listener.getsockname()[1]}"
         self.requests: list[str] = []
         self.log = None
+        self.stopping = threading.Event()
         self.thread = threading.Thread(target=self._serve, name="e2e-offline-proxy", daemon=True)
         self.thread.start()
 
     def _serve(self):
-        while True:
-            try:
-                connection, _ = self.listener.accept()
-            except OSError:
-                return
-            with connection:
-                connection.settimeout(2)
+        # 让监听线程自行退出 accept 再关闭套接字，不依赖另一线程的 close 唤醒它。
+        with self.listener:
+            self.listener.settimeout(0.1)
+            while not self.stopping.is_set():
                 try:
-                    line = connection.recv(4096).split(b"\r\n", 1)[0].decode("latin-1")
-                    if line in CONNECTIVITY_ANSWERS:
-                        body = CONNECTIVITY_ANSWERS[line]
-                        connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n"
-                                           b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
-                        continue
-                except OSError:
-                    line = ""
-                self.requests.append(line or "（空请求）")
-                if self.log is not None:
-                    self.log.write(f"{OFFLINE_MARK} proxy {line}\n")
-                    self.log.flush()
+                    connection, _ = self.listener.accept()
+                except TimeoutError:
+                    continue
+                with connection:
+                    self._answer(connection)
+
+    def _answer(self, connection):
+        connection.settimeout(2)
+        try:
+            line = connection.recv(4096).split(b"\r\n", 1)[0].decode("latin-1")
+            if line in CONNECTIVITY_ANSWERS:
+                body = CONNECTIVITY_ANSWERS[line]
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+                                   b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
+                return
+        except OSError:
+            line = ""
+        self.requests.append(line or "（空请求）")
+        if self.log is not None:
+            self.log.write(f"{OFFLINE_MARK} proxy {line}\n")
+            self.log.flush()
 
     def close(self):
-        self.listener.close()
+        self.stopping.set()
         self.thread.join(timeout=5)
+        if self.thread.is_alive():
+            raise TimeoutError("断网代理未按时退出")
 
 
 def offline_environment(root: Path, proxy: OfflineProxy, **extra: str) -> dict[str, str]:
@@ -734,6 +743,38 @@ class SetupE2ETests(unittest.TestCase):
 
 class OfflineEnvironmentTests(unittest.TestCase):
     """e2e 服务的断网：直连、环境代理与 libcurl 的外网请求都当场失败并留下记录；回环与联网探测照常。"""
+
+    def test_closing_idle_proxy_releases_accept_before_closing_listener(self):
+        accepting = threading.Event()
+        interrupted = []
+
+        class Listener(socket.socket):
+            def accept(self):
+                accepting.set()
+                try:
+                    return super().accept()
+                finally:
+                    accepting.clear()
+
+            def close(self):
+                if accepting.is_set():
+                    interrupted.append(True)
+                super().close()
+
+        with Listener() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            with mock.patch.object(socket, "create_server", return_value=listener):
+                proxy = OfflineProxy()
+            try:
+                self.assertTrue(accepting.wait(5))
+            finally:
+                proxy.close()
+            proxy.close()
+            self.assertEqual(interrupted, [])
+            self.assertFalse(proxy.thread.is_alive())
+            self.assertEqual(listener.fileno(), -1)
+            self.assertEqual(proxy.requests, [])
 
     PROBE = (
         "import socket, sys, time\n"

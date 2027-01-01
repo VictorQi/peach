@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from itsdangerous import BadData, URLSafeTimedSerializer
 from PIL import Image, ImageOps
 
-from . import (ai_connections, ai_credentials, ai_openai_oauth, ai_prompts, web_ai_timeline, ai_usage, catalog_rules, cover_artwork, genre_decisions,
+from . import (ai_connections, ai_credentials, ai_openai_oauth, ai_prompts, web_ai_timeline, ai_usage, native_stream, catalog_rules, cover_artwork, genre_decisions,
                genre_taxonomy, sample_images, web_catalog)
 from .ai_inference import (
     PROVIDERS, InferenceError, effort_choices, external_effort_choices, infer, list_models, valid_model, verify_model,
@@ -318,8 +318,12 @@ def _cached_sources(contract, code):
     return [payload for _, payload in snapshots]
 
 
-def _digest(record):
-    payload = json.dumps([record["title"], record["summary"]], ensure_ascii=False)
+def _digest(record, task="translate"):
+    # 外部来源会独立刷新。标签审核须覆盖全部原文，已保存的翻译仍只依赖标题、简介。
+    fields = [record["title"], record["summary"]]
+    if task == "tags":
+        fields.extend(record["genres"])
+    payload = json.dumps(fields, ensure_ascii=False)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -382,38 +386,67 @@ def _task_selection(selection):
     return provider, model, effort
 
 
+class RequestChanged(UserValueError):
+    """已撤销、已被替换或调用方已经离开的请求不再触发后续步骤。"""
+
+
+def require_current(cancelled, current=True):
+    if not current or (cancelled is not None and cancelled()):
+        raise RequestChanged("api.aiLibrary.changed", status_code=409)
+
+
 def _request_provider(state, store, profile, provider, *, allow_oauth, oauth_only):
     """选定这次请求走的连接：局域网共享的订阅只能用 ChatGPT 授权；未指定时取任务配置，再取默认连接。"""
-    if oauth_only:
-        if provider is not None and provider != "openai-oauth":
+    preferred = profile.get("provider")
+    default = None
+    if not oauth_only and provider is None and not preferred:
+        default = _default_provider(state, store, allow_oauth)
+    if provider is not None and (not isinstance(provider, str) or re.search(r"[\ud800-\udfff]", provider)):
+        if oauth_only:
             raise UserValueError("api.aiLibrary.lanSignIn", status_code=403)
-        return "openai-oauth"
+        raise UserValueError("api.aiLibrary.invalid")
+    if native := native_stream.extension():
+        provider = native.ai_provider(provider, preferred, default, oauth_only)
+    elif oauth_only:
+        provider = "openai-oauth" if provider in (None, "openai-oauth") else None
+    elif provider is None:
+        provider = preferred or default
     if provider is None:
-        provider = profile.get("provider") or _default_provider(state, store, allow_oauth)
-    if provider is None:
+        if oauth_only:
+            raise UserValueError("api.aiLibrary.lanSignIn", status_code=403)
         raise UserValueError("api.aiLibrary.unconfigured")
     if not _known_provider(provider):
         raise UserValueError("api.aiLibrary.invalid")
     return provider
 
 
+def _current_subscription(state, model, revision, *, shared_only):
+    now = ai_openai_oauth.status(state, for_inference=True)
+    return (now["configured"] and now["model"] == model and now.get("connection_revision", "") == revision
+            and (not shared_only or now.get("share_with_lan") is True))
+
+
 def task_request(state, task, provider=None, *, allow_oauth=True, selection=None, on_usage=None, prompt_scope=None,
-                 prompt_language="zh-CN", selection_target=None, oauth_only=False):
+                 prompt_language="zh-CN", selection_target=None, oauth_only=False, cancelled=None):
     if selection is not None:
         provider, model, effort = _task_selection(selection)
     store = ai_credentials.store_for(state)
-    profile = _task_profile(store, task) if task in TASKS else {}
+    use_profile = selection is None and task in TASKS
+    profile_revision = store.revision("task-" + task) if use_profile else None
+    profile = _task_profile(store, task) if use_profile else {}
     provider = _request_provider(state, store, profile, provider, allow_oauth=allow_oauth, oauth_only=oauth_only)
     oauth = provider == "openai-oauth"
     effort_protocol = ""
     if oauth:
         if not allow_oauth:
             raise UserValueError("api.configuration.openOnHost", status_code=403)
-        status = ai_openai_oauth.status(state)
+        status = ai_openai_oauth.status(state, for_inference=True)
         if not status["configured"]:
             raise UserValueError("api.aiLibrary.unconfigured")
         connected_model = status["model"]
+        connection_revision = status.get("connection_revision", "")
     else:
+        connection_revision = store.revision(provider)
         connected = store.load(provider)
         if not connected:
             raise UserValueError("api.aiLibrary.unconfigured")
@@ -439,6 +472,16 @@ def task_request(state, task, provider=None, *, allow_oauth=True, selection=None
         raise UserValueError("api.aiLibrary.invalid")
     contract = state.web_contract
 
+    def check_request():
+        require_current(cancelled, state.web_contract is contract)
+        if use_profile and store.revision("task-" + task) != profile_revision:
+            raise RequestChanged("api.aiLibrary.changed", status_code=409)
+        if oauth:
+            current = _current_subscription(state, connected_model, connection_revision, shared_only=oauth_only)
+        else:
+            current = store.revision(provider) == connection_revision
+        require_current(None, current)
+
     def record_usage(served, usage):
         if on_usage is not None:
             on_usage(usage)
@@ -453,17 +496,32 @@ def task_request(state, task, provider=None, *, allow_oauth=True, selection=None
                    "schema": schema, "on_usage": record_usage}
         if image_media_type is not None:
             options["image_media_type"] = image_media_type
-        if oauth:
-            if video_url is not None:
-                raise UserValueError("api.aiLibrary.videoAttachmentUnsupported")
-            return ai_openai_oauth.infer_oauth(state, model=model, require_shared=oauth_only, **options)
         if video_url is not None:
-            if protocol != "openai" or not base:
+            if oauth or protocol != "openai" or not base:
                 raise UserValueError("api.aiLibrary.videoAttachmentUnsupported")
             options["video_url"] = video_url
-        return infer(state.http_transport.client, protocol, model, key, **options, **transport_options)
+        check_request()
+        if oauth:
+            result = ai_openai_oauth.infer_oauth(state, model=model, require_shared=oauth_only,
+                                                 connection_revision=connection_revision, **options)
+        else:
+            result = infer(state.http_transport.client, protocol, model, key, **options, **transport_options)
+        check_request()
+        return result
 
     return provider, request
+
+
+def _review_scope(contract):
+    # 用原有签名工具隔离不同账本，不把磁盘位置写进回执。
+    return f"asset-ai-review:{contract.db_path.resolve()}"
+
+
+def _candidate(contract, review):
+    item, source, _ = _source(contract, review["id"])
+    if item["mutation_revision"] != review["revision"] or _digest(source, review["task"]) != review["source_digest"]:
+        raise UserValueError("api.aiLibrary.changed", status_code=409)
+    return _CANDIDATES.dumps(review, salt=_review_scope(contract))
 
 
 def _suggest_timeline(state, item, source, excluded, asset_id, mode, provider, request):
@@ -481,36 +539,48 @@ def _suggest_timeline(state, item, source, excluded, asset_id, mode, provider, r
     review = {"id": asset_id, "task": "vision", "source_digest": _digest(source), "language": None,
               "image": timeline.source, "provider": provider, "model": served,
               "revision": item["mutation_revision"], "tags": values["tags"]}
-    return {**review, **values, "token": _CANDIDATES.dumps(review)}
+    return {**review, **values, "token": _candidate(contract, review)}
 
 
 def _tag_suggestions(result, task, source, allowed):
-    values, seen = {"tags": []}, set()
     tags = result.data.get("tags")
     if not isinstance(tags, list):
         raise UserValueError("api.aiLibrary.invalid_output", status_code=502)
-    for row in tags[:8]:
-        if not isinstance(row, dict):
-            continue
-        tag, evidence = row.get("tag"), row.get("evidence")
-        if (not isinstance(tag, str) or tag not in allowed or tag in seen
-                or not isinstance(evidence, str) or not 1 <= len(evidence.strip()) <= 240):
-            continue
-        if task == "tags" and not any(evidence in text for text in (source["title"], source["summary"], *source["genres"])):
-            continue
-        values["tags"].append({"tag": tag, "evidence": evidence})
-        seen.add(tag)
-    return values
+    rows = [(row["tag"], row["evidence"]) for row in tags[:8] if isinstance(row, dict)
+            and isinstance(row.get("tag"), str) and isinstance(row.get("evidence"), str)
+            and not re.search(r"[\ud800-\udfff]", row["tag"]) and not re.search(r"[\ud800-\udfff]", row["evidence"])]
+    fields = [source["title"], source["summary"], *source["genres"]] if task == "tags" else None
+    if native := native_stream.extension():
+        selected = native.ai_evidence(rows, allowed, fields)
+    else:
+        selected, seen = [], set()
+        for index, (tag, evidence) in enumerate(rows):
+            if tag not in allowed or tag in seen or not 1 <= len(evidence.strip()) <= 240:
+                continue
+            if fields is not None and not any(evidence in text for text in fields):
+                continue
+            selected.append(index)
+            seen.add(tag)
+    return {"tags": [{"tag": rows[i][0], "evidence": rows[i][1]} for i in selected]}
 
 
-def suggest(state, asset_id, body, *, allow_oauth=True, prompt_language="zh-CN", oauth_only=False):
+def _valid_translation(values, source):
+    if not isinstance(values, dict) or set(values) != {"title", "summary"} or any(
+            not isinstance(value, str) or re.search(r"[\ud800-\udfff]", value) for value in values.values()):
+        return False
+    if native := native_stream.extension():
+        return native.ai_translation(values["title"], values["summary"], bool(source["title"]), bool(source["summary"]))
+    return all(len(v) <= 10000 and bool(v.strip()) == bool(source[k]) for k, v in values.items())
+
+
+def suggest(state, asset_id, body, *, allow_oauth=True, prompt_language="zh-CN", oauth_only=False, cancelled=None):
     task = body.get("task")
     if task not in ASSET_TASKS:
         raise UserValueError("api.aiLibrary.invalid")
     mode = body.get("image")
     prompt_scope = mode if task == "vision" and mode in ("timeline", "official") else task
     provider, request = task_request(state, task, body.get("provider"), allow_oauth=allow_oauth, oauth_only=oauth_only,
-                                     prompt_scope=prompt_scope, prompt_language=prompt_language)
+                                     prompt_scope=prompt_scope, prompt_language=prompt_language, cancelled=cancelled)
     contract = state.web_contract
     item, source, excluded = _source(contract, asset_id)
 
@@ -546,23 +616,21 @@ def suggest(state, asset_id, body, *, allow_oauth=True, prompt_language="zh-CN",
         raise UserValueError("api.aiLibrary." + exc.code, status_code=502) from None
     if task == "translate":
         values = {k: result.data.get(k) if source[k] else "" for k in ("title", "summary")}
-        if any(not isinstance(v, str) or len(v) > 10000 or (source[k] and not v.strip()) for k, v in values.items()):
+        if not _valid_translation(values, source):
             raise UserValueError("api.aiLibrary.invalid_output", status_code=502)
     else:
         values = _tag_suggestions(result, task, source, allowed)
     evidence_image = body.get("image") if task == "vision" else None
-    review = {"id": asset_id, "task": task, "source_digest": _digest(source), "language": language,
+    review = {"id": asset_id, "task": task, "source_digest": _digest(source, task), "language": language,
               "image": evidence_image,
               "provider": provider, "model": result.model, "revision": item["mutation_revision"], **values}
-    return {**review, "token": _CANDIDATES.dumps(review)}
+    return {**review, "token": _candidate(contract, review)}
 
 
 def _save_translation(conn, asset_id, review, source, edited):
     original = {field: review[field] for field in ("title", "summary")}
     values = edited if edited is not None else original
-    if (not isinstance(values, dict) or set(values) != set(original)
-            or any(not isinstance(v, str) or len(v) > 10000
-                   or bool(v.strip()) != bool(source[k]) for k, v in values.items())):
+    if not _valid_translation(values, source):
         raise UserValueError("api.aiLibrary.invalid")
     quality = "human" if values != original else "machine"
     result = conn.execute(
@@ -578,16 +646,35 @@ def _save_translation(conn, asset_id, review, source, edited):
         raise UserValueError("api.aiLibrary.alreadySaved", status_code=409)
 
 
+def _selected_tags(selected, candidates, existing):
+    if not isinstance(selected, list) or any(not isinstance(tag, str) or re.search(r"[\ud800-\udfff]", tag)
+                                             for tag in selected):
+        raise UserValueError("api.aiLibrary.invalid")
+    if native := native_stream.extension():
+        outcome, tags = native.ai_select_tags(selected, set(candidates), existing)
+        if outcome == "ok":
+            return tags
+        if outcome == "changed":
+            raise UserValueError("api.aiLibrary.changed", status_code=409)
+        raise UserValueError("api.aiLibrary.invalid")
+    if not selected or any(tag not in candidates for tag in selected):
+        raise UserValueError("api.aiLibrary.invalid")
+    if any(tag in existing for tag in selected):
+        raise UserValueError("api.aiLibrary.changed", status_code=409)
+    return dict.fromkeys(selected)
+
+
 def approve(contract, asset_id, body):
     token = body.get("token")
     try:
-        review = _CANDIDATES.loads(token, max_age=3600) if isinstance(token, str) and len(token) <= 32000 else {}
+        review = (_CANDIDATES.loads(token, salt=_review_scope(contract), max_age=3600)
+                  if isinstance(token, str) and len(token) <= 32000 else {})
     except BadData:
         review = {}
     if review.get("id") != asset_id:
         raise UserValueError("api.aiLibrary.expired")
     _, source, existing = _source(contract, asset_id)
-    if review["source_digest"] != _digest(source):
+    if review["source_digest"] != _digest(source, review["task"]):
         raise UserValueError("api.aiLibrary.changed", status_code=409)
     with contract.write_transaction() as conn:
         row = conn.execute("SELECT mutation_revision FROM asset WHERE id=? AND disposal IS NULL", (asset_id,)).fetchone()
@@ -597,12 +684,7 @@ def approve(contract, asset_id, body):
             _save_translation(conn, asset_id, review, source, body.get('translation'))
         else:
             selected, candidates = body.get("tags"), {v["tag"]: v for v in review["tags"]}
-            if (not isinstance(selected, list) or not selected
-                    or any(not isinstance(tag, str) or tag not in candidates for tag in selected)):
-                raise UserValueError("api.aiLibrary.invalid")
-            if any(tag in existing for tag in selected):
-                raise UserValueError("api.aiLibrary.changed", status_code=409)
-            for tag in dict.fromkeys(selected):
+            for tag in _selected_tags(selected, candidates, existing):
                 candidate = candidates[tag]
                 web_catalog.write_item_tag(conn, asset_id, "add", tag, ai_review={
                     "provider": review["provider"], "model": review["model"], "task": review["task"],

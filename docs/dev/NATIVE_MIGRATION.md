@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:89661ec18c28 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:4ba1bddf1197 -->
 
 # Peach Native migration matrix
 
@@ -43,7 +43,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `feeds` | Refresh feeds and scheduled discoveries | 11 / 0 | follow | Original UI verified |
 | 5 | `download` | Submit downloads and finish post-processing | 19 / 2 | jav, feeds | Original UI verified |
 | 5 | `browser` | Identify titles from the browser bridge | 4 / 14 | download | Original UI verified |
-| 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Pending analysis |
+| 5 | `ai` | Run configured assistant tasks | 23 / 0 | review | Original UI verified |
 | 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Pending analysis |
 | 6 | `backup` | Upgrade, back up and restore the existing ledger | 3 / 0 | diag | Pending analysis |
 | 6 | `auth` | Complete setup and enforce library access | 16 / 3 | backup | Pending analysis |
@@ -399,3 +399,11 @@ Connect the current browser in download settings. Cancelling confirmation leaves
 Rust validates page addresses and query fields, selects pairing steps from local verification results, and handles queue retention, ordering, deadlines, empty search outcomes and acknowledgments. Python keeps access checks, credentials, site and catalog rules, file publication, network calls and ledger transactions. Performer and title pages accept only their own query fields.
 
 `test_native_browser` and `test_downloads_jav_browser` cover settings, the script, identification, people, subscriptions, wants, queue operations, post-processing, updates and error reports. The original settings page uses the bundled script and isolated storage to cancel, pair, reload, identify and disconnect. No live site or downloader is needed. The previous service and extension can read the same queue and receipts. Disconnected browsers need to pair again.
+
+## Configure the assistant, ask a question and review suggestions
+
+Choose a connection in Settings, verify it and save it. The assistant can then search the library or run a saved task. With the model off, local keyword searches still work and requests with attachments are rejected. Removing the connection, revoking sharing, editing the active task or leaving the page discards late replies and stops further model calls. Reconnecting the same model does not revive old tasks. Routine authorization refreshes preserve active requests. Data already sent cannot be recalled.
+
+Rust checks access, selects a connection, validates attachment type and text size in bytes, and filters model output into search criteria. It also checks translations, verbatim evidence and the entire tag selection. Suggestions belong to one library. Approval checks the asset revision and the source material again before writing. Python handles identity, credentials, image and video processing, model requests, usage records, signing and transactions on the original ledger.
+
+`test_native_ai` compares the 23 routes on two temporary libraries and covers denied access, stale sources, timeouts and disconnects. The original Settings and assistant pages use a local stand-in to verify setup, search, saved tasks and removal. No data goes to a real model or account. To roll back, restore the service and extension together and regenerate pending suggestions. Existing settings and saved translations remain usable.

@@ -5,7 +5,7 @@ import json
 import re
 from datetime import date
 
-from . import web_ai_attachment, web_ai_help, web_ai_library, catalog_rules, entities, javdb_public, web_jav_detail
+from . import native_stream, web_ai_attachment, web_ai_help, web_ai_library, catalog_rules, entities, javdb_public, web_jav_detail
 from .help_guide import GUIDES, HELP_ROUTING, guide_topics
 from .ai_inference import InferenceError
 from .genre_decisions import load_genre_decisions
@@ -68,7 +68,9 @@ _HELP_INTENT = (
 )
 
 
-def _help(state, body, text, topic, *, allow_oauth, on_usage, prompt_language, summarize, observation=None, oauth_only=False):
+def _help(state, body, text, topic, *, allow_oauth, on_usage, prompt_language, summarize, observation=None,
+          oauth_only=False, cancelled=None):
+    web_ai_library.require_current(cancelled)
     topic = topic if isinstance(topic, str) and topic in GUIDES else None
     if not topic and observation:
         topic = next(iter(guide_topics(text, None)), None)
@@ -76,13 +78,13 @@ def _help(state, body, text, topic, *, allow_oauth, on_usage, prompt_language, s
         state, {"query": text, "topic": topic, "summarize": summarize,
                 "previous_help": body.get("previous_help"), "connection": body.get("connection")},
         allow_oauth=allow_oauth, oauth_only=oauth_only, on_usage=on_usage, prompt_language=prompt_language, public_topic_only=True, classify_topic=False,
-        observed=(topic, observation) if observation is not None else None,
+        observed=(topic, observation) if observation is not None else None, cancelled=cancelled,
     )
     return {"filters": {}, "help": result}
 
 
 def _plain(value, size):
-    if not isinstance(value, str) or len(value) > size or re.search(r"[\x00-\x1f\x7f]", value):
+    if not isinstance(value, str) or len(value) > size or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", value):
         return ""
     return value.strip()
 
@@ -97,6 +99,13 @@ def _iso_date(value):
 
 
 def clean(data, scope):
+    if native := native_stream.extension():
+        # 只传白名单中的短字符串。模型附带的结果、对象和其他字段均留在边界外。
+        fields = {key: value for key in _FIELDS
+                  if isinstance(value := data.get(key), str) and len(value) <= 249
+                  and not re.search(r"[\ud800-\udfff]", value)}
+        return dict(native.ai_filters(fields, scope, web_ai_library.TEXT_TAGS, _FACET_OPTIONS["state"],
+                                      _FACET_OPTIONS["translation_missing"], set(_FIELDS["sort"]["enum"])))
     result = {}
     if scope != "external":
         for key in ("q", "performer", "studio"):
@@ -107,7 +116,7 @@ def clean(data, scope):
             if known:
                 result["tag"] = ",".join(known[:5])
         years = _plain(data.get("year"), 249).split(",")
-        if selected := list(dict.fromkeys(year.strip() for year in years if re.fullmatch(r"[1-9]\d{3}", year.strip()))):
+        if selected := list(dict.fromkeys(year.strip() for year in years if re.fullmatch(r"[1-9][0-9]{3}", year.strip()))):
             result["year"] = ",".join(selected)
         for key, allowed in _FACET_OPTIONS.items():
             values = (part.strip() for part in _plain(data.get(key), 48).split(","))
@@ -126,15 +135,22 @@ def clean(data, scope):
     return result
 
 
-def plan(state, body, *, allow_oauth, on_usage=None, prompt_language="zh-CN", oauth_only=False):
+def plan(state, body, *, allow_oauth, on_usage=None, prompt_language="zh-CN", oauth_only=False, cancelled=None):
     text, scope, attachment, attached = _search_input(body)
     assistant = body.get("assistant") is True
-    if assistant and body.get("use_model") is False and not attached:
-        topics = guide_topics(text, None)
+    enabled = body.get("use_model") is not False
+    if native := native_stream.extension():
+        mode = native.ai_search_mode(enabled, attached)
+    else:
+        mode = "model" if enabled else "disabled" if attached else "local"
+    if mode == "disabled":
+        raise UserValueError("api.aiLibrary.unconfigured")
+    if mode == "local":
+        topics = guide_topics(text, None) if assistant else []
         # Without a model, only recognize documented support questions before running a local lookup.
         if topics and _SUPPORT_QUESTION.search(text):
             return _help(state, body, text, topics[0], allow_oauth=allow_oauth, oauth_only=oauth_only, on_usage=on_usage,
-                         prompt_language=prompt_language, summarize=False)
+                         prompt_language=prompt_language, summarize=False, cancelled=cancelled)
         if scope != "library":
             raise UserValueError("api.aiLibrary.unconfigured")
         return {"filters": {"q": text}}
@@ -142,17 +158,17 @@ def plan(state, body, *, allow_oauth, on_usage=None, prompt_language="zh-CN", oa
     previous = clean(previous, scope) if isinstance(previous, dict) else {}
     provider, request = web_ai_library.task_request(state, "search", allow_oauth=allow_oauth, oauth_only=oauth_only,
                                                selection=body.get("connection"), on_usage=on_usage,
-                                               prompt_language=prompt_language)
+                                               prompt_language=prompt_language, cancelled=cancelled)
     if attached:
         result = _plan_attachment(request, provider, text, attachment, previous, scope, assistant=assistant)
         if result.get("help") is not None:
             return _help(state, body, text, result["help"], allow_oauth=allow_oauth, oauth_only=oauth_only, on_usage=on_usage,
-                         prompt_language=prompt_language, summarize=True, observation=result["observation"])
+                         prompt_language=prompt_language, summarize=True, observation=result["observation"], cancelled=cancelled)
         return result
     planned = _plan_text(body, request, provider, text, scope, previous, assistant=assistant)
     if "help_topic" in planned:
         return _help(state, body, text, planned["help_topic"], allow_oauth=allow_oauth, oauth_only=oauth_only,
-                     on_usage=on_usage, prompt_language=prompt_language, summarize=True)
+                     on_usage=on_usage, prompt_language=prompt_language, summarize=True, cancelled=cancelled)
     return planned
 
 

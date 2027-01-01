@@ -29,10 +29,11 @@ def _text(value, limit, *, required=True):
 def _task(store, task_id):
     if not isinstance(task_id, str) or not _ID.fullmatch(task_id):
         raise UserValueError("api.aiLibrary.invalidCustomTask")
+    before = store.revision(task_id)
     result = store.load(task_id)
     if not result:
         raise UserValueError("api.aiLibrary.customTaskMissing", status_code=404)
-    return result.values
+    return result.values, before
 
 
 def list_tasks(state, *, edit=False, allow_oauth=False):
@@ -80,15 +81,21 @@ def configure(state, body, *, allow_oauth):
     return {"id": task_id, **list_tasks(state, edit=True, allow_oauth=allow_oauth)}
 
 
-def run(state, body, *, allow_oauth, on_usage, prompt_language, oauth_only=False):
-    item = _task(_store(state), body.get("id"))
+def run(state, body, *, allow_oauth, on_usage, prompt_language, oauth_only=False, cancelled=None):
+    store, task_id = _store(state), body.get("id")
+    item, revision = _task(store, task_id)
+
+    def stopped():
+        return (cancelled is not None and cancelled()) or store.revision(task_id) != revision
+
     text = _text(body.get("text", ""), 500, required=False)
     attachment = web_ai_attachment.prepare(body)
     payload = {"text": text, **({"attachment_text": attachment.text} if attachment.text is not None else {})}
     selection = {field: item[field] for field in ("provider", "model", "effort")} if item.get("provider") else None
     provider, request = web_ai_library.task_request(
         state, "custom", selection=selection, selection_target=item if selection else None,
-        allow_oauth=allow_oauth, oauth_only=oauth_only, on_usage=on_usage, prompt_scope="system", prompt_language=prompt_language,
+        allow_oauth=allow_oauth, oauth_only=oauth_only, on_usage=on_usage, prompt_scope="system",
+        prompt_language=prompt_language, cancelled=stopped,
     )
     instructions = (
         "Run this user's saved task. Return an object with an answer string. Use the supplied text or attachment. "

@@ -156,6 +156,47 @@ def native_calls(data):
     return (data / "native-calls").read_text(encoding="utf8").splitlines()
 
 
+def install_ai(_port):
+    """替换模型目录、推理和余额上游，原始 HTTP、凭据存储和审核流程在临时服务中运行。"""
+    from peach import ai_usage, web_ai_library as library
+    from peach.ai_inference import InferenceResult
+
+    trace_native("ai_access", "ai_provider", "ai_attachment", "ai_filters")
+
+    def models(_client, protocol, key, **_options):
+        if (protocol, key) != ("deepseek", "offline-fixture-key"):
+            raise AssertionError("unexpected model list request")
+        return [{"id": "deepseek-flash", "label": "Offline model"}]
+
+    def verify(client, protocol, model, key, **options):
+        if model != models(client, protocol, key, **options)[0]["id"]:
+            raise AssertionError("unexpected model")
+        return model
+
+    def infer(client, protocol, model, key, *, text, schema, image, **options):
+        verify(client, protocol, model, key)
+        if image is not None or "attachment_text" in text:
+            raise AssertionError("unexpected media")
+        if "查找示例" in text:
+            data = {"task": "search", "q": "fourthmovie", "items": [{"id": 99}]}
+        elif "sample" in text and "answer" in schema["properties"]:
+            data = {"answer": "离线摘要已生成"}
+        else:
+            raise AssertionError("unexpected inference")
+        with (Path(os.environ["PEACH_DATA_ROOT"]) / "ai-requests").open("a", encoding="utf8") as log:
+            log.write("inference\n")
+        return InferenceResult(model, data)
+
+    def balance(_state, record):
+        if record is None:
+            return {"kind": "unconfigured"}
+        return {"kind": "balance", "balances": [{"currency": "CNY", "amount": "2.00"}]}
+    ai_usage._deepseek_balance = balance
+    library.list_models = models
+    library.verify_model = verify
+    library.infer = infer
+
+
 def install_browser(port):
     from peach import jav_editions, routes_jav_browser
 

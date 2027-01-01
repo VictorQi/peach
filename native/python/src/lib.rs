@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod account;
+mod ai;
 mod avatarpick;
 mod bindings;
 mod browser;
@@ -353,6 +354,22 @@ mod _peach_native {
     use super::CaptionRules;
     #[pymodule_export]
     use super::account::account_action;
+    #[pymodule_export]
+    use super::ai::ai_access;
+    #[pymodule_export]
+    use super::ai::ai_attachment;
+    #[pymodule_export]
+    use super::ai::ai_evidence;
+    #[pymodule_export]
+    use super::ai::ai_filters;
+    #[pymodule_export]
+    use super::ai::ai_provider;
+    #[pymodule_export]
+    use super::ai::ai_search_mode;
+    #[pymodule_export]
+    use super::ai::ai_select_tags;
+    #[pymodule_export]
+    use super::ai::ai_translation;
     #[pymodule_export]
     use super::avatarpick::alias_plan;
     #[pymodule_export]
