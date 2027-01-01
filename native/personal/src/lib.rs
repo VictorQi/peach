@@ -124,9 +124,57 @@ pub const REMEMBER: &str =
 pub const FORGET: &str = "DELETE FROM search_history WHERE query=?";
 pub const SHORTCUTS: &str = "UPDATE profile SET settings_json=?,updated_at=? WHERE id=?";
 
+#[derive(Debug, Eq, PartialEq)]
+pub enum Feedback {
+    Mark(Option<&'static str>),
+    Recycle,
+    Restore,
+    Vanished,
+    Increment,
+    Undo,
+    Rate(Option<i64>),
+    Unchanged,
+}
+
+pub fn feedback(kind: &str, current: Option<&str>, disposal: Option<&str>, value: i64) -> Feedback {
+    match kind {
+        "seen" => Feedback::Mark((current != Some(kind)).then_some("seen")),
+        "dislike" => Feedback::Mark((current != Some(kind)).then_some("dislike")),
+        "dispose" => match disposal {
+            Some("vanished") => Feedback::Vanished,
+            Some("trash") => Feedback::Restore,
+            _ => Feedback::Recycle,
+        },
+        "o" => Feedback::Increment,
+        "o-undo" => Feedback::Undo,
+        "rate" => Feedback::Rate((value > 0).then_some(value.min(100))),
+        _ => Feedback::Unchanged,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn personal_feedback_preserves_toggles_and_normalizes_ratings() {
+        use Feedback::*;
+        assert_eq!(feedback("seen", None, None, 0), Mark(Some("seen")));
+        assert_eq!(feedback("seen", Some("seen"), None, 0), Mark(None));
+        assert_eq!(
+            feedback("dislike", Some("seen"), None, 0),
+            Mark(Some("dislike"))
+        );
+        assert_eq!(feedback("dispose", None, Some("vanished"), 0), Vanished);
+        assert_eq!(feedback("dispose", None, Some("trash"), 0), Restore);
+        assert_eq!(feedback("dispose", None, None, 0), Recycle);
+        assert_eq!(feedback("o", None, None, 0), Increment);
+        assert_eq!(feedback("o-undo", None, None, 0), Undo);
+        assert_eq!(feedback("unexpected", None, None, 0), Unchanged);
+        for value in -300..=300 {
+            let expected = (value > 0).then(|| value.min(100));
+            assert_eq!(feedback("rate", None, None, value), Rate(expected));
+        }
+    }
     #[test]
     fn a_gap_never_lets_an_addition_reuse_an_occupied_rank() {
         let old = [(2, 0), (5, 2), (9, i64::MAX)];

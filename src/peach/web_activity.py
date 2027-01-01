@@ -91,7 +91,13 @@ def w_feedback(contract: ActivityContract, body):
     aid = int(body["id"])
     kind = body.get("kind")
     with contract.write_transaction() as connection:
-        if kind in ("dislike", "seen"):
+        if module := native_stream.extension():
+            value = int(body.get("value", 0)) if kind == "rate" else 0
+            # Python 整数可超过 SQLite 有符号整数范围，超出时仍按原有评分上限处理。
+            if not -(2**63) <= value < 2**63:
+                value = 100 if value > 0 else 0
+            module.write_feedback(connection, aid, kind if isinstance(kind, str) else "", time.time(), value, being_purged)
+        elif kind in ("dislike", "seen"):
             current = connection.execute(
                 "SELECT feedback FROM asset WHERE id=?", (aid,),
             ).fetchone()["feedback"]

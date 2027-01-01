@@ -38,6 +38,7 @@ def _access_log(line: str) -> str:
         return error_reporting.redact(line)
     prefix, target, suffix = match.groups()
     path = target.split('?', 1)[0].split('#', 1)[0]
+    path = re.sub(r'^/api/diagnostics/exports/[a-f0-9]{32}(?=/|$)', '/api/diagnostics/exports/{identity}', path)
     route = path if MEDIA_ROUTE.fullmatch(path) or re.fullmatch(r'/api/[a-zA-Z0-9_/{}/:-]{1,180}', path) or path == '/healthz' else '<path>'
     return error_reporting.redact(prefix) + route + error_reporting.redact(suffix)
 
@@ -382,7 +383,8 @@ def bundle_to(destination, *, report: dict | None = None, config=None, browser: 
             pass
     facts.update(_shared_report_fields(report))
     entries = []
-    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    from .scraping_diagnostics import bounded_archive
+    with bounded_archive(destination, cancelled) as archive:
         for index, directory in enumerate(dict.fromkeys(directories)):
             if cancelled():
                 from .scraping_diagnostics import ExportCancelled

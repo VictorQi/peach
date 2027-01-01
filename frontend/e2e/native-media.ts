@@ -32,6 +32,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'review-later' ? '/review?category=creator_tags'
   : action === 'review-approve' ? '/review?category=creator_tags&queue=later'
   : action === 'share-preview' ? '/performers/73'
+  : action === 'diagnostic-export' ? '/settings/diagnostics'
   : action === 'resource-clean' ? '/data-cleanup/resource-sync'
   : action === 'work-resources' ? '/works/259LUXU-891'
   : (action === 'jav-work' || action === 'work-clip') ? '/works/259LUXU-891'
@@ -129,6 +130,8 @@ try {
     await verifyClip();
   } else if (action === 'work-resources') {
     await verifyResources();
+  } else if (action === 'diagnostic-export') {
+    await verifyDiagnostics();
   } else if (action === 'post-video') {
     await verifyPostVideo();
   } else if (action === 'post-gallery' || action === 'post-reorder') {
@@ -398,6 +401,61 @@ async function verifyClip() {
   await page.screenshot({path:join(artifacts,'source-clip.png')});
   await page.locator('[data-jav-preview-toggle]').click();
   await el.waitFor({state:'detached'});
+}
+
+async function verifyDiagnostics() {
+  const origin = new URL(page.url()).origin;
+  const report = page.locator('#diagnostics-report');
+  const start = report.getByRole('button', { name: '下载诊断报告', exact: true });
+  const exports = '/api/diagnostics/exports';
+  const begin = async () => {
+    const response = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === exports);
+    await start.click();
+    const reply = await response;
+    assert.equal(reply.status(), 200);
+    const { job_id, kind } = await reply.json();
+    assert.match(job_id, /^[0-9a-f]{32}$/);
+    assert.equal(kind, 'support');
+    return job_id;
+  };
+  const first = await begin();
+  await report.getByRole('button', { name: '取消导出', exact: true }).click();
+  await report.getByText('导出已取消', { exact: true }).waitFor();
+  assert.equal((await page.request.get(origin + exports + '/' + first + '/download')).status(), 404);
+  const second = await begin();
+  assert.notEqual(second, first);
+  const link = report.getByRole('link', { name: '下载已生成的文件', exact: true });
+  await link.waitFor();
+  assert.equal(await link.getAttribute('href'), exports + '/' + second + '/download');
+  await link.hover();
+  await page.screenshot({ path: join(artifacts, 'diagnostics.png'), animations: 'disabled' });
+  const saved = page.waitForEvent('download');
+  await link.click();
+  const download = await saved;
+  assert.equal(download.suggestedFilename(), 'peach-support.zip');
+  await download.saveAs(join(requiredEnv('PEACH_E2E_IMPORT_ROOT'), '..', 'support.zip'));
+
+  for (const path of ['/api/diagnostics/startup', '/api/diagnostics/library?group=duration',
+    '/api/app-feedback/environment', '/api/app-feedback/diagnostics']) {
+    const response = await page.request.get(origin + path);
+    assert.equal(response.status(), 200, path);
+    if (path.endsWith('diagnostics') || path.endsWith('startup')) assert.equal(response.headers()['cache-control'], 'no-store');
+  }
+  const post = async (path: string, data: object) => page.request.post(origin + path, { headers: { Origin: origin }, data });
+  const { items } = await (await page.request.get(origin + '/api/items?q=fourthmovie')).json();
+  assert.equal(items.length, 1);
+  const id = items[0].id;
+  for (const ignore of [true, false]) {
+    const edit = await post('/api/diagnostics/library/ignored', { group: 'duration', ids: [id], ignore });
+    assert.deepEqual(await edit.json(), { ok: true });
+  }
+  const feedback = await post('/api/feedback', { id, kind: 'rate', value: 80 });
+  assert.equal((await feedback.json()).rating, 80);
+  const receipt = await post('/api/diagnostics/client-error', { message: 'synthetic-local', playback: {} });
+  assert.equal((await receipt.json()).recorded, true);
+  const disabled = await post('/api/app-feedback', { description: 'synthetic-disabled' });
+  assert.equal(disabled.status(), 503);
+  assert.deepEqual(problems, []);
 }
 
 async function verifyResources() {

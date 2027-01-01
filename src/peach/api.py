@@ -1001,6 +1001,8 @@ def create_app(
             await asyncio.to_thread(seed_sharing.stop)
             push_discovery.stop()
             await asyncio.to_thread(jav_browser.stop)
+            from . import diagnostic_exports
+            await asyncio.to_thread(diagnostic_exports.stop, _app.state)
             await asyncio.to_thread(downloads.stop)
             mount_reachability.stop()
             await asyncio.to_thread(network_reachability.stop)

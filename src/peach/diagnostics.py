@@ -11,7 +11,7 @@ import tempfile
 import time
 from contextlib import closing
 
-from . import __version__, access, distribution, interface_text, listening, settings_file
+from . import __version__, access, distribution, interface_text, listening, native_stream, settings_file
 from .ffmpeg import FFmpegResolver, binary_diagnostics
 from .health import inspect_database
 from .migrations import readonly_uri
@@ -248,7 +248,10 @@ def report(settings, snapshot, *, config=None, known_corruption=False):
                                reason_params={"peach": __version__, "python": platform.python_version()},
                                details={"peach": __version__, "python": platform.python_version()}))
     statuses = {check["status"] for check in checks.values()}
-    state = "failed" if "failed" in statuses else "warning" if statuses & {"warning", "unknown"} else "ok"
+    if module := native_stream.extension():
+        state = module.diag_severity(list(statuses))
+    else:
+        state = "failed" if "failed" in statuses else "warning" if statuses & {"warning", "unknown"} else "ok"
     return {"version": __version__, "status": state, "checks": checks,
             "library": library_diagnostics.library(settings, config),
             "sources": library_diagnostics.sources(settings, config)}

@@ -11,11 +11,11 @@ import sqlite3
 import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import error_reporting
+from . import error_reporting, native_stream
 from .task_stages import stage as stage_fields
 from .user_messages import UserFacingError, UserValueError
 
@@ -23,6 +23,7 @@ SUMMARY_LIMIT = 50
 CODE_LIMIT = 20
 FILE_LIMIT = 1024 * 1024
 EXPORT_LIMIT = 128 * 1024 * 1024
+ZIP_LIMIT = 2 * EXPORT_LIMIT
 # 每组主键以 SQLite 参数传入，保留在标准 32766 参数上限以内。
 ROW_LIMIT = 30_000
 SNAPSHOT_FIELDS = frozenset({
@@ -48,10 +49,54 @@ class ExportCancelled(UserFacingError, RuntimeError):
         super().__init__("stage.diagnostics.cancelled")
 
 
+def fits(offset, size, limit):
+    if module := native_stream.extension():
+        return module.diag_fits(offset, size, limit)
+    return offset + size <= limit
+
+
+class _ZipWriter:
+    """ZIP 回写文件头时会 seek，按实际写入的末尾位置限额。"""
+    def __init__(self, output, cancelled):
+        self.output = output
+        self.cancelled = cancelled
+        self.tell, self.seek, self.flush = output.tell, output.seek, output.flush
+        self.read, self.seekable = output.read, output.seekable
+
+    def write(self, data):
+        if self.cancelled():
+            raise ExportCancelled()
+        if not fits(self.tell(), len(data), ZIP_LIMIT):
+            raise RuntimeError('diagnostic archive exceeds size limit')
+        try:
+            written = self.output.write(data)
+        except OSError as error:
+            # 写目标失败必须终止，不能像读不到单项证据一样跳过。
+            raise RuntimeError('diagnostic archive write failed') from error
+        if written != len(data):
+            raise RuntimeError('incomplete diagnostic archive write')
+        return written
+
+
+@contextmanager
+def bounded_archive(destination, cancelled):
+    with (open(destination, 'w+b') if isinstance(destination, (Path, str)) else nullcontext(destination)) as output:
+        with zipfile.ZipFile(_ZipWriter(output, cancelled), 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            yield archive
+
+
 def selected_codes(value: str) -> list[str]:
     """导出选择只接受作品编号，不能作为文件路径使用。"""
-    codes = list(dict.fromkeys(part.upper() for part in re.split(r'[\s,，、;；]+', value.strip()) if part))
-    if len(codes) > CODE_LIMIT or any(not re.fullmatch(r'[A-Z0-9][A-Z0-9_-]{1,63}', code) for code in codes):
+    parts = [part.upper() for part in re.split(r'[\s,，、;；]+', value.strip()) if part]
+    if any(not part.isascii() for part in parts):
+        codes = None
+    elif module := native_stream.extension():
+        codes = module.diag_codes(parts, CODE_LIMIT)
+    else:
+        codes = list(dict.fromkeys(parts))
+        if len(codes) > CODE_LIMIT or any(not re.fullmatch(r'[A-Z0-9][A-Z0-9_-]{1,63}', code) for code in codes):
+            codes = None
+    if codes is None:
         raise UserValueError('errors.scrapingDiagnostics.codesInvalid', {'limit': CODE_LIMIT})
     return codes
 
@@ -326,7 +371,7 @@ def bundle_to(config, destination, *, codes: str = '', include_all: bool = False
     if not selected:
         selected = list(dict.fromkeys(code for _, _, path in recent
                                       if (code := _snapshot_identity(path)[0])))[:ROW_LIMIT if include_all else CODE_LIMIT]
-    with zipfile.ZipFile(destination, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+    with bounded_archive(destination, cancelled) as archive:
         export = _Export(archive, progress, cancelled)
         if inventory_truncated:
             export.entries.append({'name': 'source_inventory', 'status': 'count_limit'})
