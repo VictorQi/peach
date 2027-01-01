@@ -36,6 +36,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'ledger-backup' ? '/settings/maintenance'
   : action === 'device-access' ? '/settings/network'
   : action === 'resource-clean' ? '/data-cleanup/resource-sync'
+  : action === 'page-links' ? '/settings/library'
   : action === 'work-resources' ? '/works/259LUXU-891'
   : (action === 'jav-work' || action === 'work-clip') ? '/works/259LUXU-891'
   : action === 'dmm-catalog' ? '/jav?tab=online'
@@ -110,7 +111,20 @@ const opened = await visit(browser, route, VIEWPORTS[0], async page => {
 });
 const { page, problems } = opened;
 try {
-  if (action === 'save') {
+  if (action === 'page-links') {
+    const form = page.getByRole('form', { name: '媒体库与目录', exact: true });
+    await form.waitFor();
+    const origin = new URL(page.url()).origin;
+    const legacy = await page.goto(origin + '/configuration');
+    assert.equal(legacy?.status(), 200);
+    assert.equal(legacy?.request().redirectedFrom()?.url(), origin + '/configuration');
+    assert.equal(new URL(page.url()).pathname, '/settings/library');
+    await form.waitFor();
+    assert.equal((await page.reload())?.status(), 200);
+    await form.waitFor();
+    assert.equal(new URL(page.url()).pathname, '/settings/library');
+    await form.screenshot({ path: join(artifacts, 'page-links.png') });
+  } else if (action === 'save') {
     const form = page.getByRole('form', { name: '媒体库与目录', exact: true });
     await form.getByRole('textbox', { name: '媒体目录 3', exact: true }).waitFor();
     assert.equal(await form.locator('[data-folder-row]').count(), 3);

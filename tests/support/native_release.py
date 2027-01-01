@@ -312,6 +312,10 @@ def install_diagnostics(_port):
     path.write_text('status=503 ticket=private-fixture https://private.invalid/sample\n', encoding="utf8")
 
 
+def install_pages(_port):
+    trace_native("pages_shell", "pages_redirect", "pages_bundle", "pages_asset")
+
+
 def install_landing(_port):
     from contextlib import nullcontext
     from peach import api, web_downloads, downloads as dl, downloads_qbittorrent as qb, download_postprocess as post

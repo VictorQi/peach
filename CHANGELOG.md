@@ -24,6 +24,7 @@ Entries are written for users to scan: one sentence each, saying where something
 
 ### Fixed / 修复
 
+- **Interface**: Page assets now load uncompressed when the browser explicitly declines gzip, even if it accepts other encodings. / **界面**：浏览器明确拒绝 gzip 时，页面资源会按原文传输。
 - **Settings**: Revoking one device without a valid selection now leaves your other devices signed in. / **配置**：撤销单台设备时若没有选中有效设备，其他设备会保持登录。
 - **Ledger**: Restore now keeps the current ledger if task history cannot be copied and stops an interrupted restore from creating an empty library. / **账本**：恢复时若无法保留任务历史，当前账本会保持原样。中断后找不到可用副本时，重启也不会新建空馆藏。
 - **Settings**: The assistant keeps attachments local when the model is off and discards late replies after you remove a connection or edit a running task. / **配置**：关闭模型后助手不会发送附件。移除连接或修改正在运行的任务后，助手会丢弃迟到的回答。
