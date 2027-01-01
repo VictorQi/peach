@@ -292,10 +292,12 @@ class GeneratedSegments(unittest.IsolatedAsyncioTestCase):
         cls.root = Path(scratch.name).resolve()
         cls.movie = cls.root / '合成片源 & sample.mp4'
         cls.resolver = FFmpegResolver(cls.root / 'tools')
+        # 逐字节对照使用带时间码的动态色条。testsrc2 在同一路径重复转码也会产生不同的视频字节。
         subprocess.run([str(cls.resolver.ffmpeg().path), '-v', 'error', '-nostdin',
-                        '-f', 'lavfi', '-i', 'testsrc2=size=960x540:rate=25',
+                        '-f', 'lavfi', '-i', 'testsrc=size=960x540:rate=25,format=yuv420p',
                         '-f', 'lavfi', '-i', 'sine=frequency=700:sample_rate=48000', '-t', '14',
-                        '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '50', '-bf', '2', '-sc_threshold', '0',
+                        '-c:v', 'libx264', '-preset', 'ultrafast', '-threads:v', '1',
+                        '-g', '50', '-bf', '2', '-sc_threshold', '0',
                         '-c:a', 'aac', str(cls.movie)], check=True, capture_output=True, timeout=45)
 
     def setUp(self):
