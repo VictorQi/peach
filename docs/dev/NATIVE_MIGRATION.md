@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:374f82ca22e0 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:6659161d8ff9 -->
 
 # Peach Native migration matrix
 
@@ -47,7 +47,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 5 | `diag` | Inspect failures and export redacted diagnostics | 13 / 1 | browser, ai | Original UI verified |
 | 6 | `backup` | Upgrade, back up and restore the existing ledger | 3 / 0 | diag | Original UI verified |
 | 6 | `auth` | Complete setup and enforce library access | 16 / 3 | backup | Original UI verified |
-| 6 | `pages` | Serve the existing pages and assets | 0 / 161 | auth | Pending analysis |
+| 6 | `pages` | Serve the existing pages and assets | 0 / 161 | auth | Original UI verified |
 | 6 | `service` | Host settings, network and health endpoints | 11 / 5 | pages | Pending analysis |
 | 6 | `scheduler` | Resume scheduled jobs and file discovery | — | service | Pending analysis |
 | 6 | `cli` | Preserve CLI and maintenance commands | — | scheduler | Pending analysis |
@@ -427,3 +427,9 @@ Rust checks migration versions, checksums, backup names and retention, selects t
 Setup checks the request origin and configuration state. Sharing requires an explicit choice for the current scope. Older formats apply only to saved choices. Settings shows active sessions with this device first. An invalid device selection leaves other logins intact. Only an explicit choice to revoke other devices signs them all out.
 
 Rust selects setup and login modes, session lifetimes, session actions, device order, revocation targets, sharing consent versions and tutorial progress. Python handles origin checks, credentials, signatures, certificates and file I/O. The single-user access model is unchanged. `test_native_auth` compares setup and session endpoints on isolated configurations and uses two browser contexts on the original pages to verify only the selected device loses access. Roll back the service and extension together and keep the local configuration and revocation records.
+
+## Deep links and page assets
+
+The old configuration link opens library settings and refresh keeps the same page. Signed-out users follow the original login redirect and the login page loads its public entry assets. Fixed names use version checks. Hashed app chunks are cached privately. Explicitly declining gzip takes precedence over the wildcard and the outer compression middleware.
+
+Rust assembles the main page and entity context and selects redirect targets, editor access, bundle names, encodings and cache rules. Python retains authentication, route registration, entity reads, file delivery and the compression cache. The same service mounts vendor files. `test_native_pages` replays 161 entries against two temporary apps and checks redirects and reloads in the original browser UI. Restore the service and extension together with their matching assets to roll back.

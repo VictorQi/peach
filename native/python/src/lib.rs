@@ -25,6 +25,7 @@ mod jobs;
 mod landing;
 mod lists;
 mod organize;
+mod pages;
 mod personal;
 mod player;
 mod post;
@@ -715,6 +716,18 @@ mod _peach_native {
     use super::organize::organize_template;
     #[pymodule_export]
     use super::organize::organize_update;
+    #[pymodule_export]
+    use super::pages::pages_asset;
+    #[pymodule_export]
+    use super::pages::pages_bundle;
+    #[pymodule_export]
+    use super::pages::pages_editor;
+    #[pymodule_export]
+    use super::pages::pages_gzip;
+    #[pymodule_export]
+    use super::pages::pages_redirect;
+    #[pymodule_export]
+    use super::pages::pages_shell;
     #[pymodule_export]
     use super::personal::change_shortcuts;
     #[pymodule_export]

@@ -211,9 +211,14 @@ def asset_response(request: Request, path: Path, media: str, *, immutable: bool 
     不再回源。它们要会话才能取，所以只许浏览器自己缓存（`private`），不许共享缓存转给别人。
     """
     stat = path.stat()
-    compress = (media.startswith(_COMPRESSIBLE_MEDIA) and stat.st_size >= _GZIP_MINIMUM
-                and _accepts_gzip(request.headers.get("accept-encoding", "")))
-    etag = f'"peach-{stat.st_mtime_ns:x}-{stat.st_size:x}{"-gz" if compress else ""}"'
+    compressible = media.startswith(_COMPRESSIBLE_MEDIA)
+    encoding = request.headers.get("accept-encoding", "")
+    if module := native_stream.extension():
+        compress, etag, cache = module.pages_asset(stat.st_mtime_ns, stat.st_size, compressible, encoding, immutable)
+    else:
+        compress = compressible and stat.st_size >= _GZIP_MINIMUM and _accepts_gzip(encoding)
+        etag = f'"peach-{stat.st_mtime_ns:x}-{stat.st_size:x}{"-gz" if compress else ""}"'
+        cache = "private, max-age=31536000, immutable" if immutable else "no-cache"
     # charset 只对文本类型成立。图标是字节流，声明里挂一个字符集，在全站的
     # `X-Content-Type-Options: nosniff` 之下就是让浏览器照一个自相矛盾的类型解码。
     media_type = f"{media}; charset=utf-8" if media.startswith("text/") else media
@@ -229,10 +234,10 @@ def asset_response(request: Request, path: Path, media: str, *, immutable: bool 
         response = image_file(request.app.state, path, media_type, image_root, known=stat)
     else:
         response = FileResponse(path, media_type=media_type)
-    if media.startswith(_COMPRESSIBLE_MEDIA):
+    if compressible:
         response.headers["Vary"] = "Accept-Encoding"
     response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "private, max-age=31536000, immutable" if immutable else "no-cache"
+    response.headers["Cache-Control"] = cache
     return response
 
 
@@ -248,19 +253,28 @@ _GZIP_LOCK = threading.Lock()
 
 
 def _accepts_gzip(header: str) -> bool:
-    """`Accept-Encoding` 里有没有 gzip（或 `*`），且没有用 `q=0` 拒绝。"""
+    """明确的 gzip 权重优先于通配符。"""
+    if module := native_stream.extension():
+        return module.pages_gzip(header)
+    wildcard = False
     for item in header.split(","):
-        token, _, params = item.strip().partition(";")
-        if token.strip().lower() not in ("gzip", "*"):
+        token, *params = (part.strip().lower() for part in item.split(";"))
+        if token not in ("gzip", "*"):
             continue
-        quality = params.strip().lower()
-        if quality.startswith("q="):
+        accepted = True
+        for param in params:
+            key, sep, value = param.partition("=")
+            if not sep or key.strip() != "q":
+                continue
             try:
-                return float(quality[2:]) > 0
+                accepted = 0 < float(value) <= 1
             except ValueError:
-                return False
-        return True
-    return False
+                accepted = False
+            break
+        if token == "gzip":
+            return accepted
+        wildcard = accepted
+    return wildcard
 
 
 def _gzipped(path: Path, stat: os.stat_result) -> bytes:
@@ -330,7 +344,7 @@ def index(request: Request, args: dict[str, str] = Depends(require_page_auth)):
     if not settings.configured:
         # 未配置不是错误状态：服务照常起，首页（和任何前端路由的深链）变成首次运行页。
         html = setup_shell(interface_text.request_language(request.headers.get("accept-language")))
-        if "edit" in request.query_params and _copy_editor_available() and loopback_client(request):
+        if "edit" in request.query_params and _editor_status(request) == 200:
             html = _with_copy_editor(html)
         response = HTMLResponse(html)
         response.headers["Cache-Control"] = "no-store"
@@ -338,22 +352,28 @@ def index(request: Request, args: dict[str, str] = Depends(require_page_auth)):
     if not settings.page_path.is_file():
         return PlainTextResponse("Peach page missing", status_code=500)
     shape = getattr(request.state, "entity_shape", None)
-    editor = "edit" in request.query_params and _copy_editor_available() and loopback_client(request)
+    editor = "edit" in request.query_params and _editor_status(request) == 200
     from .client_updates import runtime_identity
     html = settings.page_path.read_text(encoding="utf-8")
-    entries = {'peach-client-runtime': runtime_identity()}
-    if shape is not None:
-        entries['peach-entity-shape'] = shape
-    for name, entry in entries.items():
-        payload = json.dumps(entry, ensure_ascii=False).replace("<", "\\u003c")
-        script = f'<script type="application/json" id="{name}">{payload}</script>'
-        html = html.replace("</head>", script + "</head>", 1) if "</head>" in html else html + script
-    if editor:
-        html = _with_copy_editor(html)
+    html = _app_shell(html, runtime_identity(), shape, editor)
     response = HTMLResponse(html)
     response.headers["Cache-Control"] = "no-store"
     set_auth_cookie(response, request)
     return response
+
+
+def _app_shell(html: str, runtime, shape, editor: bool) -> str:
+    identity = json.dumps(runtime, ensure_ascii=False)
+    entity = json.dumps(shape, ensure_ascii=False) if shape is not None else None
+    if module := native_stream.extension():
+        return module.pages_shell(html, identity, entity, editor)
+    for name, entry in (("peach-client-runtime", identity), ("peach-entity-shape", entity)):
+        if entry is None:
+            continue
+        payload = entry.replace("<", "\\u003c")
+        script = f'<script type="application/json" id="{name}">{payload}</script>'
+        html = html.replace("</head>", script + "</head>", 1) if "</head>" in html else html + script
+    return _with_copy_editor(html) if editor else html
 
 
 def _copy_editor_available() -> bool:
@@ -366,10 +386,19 @@ def _with_copy_editor(html: str) -> str:
     return html.replace("</body>", '<script src="/dev/copy-editor-core.js" defer></script><script src="/dev/copy-editor.js" defer></script></body>')
 
 
+def _editor_status(request: Request) -> int:
+    available = _copy_editor_available()
+    local = available and loopback_client(request)
+    if module := native_stream.extension():
+        return module.pages_editor(available, local)
+    return 404 if not available else (200 if local else 403)
+
+
 def _require_copy_editor(request: Request):
-    if not _copy_editor_available():
+    status = _editor_status(request)
+    if status == 404:
         raise HTTPException(404, "missing")
-    if not loopback_client(request):
+    if status != 200:
         raise HTTPException(403, message_fields("api.configuration.openOnHost"))
 
 
@@ -849,13 +878,19 @@ def _bundle_response(request: Request, name: str) -> Response:
     固定名的入口每次复验；带哈希的 chunk 内容不变，长期缓存。压缩协商若要按文件挑预压缩副本，
     包在这里返回的响应外面即可，名字校验与缓存头不随之改变。
     """
-    chunk = BUNDLE_CHUNK_NAME.fullmatch(name) is not None
-    if name not in _BUNDLE_NAMES and not chunk:
-        raise HTTPException(404)
+    if module := native_stream.extension():
+        asset = module.pages_bundle(name)
+        if asset is None:
+            raise HTTPException(404)
+        media, chunk = asset
+    else:
+        chunk = BUNDLE_CHUNK_NAME.fullmatch(name) is not None
+        if name not in _BUNDLE_NAMES and not chunk:
+            raise HTTPException(404)
+        media = "text/css" if name.endswith(".css") else "text/javascript"
     path = request.app.state.settings.page_path.parent / "dist" / name
     if not path.is_file():
         raise HTTPException(404)
-    media = "text/css" if name.endswith(".css") else "text/javascript"
     return asset_response(request, path, media, immutable=chunk)
 
 
@@ -977,7 +1012,7 @@ def index_directory_redirect(request: Request, args: dict[str, str] = Depends(re
     return RedirectResponse(request.url.path.rstrip("/") + query, status_code=307)
 
 
-def _page_redirect(request: Request, path: str, *, context: tuple[str, int] | None = None):
+def _page_redirect(request: Request, path: str | None = None, *, context: tuple[str, int] | None = None):
     """导航使用临时重定向，重复查询参数与会话继续有效。"""
     query = request.scope.get("query_string", b"").decode("utf-8")
     if context:
@@ -985,12 +1020,19 @@ def _page_redirect(request: Request, path: str, *, context: tuple[str, int] | No
         pairs = [(key_, value_) for key_, value_ in request.query_params.multi_items() if key_ != key]
         pairs.append((key, str(value)))
         query = urlencode(pairs)
-    if path == '/subscriptions' and request.url.path == '/follow-manage' and (module := native_stream.extension()):
-        location = module.follow_location(request.method, request.url.path, query)
-        if location is None:
-            raise HTTPException(status_code=404)
+    if module := native_stream.extension():
+        if request.url.path == "/follow-manage":
+            location = module.follow_location(request.method, request.url.path, query)
+        else:
+            location = module.pages_redirect(request.url.path, path, query)
     else:
-        location = path + (f"?{query}" if query else "")
+        paths = {"/activity": "/tasks", "/scraping": "/sources",
+                 "/configuration": "/settings/library", "/follow-manage": "/subscriptions",
+                 "/diagnostics": "/settings/diagnostics"}
+        target = path or paths.get(request.url.path)
+        location = target + (f"?{query}" if query else "") if target else None
+    if location is None:
+        raise HTTPException(status_code=404)
     response = RedirectResponse(location, status_code=307)
     response.headers["Cache-Control"] = "no-store"
     set_auth_cookie(response, request)
@@ -1036,10 +1078,7 @@ def post_route_redirect(request: Request, item_id: int,
 @router.api_route("/follow-manage", methods=["GET", "HEAD"])
 @router.api_route("/diagnostics", methods=["GET", "HEAD"])
 def management_route_redirect(request: Request, args: dict[str, str] = Depends(require_page_auth)):
-    paths = {"/activity": "/tasks", "/scraping": "/sources",
-             "/configuration": "/settings/library", "/follow-manage": "/subscriptions",
-             "/diagnostics": "/settings/diagnostics"}
-    return _page_redirect(request, paths[request.url.path])
+    return _page_redirect(request)
 
 
 @router.api_route(ai_openai_oauth.RESULT_PATH, methods=["GET", "HEAD"])
@@ -1049,7 +1088,7 @@ def ai_authorization_result(request: Request, _args=Depends(require_page_auth)):
     status = ai_openai_oauth.status(request.app.state)
     error_code = status.get("error", "")
     outcome = "permission_required" if error_code == "permission_required" else status["status"]
-    editor = "edit" in request.query_params and _copy_editor_available() and loopback_client(request)
+    editor = "edit" in request.query_params and _editor_status(request) == 200
     language = interface_text.request_language(request.headers.get("accept-language"))
     html = page_shell("Peach", "ai-authorization", {
         "status": outcome, "error-code": error_code, "editing": str(editor).lower(),
