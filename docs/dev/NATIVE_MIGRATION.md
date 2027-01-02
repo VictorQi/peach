@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:f16617c62c97 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:f09ea6d74e2f -->
 
 # Peach Native migration matrix
 
@@ -49,7 +49,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 6 | `auth` | Complete setup and enforce library access | 16 / 3 | backup | Original UI verified |
 | 6 | `pages` | Serve the existing pages and assets | 0 / 161 | auth | Original UI verified |
 | 6 | `service` | Host settings, network and health endpoints | 11 / 5 | pages | Original UI verified |
-| 6 | `scheduler` | Resume scheduled jobs and file discovery | — | service | Pending analysis |
+| 6 | `scheduler` | Resume scheduled jobs and file discovery | — | service | Original UI verified |
 | 6 | `cli` | Preserve CLI and maintenance commands | — | scheduler | Pending analysis |
 | 6 | `desktop` | Start, update and quit from the Windows tray | 11 / 2 | cli | Pending analysis |
 | 7 | `retire` | Remove Python from the runtime and build output | — | desktop | Pending analysis |
@@ -439,3 +439,9 @@ Rust assembles the main page and entity context and selects redirect targets, ed
 The original service uses one listening socket and releases the port after assembly failures, startup failures and normal shutdown. Readiness checks avoid the ledger during migration. First setup remains available in containers. Settings can save a separate connection choice for website search. Invalid choices leave the previous configuration in place.
 
 Rust binds IPv4 endpoints and hands the socket to the existing server. It evaluates readiness, migration access, read-only dispatch, sidebar ordering and connection modes. Python keeps dual-stack and hostname support, ASGI, TLS, authentication, proxy addresses, credentials and transactions. `test_native_service` compares requests on temporary ledgers, checks port contention and startup failures, and verifies saved settings on the original page after restarting on the same loopback port. Roll back the service and extension together. Network settings and profile preferences remain usable.
+
+## Resuming timers and discovering files
+
+Timers resume from their saved deadlines. An overdue check runs once. Cancelled or finished tasks stay stopped. A notification received during a file check remains pending until the file settles and is registered once.
+
+Rust chooses recovery actions, next deadlines, due items and probe outcomes. Python owns timers, queue locks, file watchers and task transactions. `test_native_scheduler` exercises shutdown, concurrent checks and restarts through the original timer, recovery and discovery callers. Existing settings and task records retain their formats. Roll back the service and extension together.

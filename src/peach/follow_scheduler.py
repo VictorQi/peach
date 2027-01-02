@@ -284,8 +284,14 @@ class FollowUpdateScheduler:
             return
         interval = self.tick
         now = datetime.now(timezone.utc)
-        next_run = (max(now, datetime.fromisoformat(self._next_run_at.replace('Z', '+00:00')))
-                    if self._next_run_at and not reset else now + timedelta(minutes=interval))
+        saved = None
+        if self._next_run_at and not reset:
+            saved = (datetime.fromisoformat(self._next_run_at.replace('Z', '+00:00')) - now).total_seconds()
+        if module := native_stream.extension():
+            delay = module.scheduler_next(saved, interval * 60)
+        else:
+            delay = max(0, saved) if saved is not None else interval * 60
+        next_run = now + timedelta(seconds=delay)
         self.scheduler.add_job(
             self._fire,
             "interval",
@@ -314,7 +320,12 @@ class FollowUpdateScheduler:
     def _fire(self, generation: int) -> None:
         with self._state_lock:
             # 关闭、重新开启或调整间隔后，旧计时器排队的调用已经过期。
-            if generation != self._generation or not self._started or not self.config.enabled or self._running:
+            current = generation == self._generation
+            if module := native_stream.extension():
+                fire = module.scheduler_fire(current, self._started, self.config.enabled, self._running)
+            else:
+                fire = current and self._started and self.config.enabled and not self._running
+            if not fire:
                 return
             self._queued = False
             self._running = True

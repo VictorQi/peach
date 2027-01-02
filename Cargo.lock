@@ -621,6 +621,7 @@ dependencies = [
  "peach-repair",
  "peach-review",
  "peach-scan",
+ "peach-scheduler",
  "peach-scrape",
  "peach-service",
  "peach-sidecar",
@@ -649,6 +650,10 @@ dependencies = [
 
 [[package]]
 name = "peach-scan"
+version = "0.1.0"
+
+[[package]]
+name = "peach-scheduler"
 version = "0.1.0"
 
 [[package]]

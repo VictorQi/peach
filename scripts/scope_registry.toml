@@ -109,6 +109,7 @@ tooling = [
     "test_automatic_updates.py", "test_standalone_update.py", "test_upgrade_repairs.py", "test_legacy_repairs.py", "test_certs.py",
     "test_config.py", "test_fsutil.py", "test_desktop_settings.py", "test_desktop_installer.py",
     "test_data_storage.py", "test_job_status.py", "test_jobs.py", "test_task_runs.py", "test_followups.py",
+    "test_native_scheduler.py",
     "test_update_tasks.py", "test_task_center_integration.py", "test_task_control.py",
     "test_task_resources.py", "test_resource_platform.py", "test_reference_updates.py",
     "test_repo_hygiene.py", "test_seed_pack.py", "test_seed_followup.py", "test_review_csv.py",
@@ -440,6 +441,10 @@ scopes = ["web"]
 [[auto_scope_prefixes]]
 prefix = "native/service/"
 scopes = ["core", "sync", "tooling", "web"]
+
+[[auto_scope_prefixes]]
+prefix = "native/scheduler/"
+scopes = ["core", "follow", "media", "web"]
 
 [[auto_scope_prefixes]]
 prefix = "native/read/"

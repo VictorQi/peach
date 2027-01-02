@@ -7,7 +7,7 @@ import os
 from contextvars import ContextVar
 from pathlib import Path
 
-from . import interface_text
+from . import interface_text, native_stream
 from .fsutil import atomic_write_text
 from .update_tasks import admission, state_for, UpdateBusy, _mutex
 
@@ -147,6 +147,23 @@ def library_action(db: Path, data: dict, command: str | None = None) -> str:
     return 'resume'
 
 
+def _recovery_action(db: Path, key: str, data: dict) -> str:
+    """在领取锁内核实任务终态和用户意图，避免旧检查点再次派发。"""
+    from .task_control import requested
+    from .task_runs import TaskRunStore
+
+    run_id = data.get("run_id")
+    run = TaskRunStore(db).get(run_id) if isinstance(run_id, int) else None
+    status = run.status if run else None
+    library = key == "library-processing"
+    command = library_action(db, data) if library else requested(db, run_id)
+    if module := native_stream.extension():
+        return module.scheduler_recovery(status, command, library)
+    if status in {"cancelled", "failed", "succeeded"}:
+        return "complete" if status == "succeeded" else status
+    return command if library or command == "cancel" else "resume"
+
+
 def resume(db: Path, handlers: dict) -> list[str]:
     """领取与起跑在同一把锁内；失败保留参数但不循环重试。"""
     resumed = []
@@ -163,7 +180,10 @@ def resume(db: Path, handlers: dict) -> list[str]:
                 # 当前进程自己的新任务不属于启动恢复。
                 if pid == os.getpid() and not isinstance(data.get('run_id'), int):
                     continue
-                action = library_action(db, data) if key == 'library-processing' else 'resume'
+                action = _recovery_action(db, key, data)
+                if action in {"complete", "failed", "cancelled"}:
+                    finish(db, key, data["job_id"], action)
+                    continue
                 if action == 'pause':
                     continue
                 if action == 'cancel':
