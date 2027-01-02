@@ -8,6 +8,7 @@ mod bindings;
 mod browser;
 mod catalog;
 mod cleanup;
+mod cli;
 mod credentials;
 mod detail;
 mod diag;
@@ -482,6 +483,16 @@ mod _peach_native {
     use super::cleanup::cleanup_retention;
     #[pymodule_export]
     use super::cleanup::cleanup_selection;
+    #[pymodule_export]
+    use super::cli::cli_entry;
+    #[pymodule_export]
+    use super::cli::cli_outcome;
+    #[pymodule_export]
+    use super::cli::cli_process;
+    #[pymodule_export]
+    use super::cli::cli_progress;
+    #[pymodule_export]
+    use super::cli::cli_scan;
     #[pymodule_export]
     use super::credentials::source_field_edit;
     #[pymodule_export]

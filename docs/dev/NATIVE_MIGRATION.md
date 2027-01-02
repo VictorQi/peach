@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:f09ea6d74e2f -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:07453537f571 -->
 
 # Peach Native migration matrix
 
@@ -50,7 +50,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 6 | `pages` | Serve the existing pages and assets | 0 / 161 | auth | Original UI verified |
 | 6 | `service` | Host settings, network and health endpoints | 11 / 5 | pages | Original UI verified |
 | 6 | `scheduler` | Resume scheduled jobs and file discovery | — | service | Original UI verified |
-| 6 | `cli` | Preserve CLI and maintenance commands | — | scheduler | Pending analysis |
+| 6 | `cli` | Preserve CLI and maintenance commands | — | scheduler | Original UI verified |
 | 6 | `desktop` | Start, update and quit from the Windows tray | 11 / 2 | cli | Pending analysis |
 | 7 | `retire` | Remove Python from the runtime and build output | — | desktop | Pending analysis |
 | 7 | `setup` | Sign, install, upgrade and roll back on Windows | — | retire | Pending analysis |
@@ -445,3 +445,9 @@ Rust binds IPv4 endpoints and hands the socket to the existing server. It evalua
 Timers resume from their saved deadlines. An overdue check runs once. Cancelled or finished tasks stay stopped. A notification received during a file check remains pending until the file settles and is registered once.
 
 Rust chooses recovery actions, next deadlines, due items and probe outcomes. Python owns timers, queue locks, file watchers and task transactions. `test_native_scheduler` exercises shutdown, concurrent checks and restarts through the original timer, recovery and discovery callers. Existing settings and task records retain their formats. Roll back the service and extension together.
+
+## Processing a library from the command line
+
+The desktop executable recognizes help and maintenance commands from the existing registry. An explicit directory takes precedence when scanning. If the ledger is uninitialized, `process configured` returns 4 without creating an empty ledger. A second process targeting the same ledger reports a conflict. Cancellation returns 130 and records a cancelled task without queuing follow-up work.
+
+Rust selects the entry point, scan scope, processing mode, progress display and exit status. Python parses arguments, holds the process lock and calls the existing transactions. `test_native_cli` compares command output and exit codes on two temporary ledgers and checks duplicate launches and cancellation. Roll back the command entry point and extension together. Existing settings and task records remain valid.

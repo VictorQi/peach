@@ -77,7 +77,14 @@ READ_HELPERS = frozenset({"media-read", "local-image"})
 
 
 def wants_cli(argv: list[str]) -> bool:
-    return len(argv) > 1 and (argv[1] in ("-h", "--help") or argv[1] in cli_commands())
+    if len(argv) < 2:
+        return False
+    from peach import native_stream
+
+    names = cli_commands() if argv[1] not in ("-h", "--help") else frozenset()
+    if module := native_stream.extension():
+        return module.cli_entry(argv[1], names)
+    return argv[1] in ("-h", "--help") or argv[1] in names
 
 
 def installer_reporting(usage: str, errors: str) -> int:
