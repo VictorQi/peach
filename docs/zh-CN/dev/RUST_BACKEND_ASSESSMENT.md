@@ -2,13 +2,13 @@
 
 [English](../../dev/RUST_BACKEND_ASSESSMENT.md) · **简体中文**
 
-**建议以 Peach fork 为产品主仓，保留现有 React、播放器、托盘和安装程序。第一批让 Rust 处理本地影片的探测与九宫格，Python 继续决定处理范围、写入账本和发布结果。** 完整替换 Python 在架构上可行，现有 Peach Next 程序不能直接接管服务端口。首批交付仍需 Python。
+**本文记录迁移前的方案评估。** Peach 保留了原有 React 界面、播放器、托盘和安装程序，最先迁入 Rust 的是本地影片探测与九宫格。第六阶段已合入 `master` 的七项能力、仍由 Python 承担的职责和第七阶段计划见[迁移矩阵](NATIVE_MIGRATION.md)。
 
 [按页面查请求与 Python 处理函数](REACT_PYTHON_ROUTES.md) · [迁移矩阵](NATIVE_MIGRATION.md) · [代码导航](CODEBASE_MAP.md)
 
 ## 评估范围
 
-基线为 Peach `52bc6a576` 和 Peach Next `f3c843a568e0`。从 React 的操作和取数位置出发，跟踪 URL 构造、方法、共享模块、FastAPI 注册和处理函数。用 CodeGraph 与 Codebase Memory 交叉检查调用者，按 TypeScript 和 Python 语法树核对导入、常量及分派表。动态回调和 SQL 触发器回到源码核实。这里记录的是静态调用关系，尚未联跑两个后端。
+基线为 Peach `52bc6a576` 和 Peach Next `f3c843a568e0`。从 React 的操作和取数位置出发，跟踪 URL 构造、方法、共享模块、FastAPI 注册和处理函数。用 CodeGraph 与 Codebase Memory 交叉检查调用者，按 TypeScript 和 Python 语法树核对导入、常量及分派表。动态回调和 SQL 触发器回到源码核实。本次评估只核对了当时的静态调用关系。
 
 | 入口范围 | 方法与路径去重 | 如何理解 |
 | --- | ---: | --- |

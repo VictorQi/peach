@@ -2,22 +2,21 @@
 
 [English](../../dev/NATIVE_MAC.md) · **简体中文**
 
-接到执行本文的指令后，先在独立环境编译、测试并实际操作原版 Peach，证明已迁移的业务确实由 Rust 执行。简报结果后，直接按[迁移矩阵](NATIVE_MIGRATION.md)继续把生产后端完整迁到 Rust。每次接手从分支最新进度继续。生产切换、正式签名和发行需要另行授权。
+在隔离环境编译、测试并操作原版 Peach，证明已迁移的业务确实由 Rust 执行。按[迁移矩阵](NATIVE_MIGRATION.md)报告验证结果和缺口。需要继续开发时，从首个未完成的依赖开始。
 
 ## 核对分支与工作树
 
-1. 唯一写入目标是 [VictorQi/peach](https://github.com/VictorQi/peach) 的 `agent/codex/native-mac-test`。在新开发目录独立克隆，或复用已核实的开发克隆。禁止在生产检出里切换分支。先检查远端、工作树、分支、提交和未跟踪文件，保留已有改动。
+1. 在 [VictorQi/peach](https://github.com/VictorQi/peach) 的独立开发克隆中核对远端、工作树、提交和未跟踪文件，保留已有改动。旧验证分支 `agent/codex/native-mac-test` 早于第六阶段。新验证从最新的 `origin/master` 开始，禁止在生产检出里切换分支。
 2. 阅读 [AGENTS.md](../../../AGENTS.md)、[工作树](../../../.claude/skills/peach-worktree/SKILL.md)和[跨平台约定](../../../.claude/skills/peach-cross-platform/SKILL.md)。按任务使用仓库技能。若已有代码索引，核对项目、分支和覆盖范围，跨语言调用以当前源码和实测为准。
-3. 在开发克隆获取远端最新状态。首次创建工作树时，`scripts/agent_worktree.py create` 从主检出的 `HEAD` 起步。先核实起点，再用未占用的任务名创建独立工作树。在新工作树中执行以下检查，确认包含迁移基线且两个提交号相同。已有开发提交时先核对差异，保留双方工作，禁止强制覆盖。
+3. 在开发克隆运行 `git fetch origin`，确认主检出的提交与 `origin/master` 一致，再用未占用的任务名执行 `scripts/agent_worktree.py create`。在新工作树中运行以下检查，确认包含第六阶段合并提交且两个提交号一致。若接手已有开发提交，先核对双方差异再继续。
 
 ```sh
-git fetch origin
-git merge-base --is-ancestor 6b739845921e3af3dae42af10f51a160be4d771d HEAD
+git merge-base --is-ancestor c4845f59158322b3bf0488cddc47564e1c97b13d HEAD
 git rev-parse HEAD
-git rev-parse origin/agent/codex/native-mac-test
+git rev-parse origin/master
 ```
 
-对照[替换评估](RUST_BACKEND_ASSESSMENT.md)、[页面调用](REACT_PYTHON_ROUTES.md)、[接口归属表](../../dev/NATIVE_ROUTES.tsv)和 [ADR 0198–0204](../adr/README.md)恢复任务进度。若本机缺少 Beads 记录，从矩阵、提交和回归证据恢复，不覆盖已有任务库。`master` 不能代替验证分支。
+对照[替换评估](RUST_BACKEND_ASSESSMENT.md)、[页面调用](REACT_PYTHON_ROUTES.md)、[接口归属表](../../dev/NATIVE_ROUTES.tsv)和 [ADR 0198–0204](../adr/README.md)恢复任务进度。若本机缺少 Beads 记录，从矩阵、提交和回归证据恢复，不覆盖已有任务库。
 
 ## 隔离生产环境
 
@@ -44,7 +43,6 @@ export PYO3_PYTHON="$PWD/.venv/bin/python"
 export PYO3_BUILD_EXTENSION_MODULE=1
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
 cargo build --release --locked --target-dir target -p peach-media -p peach-python
 ./scripts/test.sh auto --gate --base origin/master
 ./scripts/test.sh full
@@ -76,11 +74,11 @@ cargo build --release --locked --target-dir target -p peach-media -p peach-pytho
 
 ## 继续替换 Python 后端
 
-优先修复 Mac 暴露的主线缺陷，按矩阵依赖逐项推进。若 `avatarpick` 已完成原页面验证且 `review` 尚未开始，下一项是 `native-review`。若分支已有后续成果，从首个仍需处理的项目继续。
+第五、六阶段的原页面和命令入口已在主线通过验证。先在隔离环境复核[第六阶段的入口](TESTING.md#第六阶段回归测试)，单列 Mac 上仍未验证的部分。ASGI、事务、定时器和桌面进程仍由 Python 管理。
 
-1. 第五阶段完成 `review`、`jav`、`follow`、`feeds`、`download`、`browser`、`ai` 和 `diag`。
-2. 第六阶段完成 `backup`、`auth`、`pages`、`service`、`scheduler`、`cli` 和 `desktop`，由 Rust 独立承载原页面和业务。
-3. 第七阶段按 `retire`、`setup`、`accept` 检查全部入口，移除生产 Python、PyO3、回退与打包依赖。检查产物、动态依赖和子进程。在没有 Python 的隔离环境验证全新启动、升级、数据保留、退出、恢复和回退。开发测试工具可独立保留。Windows 托盘和签名安装包在对应平台单独验收。
+1. `retire` 逐项核查生产调用方、PyO3 桥接、回退、打包依赖和子进程。在无 Python 环境验证启动、播放、任务恢复和退出。开发工具可独立保留。
+2. `setup` 验证签名安装、覆盖升级、数据保留、卸载和回退。Windows 托盘与安装包在 Windows 上单独验收。
+3. `accept` 在另行授权后进行生产验收与发行。
 
 保持原 React、TypeScript、BoardUI、播放器、配置、SQLite 结构、媒体身份和权限边界。每项状态只允许一个写入方。可复用已有 Rust 能力，禁止引入 Vue、`next_*` 表、第二套业务模型或第二个常驻服务。
 
@@ -88,14 +86,6 @@ cargo build --release --locked --target-dir target -p peach-media -p peach-pytho
 
 ## 提交后继续
 
-每批完成定向回归、原页面实跑和本地 Gate。按影响范围补全量测试，更新迁移矩阵和任务记录。逐文件核对并提交，按工作树规范执行 `preflight --target origin/master`。推送前重新获取远端状态，确认已包含远端提交，只做快进推送。
+记录验证提交、命令、结果、剩余 Python 职责和回退步骤。日志和截图留在本机，只按实测结果更新矩阵。
 
-```sh
-git fetch origin
-git merge-base --is-ancestor origin/agent/codex/native-mac-test HEAD &&
-  git push origin HEAD:refs/heads/agent/codex/native-mac-test
-git rev-parse HEAD
-git ls-remote --heads origin refs/heads/agent/codex/native-mac-test
-```
-
-逐步检查退出状态，核对远端提交与本地一致。只推上述开发分支，不等待或重试 GitHub CI，不自动开 PR、合并、强推、打标签或发行。每批简报用户可用能力、验证证据、剩余 Python、回退方法和下一项，随后继续。遇到外部限制时记录复查条件，推进其他独立任务。真实数据写入、生产切换、正式签名和公开发行另行取得明确授权。
+已获授权的改动按[工作树流程](../../../.claude/skills/peach-worktree/SKILL.md)逐文件核对，提交后运行预检和 Gate，再推送任务分支。核对 PR 与验收结果，通过 `ready` 后从主检出执行 `integrate`。核实远端合并提交后，按分支预演 `prune`，再加 `--apply` 回收已完成的工作树。仅委托验证时交付报告即可。真实数据写入、生产切换、正式签名与发行另行授权。

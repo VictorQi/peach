@@ -1,16 +1,16 @@
-<!-- translated-from: docs/zh-CN/dev/RUST_BACKEND_ASSESSMENT.md sha256:02d49795d9fb -->
+<!-- translated-from: docs/zh-CN/dev/RUST_BACKEND_ASSESSMENT.md sha256:b23b724ed523 -->
 
 # Keeping the Peach React UI while replacing Python with Rust
 
 **English** · [简体中文](../zh-CN/dev/RUST_BACKEND_ASSESSMENT.md)
 
-**Use the Peach fork as the product repository and keep its React UI, player, tray and installer. Start by moving local video probing and contact sheets to Rust. Python retains control over scope, ledger writes and publication.** Replacing Python is architecturally feasible. The current Peach Next executable cannot take over the service port directly. The first release still needs Python.
+**This assessment records the original design.** Peach retained its React UI, player, tray and installer. Local video probing and contact sheets were the first Rust operations. For the seven phase 6 paths now on `master`, remaining Python callers and the phase 7 plan, see the [migration matrix](NATIVE_MIGRATION.md).
 
 [Find requests and Python handlers by page](REACT_PYTHON_ROUTES.md) · [Migration matrix](NATIVE_MIGRATION.md) · [Codebase map](CODEBASE_MAP.md)
 
 ## Scope
 
-The baselines are Peach `52bc6a576` and Peach Next `f3c843a568e0`. The assessment follows React actions and queries through URL builders, HTTP methods, shared modules, FastAPI registration and handlers. CodeGraph and Codebase Memory helped cross-check callers. TypeScript and Python syntax trees identified imports, constants and dispatch tables. Source inspection resolved callbacks and SQL triggers. These are static relationships. The two backends have yet to run together.
+The baselines are Peach `52bc6a576` and Peach Next `f3c843a568e0`. The assessment follows React actions and queries through URL builders, HTTP methods, shared modules, FastAPI registration and handlers. CodeGraph and Codebase Memory helped cross-check callers. TypeScript and Python syntax trees identified imports, constants and dispatch tables. Source inspection resolved callbacks and SQL triggers. The assessment covered static call relationships at those revisions.
 
 | Entry points | Unique method and route pairs | Interpretation |
 | --- | ---: | --- |

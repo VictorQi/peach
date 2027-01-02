@@ -211,6 +211,17 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 
 源码运行前执行 `cargo build --release --locked -p peach-media --target-dir target`，扫描入口会使用 `target/release` 下的程序。Windows 打包入口调用 `scripts/build_native_media.ps1`，核对程序与目标依赖许可后放入 `tools/native`。定向验证不签发交付记录。流程与剩余 Python 依赖见[迁移矩阵](NATIVE_MIGRATION.md)。
 
+## 第六阶段回归测试
+
+使用临时数据根与合成样本。第一条命令检查备份恢复、设备撤销、深链接和同端口重启。第二条检查任务恢复、命令行重复启动、托盘退出和更新设置保存。
+
+```powershell
+& .\scripts\test.ps1 -Focus test_native_backup,test_native_auth,test_native_pages,test_native_service
+& .\scripts\test.ps1 -Focus test_native_scheduler,test_native_cli,test_native_desktop
+```
+
+在 macOS 上按[隔离验证指南](NATIVE_MAC.md)准备环境，使用 `./scripts/test.sh auto`，每个测试模块各传一个 `--focus`，按平台单列跳过项。桌面测试使用原设置页和系统操作替身。签名安装和生产切换仍须单独验收。
+
 ## 定向调试
 
 `-Focus` 接受 Python 模块、类、方法或仓库相对路径，可以传数组；经 `pwsh -File` 调用时也接受一个逗号分隔的参数。macOS/Linux 对每个选择器重复传 `--focus`。

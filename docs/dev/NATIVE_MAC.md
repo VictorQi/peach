@@ -1,25 +1,24 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MAC.md sha256:cd7661612ecf -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MAC.md sha256:b1bef8eaa42c -->
 
 # Verify Peach Native on macOS and continue the migration
 
 **English** · [简体中文](../zh-CN/dev/NATIVE_MAC.md)
 
-When asked to follow this guide, build, test and operate the original Peach interface in isolation. Prove that Rust executes the migrated operations. Report the results briefly and continue moving the production backend to Rust using the [migration matrix](NATIVE_MIGRATION.md). Resume from the latest branch state each time. Production cutover, signing with release credentials and publication require separate approval.
+Build, test and operate the original Peach interface in isolation. Verify that Rust executes the migrated operations. Report coverage and gaps against the [migration matrix](NATIVE_MIGRATION.md). When continuing development, start with the first outstanding dependency.
 
 ## Check the branch and worktree
 
-1. Write only to `agent/codex/native-mac-test` in [VictorQi/peach](https://github.com/VictorQi/peach). Use a fresh development clone or a verified existing one. Never switch branches in a production checkout. Check remotes, worktrees, branches, commits and untracked files first. Preserve existing changes.
+1. Check the remote, worktrees, commits and untracked files in a development clone of [VictorQi/peach](https://github.com/VictorQi/peach). Preserve local work. The historical `agent/codex/native-mac-test` branch predates phase 6. Start new verification from the latest `origin/master`. Never switch branches in a production checkout.
 2. Read [AGENTS.md](../../AGENTS.md), the [worktree instructions](../../.claude/skills/peach-worktree/SKILL.md) and the [cross-platform rules](../../.claude/skills/peach-cross-platform/SKILL.md). Use the relevant repository skills. Check the project, branch and coverage of existing code indexes. Confirm calls across language boundaries in the current source and at runtime.
-3. Fetch the remote state in the development clone. `scripts/agent_worktree.py create` starts at the main checkout's `HEAD`. Verify the starting point before creating an isolated worktree with an unused task name. Run these checks in the new worktree. Confirm the migration baseline is an ancestor and both printed commits match. If local work already exists, inspect the differences and preserve both sides. Never force an overwrite.
+3. Run `git fetch origin` in the development clone. Verify that the main checkout is at `origin/master` before running `scripts/agent_worktree.py create` with an unused task name. In the new worktree, confirm that the phase 6 merge is an ancestor and both commit IDs match. If there are local commits, compare both sides before resuming.
 
 ```sh
-git fetch origin
-git merge-base --is-ancestor 6b739845921e3af3dae42af10f51a160be4d771d HEAD
+git merge-base --is-ancestor c4845f59158322b3bf0488cddc47564e1c97b13d HEAD
 git rev-parse HEAD
-git rev-parse origin/agent/codex/native-mac-test
+git rev-parse origin/master
 ```
 
-Recover progress from the [assessment](RUST_BACKEND_ASSESSMENT.md), [page calls](REACT_PYTHON_ROUTES.md), [route ownership](NATIVE_ROUTES.tsv) and [ADRs 0198–0204](../adr/README.md). If local Beads records are missing, use the matrix, commits and regression evidence without overwriting any task database. Keep the verification branch as the baseline even when `master` exists locally.
+Recover progress from the [assessment](RUST_BACKEND_ASSESSMENT.md), [page calls](REACT_PYTHON_ROUTES.md), [route ownership](NATIVE_ROUTES.tsv) and [ADRs 0198–0204](../adr/README.md). If local Beads records are missing, use the matrix, commits and regression evidence without overwriting any task database.
 
 ## Isolate production
 
@@ -46,7 +45,6 @@ export PYO3_PYTHON="$PWD/.venv/bin/python"
 export PYO3_BUILD_EXTENSION_MODULE=1
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
 cargo build --release --locked --target-dir target -p peach-media -p peach-python
 ./scripts/test.sh auto --gate --base origin/master
 ./scripts/test.sh full
@@ -78,11 +76,11 @@ Use an isolated browser profile, `frontend/e2e/native-media.ts` and existing loo
 
 ## Continue replacing the Python backend
 
-Fix migration defects exposed on the Mac first. Follow dependencies in the matrix. If `avatarpick` has passed original-page verification and `review` has yet to start, pick up `native-review`. If the branch has advanced, resume at the first outstanding item.
+The original pages and commands for phases 5 and 6 have passed verification on `master`. Recheck the [phase 6 paths](TESTING.md#phase-6-regression-tests) in isolation and record Mac-specific gaps. Python still hosts ASGI, owns transactions and timers, and manages desktop processes.
 
-1. Complete `review`, `jav`, `follow`, `feeds`, `download`, `browser`, `ai` and `diag` in phase five.
-2. Complete `backup`, `auth`, `pages`, `service`, `scheduler`, `cli` and `desktop` in phase six. Host the original interface and business logic entirely in Rust.
-3. In phase seven, follow `retire`, `setup` and `accept` across all entry points. Remove production Python, PyO3, fallbacks and packaging dependencies. Inspect artifacts, dynamic dependencies and child processes. Test fresh startup, upgrades, data retention, exit, recovery and rollback in an isolated environment without Python. Development tools may remain separate. Verify the Windows tray and signed installer on their target platform.
+1. `retire` covers production callers, the PyO3 bridge, fallback paths, build dependencies and child processes. Verify startup, playback, task recovery and shutdown without Python. Development tools can remain separate.
+2. `setup` covers signed installation, upgrades, data retention, removal and rollback. Verify the Windows tray and installer on Windows.
+3. `accept` covers production verification and release after separate authorization.
 
 Keep the original React, TypeScript, BoardUI, player, configuration, SQLite schema, media identities and permission boundaries. Assign one writer per state. Reuse suitable Rust code. Avoid introducing Vue, `next_*` tables, another domain model or a second resident service.
 
@@ -90,14 +88,6 @@ Deliver one complete user path per batch. Capture existing behavior with Given/W
 
 ## Commit and continue
 
-Run focused regressions, exercise the original UI and pass the local Gate for each batch. Run the full suite as warranted. Update the migration matrix and task records. Review files individually, commit and run `preflight --target origin/master` under the worktree rules. Fetch again, confirm the remote commits are included and push only a fast-forward update.
+Record the tested commit, commands, results, remaining Python responsibilities and rollback steps. Keep logs and screenshots local. Update the matrix only for verified paths.
 
-```sh
-git fetch origin
-git merge-base --is-ancestor origin/agent/codex/native-mac-test HEAD &&
-  git push origin HEAD:refs/heads/agent/codex/native-mac-test
-git rev-parse HEAD
-git ls-remote --heads origin refs/heads/agent/codex/native-mac-test
-```
-
-Check each exit status and verify that the remote commit matches the local one. Push only to the specified development branch. Skip waiting for or retrying GitHub CI. Never automatically open a PR, merge, force-push, tag or publish. Briefly report user-facing capabilities, evidence, remaining Python, rollback and the next item after each batch, then continue. Record conditions for revisiting external blockers and proceed with independent work. Obtain separate explicit authorization for real data writes, production cutover, release signing and publication.
+For authorized changes, follow the [worktree procedure](../../.claude/skills/peach-worktree/SKILL.md). Review files individually, commit, run preflight and Gate, and push the task branch. Verify the PR, run `ready` and use `integrate` from the main checkout. Check the remote commit and remove the completed worktree with a branch-specific `prune` preview followed by `--apply`. A verification-only task ends with the report. Real data writes, production cutover, release signing and publication require separate approval.
