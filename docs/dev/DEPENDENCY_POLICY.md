@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/DEPENDENCY_POLICY.md sha256:ec679038a9dc -->
+<!-- translated-from: docs/zh-CN/dev/DEPENDENCY_POLICY.md sha256:823f115e82a7 -->
 
 # Dependency and reuse policy
 
@@ -27,6 +27,12 @@ Check each item. Where the "Enforcement" column names a test, not meeting the co
 | Verbatim source copies | Put them in a separate folder with an `ORIGIN.md` giving the source, the pinned commit or file hashes, and the differences. Don't change the copy; combine differences in Peach's own folders | The BoardUI and EvilCharts copies are compared file by file against `UPSTREAM.sha256` by `tests/test_frontend_build.py`; others are review only |
 | Reference implementations | When an external project isn't suitable as a runtime dependency but has a more mature data model or algorithm, pin a revision as a reference. When the license doesn't allow derivatives or the source is unstable, use it only as behavioral evidence and don't copy code. `docs/reference-sources.json` records the hash, revision and license at the time of reference; the original text is cached only in the local data directory (ADR-0186) | Review only |
 | Keeping an in-house implementation | State the rejected candidates and the constraints that can't be replaced; "special requirements" alone isn't enough. Register it in the matching table in this document | Review only |
+
+## Standalone service and tray
+
+`peach-retire` uses Axum and Tokio for local HTTP, connections and jobs, Clap for command parsing, and rusqlite for the existing SQLite ledger. It reuses the workspace domain crates and SQL migrations. scrypt, HMAC, SHA-256 and system randomness support the existing password and device session formats. TOML and Serde handle configuration, and tempfile stages changes in the destination directory.
+
+`peach-tray` reuses the desktop lifecycle. tray-icon and windows-sys handle the icon and messages, open launches local pages on request, and rfd handles folder selection. Packaging checks both dependency trees and collects notices from actual Cargo artifacts. The standalone package never loads the transitional extension.
 
 ## Local media worker
 

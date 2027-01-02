@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:a7db25ede10d -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:9f03b1ae3f4f -->
 
 # Peach Native migration matrix
 
@@ -8,7 +8,9 @@
 
 **Phase 6 on `master`.** All seven paths passed verification through the original pages or commands. [Changes from backup through desktop](https://github.com/VictorQi/peach/compare/9a9a7bd13...c4845f591) include the implementation, tests and fallback boundaries. Python still hosts ASGI, manages transactions and timers, and controls desktop processes. The Rust extension still uses PyO3.
 
-Phase 7 starts with `retire`. See the [phase 6 regression commands](TESTING.md#phase-6-regression-tests).
+Phase 7 is validating the standalone entry points. In the Windows preview, `peach-tray.exe` starts the adjacent `peach.exe`. Setup, sign-in, incremental folder scans, search, direct playback and resume use a separate data directory. The existing release keeps its current launcher. See [Standalone entry points](TESTING.md#standalone-entry-points).
+
+To replay a library, freeze a consistent copy of its ledger, storage identities and required caches. Verify upgrades, history, links, pagination, search and playback before adding a folder to that same copy. Scan just the added folder, compare the original records and check the results after a rescan. Keep previous hosts' job records without executing those jobs. Keep verification evidence and personal data out of Git.
 
 ## Rust replacement and distribution criteria
 
@@ -70,7 +72,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 6 | `scheduler` | Resume scheduled jobs and file discovery | — | service | Original UI verified |
 | 6 | `cli` | Preserve CLI and maintenance commands | — | scheduler | Original UI verified |
 | 6 | `desktop` | Start, update and quit from the Windows tray | 11 / 2 | cli | Original UI verified |
-| 7 | `retire` | Remove Python from the runtime and build output | — | desktop | Pending analysis |
+| 7 | `retire` | Remove Python from the runtime and build output | — | desktop | Core local workflows verified through the standalone entry points. Other endpoints and failure paths are in progress. |
 | 7 | `setup` | Sign, install, upgrade and roll back on Windows | — | retire | Pending analysis |
 | 7 | `accept` | Approve and verify production rollout | — | setup | Pending analysis |
 

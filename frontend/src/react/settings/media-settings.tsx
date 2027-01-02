@@ -88,7 +88,7 @@ const libraryFields = (row: MediaRow) => ({
 const stagesOf = (row: MediaRow): readonly Stage[] =>
   row.library_stages ? AUTO_STAGES.filter(stage => row.library_stages.split(',').includes(stage)) : [];
 interface FieldErrors { media_dirs?: string[]; port?: string }
-interface SaveResult { saved: boolean; url: string; revision: string }
+interface SaveResult { saved: boolean; url: string; revision: string; restart_required?: boolean }
 
 const blankRow = (path = ''): MediaRow => ({
   path, transport: path.startsWith('smb://') ? 'smb' : 'filesystem', location: 'local', root: '', library_id: randomId(), library: '', library_icon: '',
@@ -235,7 +235,8 @@ function MediaForm({ data, receipt, active }: ConfigurationGroupProps & { active
       revision.current = result.revision;
       setRowErrors([]);
       receipt(t('settings:shared.settingsSaved'));
-      setSaved(result);
+      if (result.restart_required === false) location.assign(result.url);
+      else setSaved(result);
     }, (cause) => {
       const fields = fieldErrorsOf(cause);
       setRowErrors(fields?.media_dirs ?? []);

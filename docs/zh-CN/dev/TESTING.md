@@ -211,6 +211,19 @@ macOS/Linux 的第一个参数必须是范围（`auto`、`full` 或某个域）�
 
 源码运行前执行 `cargo build --release --locked -p peach-media --target-dir target`，扫描入口会使用 `target/release` 下的程序。Windows 打包入口调用 `scripts/build_native_media.ps1`，核对程序与目标依赖许可后放入 `tools/native`。定向验证不签发交付记录。流程与剩余 Python 依赖见[迁移矩阵](NATIVE_MIGRATION.md)。
 
+## 独立入口验证
+
+在 Windows 工作树使用 PowerShell 7.2 以上版本。构建需要 Rust 工具链与已构建的前端资源。验证使用临时数据根和合成视频，浏览器路径需要本机 Chrome、Node 和 FFmpeg。
+
+```powershell
+& .\scripts\test.ps1 -Focus test_native_retire
+& .\scripts\build_native_portable.ps1
+```
+
+解压 `build/native-portable` 的 ZIP，运行 `peach-tray.exe`。默认数据目录是 `%LOCALAPPDATA%\Peach Native\peach-data`。使用副本前先退出试用托盘，把 `PEACH_DATA_ROOT` 指向独立的副本。用 `peach.exe migrate status` 核对版本，升级副本使用 `peach.exe migrate upgrade --yes`。直接运行服务时，`peach.exe serve --port 0` 输出本机访问地址。
+
+验证运行目录、PATH、进程与加载库，检查首次设置、密码、撤销、扫描、搜索、播放、续播、暂停和取消。使用已有内容时，从设置添加另一个目录，保存并扫描，确认原记录保留。试用包未签名，正式安装与生产切换条件见[迁移矩阵](NATIVE_MIGRATION.md)。
+
 ## 第六阶段回归测试
 
 使用临时数据根与合成样本。第一条命令检查备份恢复、设备撤销、深链接和同端口重启。第二条检查任务恢复、命令行重复启动、托盘退出和更新设置保存。

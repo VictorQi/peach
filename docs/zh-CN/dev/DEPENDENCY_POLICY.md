@@ -26,6 +26,12 @@
 | 参考实现 | 外部项目不适合作运行依赖、但数据模型或算法更成熟时，固定 revision 作参考；许可不允许派生或来源不稳定时只作行为证据，不复制代码。`docs/reference-sources.json` 登记哈希、revision 与参考时的许可，原文只缓存在本机数据目录（ADR-0186） | 仅评审 |
 | 保留自研 | 写明被拒绝的候选和不可替代的约束，不能只写「特殊需求」；登记进本文对应的表 | 仅评审 |
 
+## 独立服务与托盘
+
+`peach-retire` 用 Axum 与 Tokio 处理本机 HTTP、连接和队列，Clap 解析命令，rusqlite 直接打开原 SQLite 账本。复用工作区的领域模块与 SQL 迁移。scrypt、HMAC、SHA-256 和操作系统随机源沿用原有口令与设备会话格式。TOML 和 Serde 读写配置，tempfile 在目标目录暂存文件。
+
+`peach-tray` 复用桌面生命周期，tray-icon 和 windows-sys 处理托盘和消息，open 打开用户选择的本机页面，rfd 提供目录选择。打包时按 Cargo 实际构建的目标收集第三方许可，检查服务和托盘的依赖树。独立包不加载过渡扩展。
+
 ## 本地媒体进程
 
 在工作区的 `Cargo.toml` 与 `Cargo.lock` 中固定直接依赖和解析结果。用 `--locked` 构建，依赖变化后运行 `cargo audit`。Dependabot 跟踪仓库根的 Cargo 清单。
