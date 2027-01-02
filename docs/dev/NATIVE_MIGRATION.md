@@ -1,10 +1,28 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:00b94ff6b1d1 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:a7db25ede10d -->
 
 # Peach Native migration matrix
 
 **English** · [简体中文](../zh-CN/dev/NATIVE_MIGRATION.md)
 
 [Assessment](RUST_BACKEND_ASSESSMENT.md) · [UI call sites](REACT_PYTHON_ROUTES.md) · [Endpoint ownership](NATIVE_ROUTES.tsv) · [Local media boundary](../adr/0198-native-media-worker.md)
+
+**Phase 6 on `master`.** All seven paths passed verification through the original pages or commands. [Changes from backup through desktop](https://github.com/VictorQi/peach/compare/9a9a7bd13...c4845f591) include the implementation, tests and fallback boundaries. Python still hosts ASGI, manages transactions and timers, and controls desktop processes. The Rust extension still uses PyO3.
+
+Phase 7 starts with `retire`. See the [phase 6 regression commands](TESTING.md#phase-6-regression-tests).
+
+## Rust replacement and distribution criteria
+
+**Peach still requires both Python and Rust. A standalone Rust release is not ready.** Verify each target platform and architecture separately. React assets and declared native dependencies such as FFmpeg can stay. Development and tests may use Python. Installing and running Peach must be independent of Python.
+
+| Conclusion | Required verification |
+| --- | --- |
+| Production Python replaced (`retire`) | Exercise every migration row and endpoint without Python, including dynamic routes, jobs, maintenance commands and error recovery. Rust starts the service, CLI and desktop app. No production path calls or falls back to Python. Inspect build dependencies, unpacked artifacts, process trees and loaded libraries for embedded interpreters, Python runtimes, PyO3 bridges and Python subprocesses. All must be absent from production. |
+| Ready for distribution (`setup`) | After `retire`, build a candidate from the same commit using the lockfiles. Verify signatures, dependency licenses and checksums. Install on a clean system without Python, source code or developer tools. Exercise setup, login, scan, search, playback, task cancellation and recovery after restart, backup and restore, CLI commands and desktop exit. With a synthetic library from the previous version, verify in-place upgrade, interrupted upgrade recovery, data retention on uninstall and rollback. Compare the ledger, paths and user settings. |
+| Released (`accept`) | With separate authorization, verify in production and publish the same tested artifact. Record the version, artifact checksum and rollback results. |
+
+Record the commit, OS and architecture, build commands, artifact inventory, runtime evidence, test results and reasons for skips per platform. Any failed, skipped or undocumented applicable check leaves that criterion open. Results apply only to the tested platform.
+
+## Migration status
 
 Each row represents an independently verifiable user path. The module identifies the local Beads issue `native-<module>`. Prerequisites give the verification order. A path moves through pending analysis, behavior characterized, tests established, Rust implemented, contract verified, original UI verified, Python implementation removed and delivered. A transitional change can merge earlier. Delivery requires retiring all production Python callers for that path and recording verification and integration.
 
@@ -48,7 +66,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 6 | `backup` | Upgrade, back up and restore the existing ledger | 3 / 0 | diag | Original UI verified |
 | 6 | `auth` | Complete setup and enforce library access | 16 / 3 | backup | Original UI verified |
 | 6 | `pages` | Serve the existing pages and assets | 0 / 161 | auth | Original UI verified |
-| 6 | `service` | Host settings, network and health endpoints | 11 / 5 | pages | Original UI verified |
+| 6 | `service` | Start the service, check readiness and save network settings | 11 / 5 | pages | Original UI verified |
 | 6 | `scheduler` | Resume scheduled jobs and file discovery | — | service | Original UI verified |
 | 6 | `cli` | Preserve CLI and maintenance commands | — | scheduler | Original UI verified |
 | 6 | `desktop` | Start, update and quit from the Windows tray | 11 / 2 | cli | Original UI verified |

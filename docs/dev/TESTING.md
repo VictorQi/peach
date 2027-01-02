@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:6ce8a40627c1 -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:b9e0ada0a0e2 -->
 
 # Testing
 
@@ -212,6 +212,17 @@ On Windows and macOS, `test_native_playback` starts from search and checks two s
 `test_native_avatarpick` compares alias conflicts, candidate groups and crop coordinates in isolated ledgers. It injects provenance write failures, reassignment and interrupted alias batches. With `PEACH_FACE_MODELS` set to the verified bundled models, the original page selects the cover and then the fifth tile of a synthetic video. After restart, check the active and historical images and confirm background refresh preserves the manual selection.
 
 For a source checkout, run `cargo build --release --locked -p peach-media --target-dir target`. Scans pick up the binary under `target/release`. The Windows packaging entry calls `scripts/build_native_media.ps1`, checks the binary and target dependency licenses and puts them under `tools/native`. Focused tests do not produce delivery evidence. See the [migration matrix](NATIVE_MIGRATION.md) for behavior and remaining Python dependencies.
+
+## Phase 6 regression tests
+
+Use a temporary data root and synthetic fixtures. The first command covers backups, device revocation, deep links and service restarts on the same port. The second covers task recovery, duplicate CLI runs, tray shutdown and the saved update preference.
+
+```powershell
+& .\scripts\test.ps1 -Focus test_native_backup,test_native_auth,test_native_pages,test_native_service
+& .\scripts\test.ps1 -Focus test_native_scheduler,test_native_cli,test_native_desktop
+```
+
+On macOS, pass one `--focus` per module to `./scripts/test.sh auto`. Follow the [isolation guide](NATIVE_MAC.md) and record platform skips separately. The desktop tests use the original settings page and stand-ins for system operations. Signed installation and production cutover require separate verification.
 
 ## Focused debugging
 
