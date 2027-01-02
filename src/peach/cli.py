@@ -34,7 +34,7 @@ from .sync import LedgerSync, device_id
 from .sync import plan as sync_plan
 from .sync import writer_device
 from . import tunnel
-from . import interface_text
+from . import interface_text, native_stream
 from .interface_text import cli as _t
 
 
@@ -507,6 +507,17 @@ def _init_interactive(
     return 0
 
 
+def _scan_scope(args: argparse.Namespace, locations) -> str:
+    configured = args.location == "configured"
+    if module := native_stream.extension():
+        return module.cli_scan(configured, args.root is not None, args.location in locations)
+    if args.root is not None:
+        return "root"
+    if configured:
+        return "configured"
+    return "source" if args.location in locations else "unknown"
+
+
 def _scan(args: argparse.Namespace) -> int:
     """`peach scan <来源ID> [根目录]`：根目录省略时逐个扫该来源的全部数据库路径前缀（本机目录按挂载表取）。"""
     _require_readable_settings()
@@ -517,7 +528,8 @@ def _scan(args: argparse.Namespace) -> int:
     config = settings_file.active()
     mounts = location_mount_values()
     try:
-        if args.location == "configured" and args.root is None:
+        scope = _scan_scope(args, config.locations)
+        if scope == "configured":
             from .platform import root_online, translate_ledger_path
             from .smb_media import resolve
             for location, declared in config.locations.items():
@@ -529,8 +541,8 @@ def _scan(args: argparse.Namespace) -> int:
                     scan.scan_location(args.db, location, root, declared_roots=config.locations,
                                        mounts=mounts, report=lambda line: print(line, flush=True))
             return 0
-        if args.root is None:
-            if args.location not in config.locations:
+        if scope != "root":
+            if scope == "unknown":
                 known = _t("listSeparator").join(sorted(config.locations)) or _t("scan.noneDeclared")
                 raise SystemExit(_t("scan.unknownSource", location=repr(args.location), known=known))
             roots = tuple(config.locations[args.location])
@@ -553,18 +565,24 @@ def _local(error) -> str:
     return interface_text.text(f"server:{error.code}", error.params, interface_text.local_language())
 
 
-def _processing_line(state: dict) -> str:
+def _processing_line(state: dict) -> tuple[str, bool]:
     """一行进度，口径同页面的 `processingLine`：总量已知写完成数，扫描目录时写已发现的文件数。"""
     from . import interface_text
     from .task_stages import stage_code
     code = stage_code(state)
     stage = interface_text.label(f"server:stage.{code}", str(state['stage']), language=interface_text.local_language()) \
         if code else str(state['stage'])
-    if state.get('total'):
-        return _t("process.progress", stage=stage, checked=state.get('checked', 0), total=state['total'])
-    if state.get('current_action') == 'scanning_files' or code == 'library.scanFiles':
-        return _t("process.discovered", stage=stage, count=f"{state.get('scanned', 0):,}")
-    return stage
+    scanning = state.get('current_action') == 'scanning_files' or code == 'library.scanFiles'
+    if module := native_stream.extension():
+        display, terminal = module.cli_progress(bool(state.get("total")), scanning, state.get("status") or "")
+    else:
+        display = "progress" if state.get("total") else "discovered" if scanning else "stage"
+        terminal = state.get('status') in ('complete', 'failed', 'cancelled')
+    if display == "progress":
+        return _t("process.progress", stage=stage, checked=state.get('checked', 0), total=state['total']), terminal
+    if display == "discovered":
+        return _t("process.discovered", stage=stage, count=f"{state.get('scanned', 0):,}"), terminal
+    return stage, terminal
 
 
 def _processing_reporter(handle):
@@ -574,10 +592,9 @@ def _processing_reporter(handle):
     last = None
     def report(state):
         nonlocal last
-        terminal = state.get('status') in ('complete', 'failed', 'cancelled')
+        line, terminal = _processing_line(state)
         handle.store.progress(handle.run_id, current=state.get('checked'), total=state.get('total'),
                               throttle=0 if terminal else PROGRESS_INTERVAL, **stage_progress(state))
-        line = _processing_line(state)
         if line != last:
             print(line, flush=True)
             last = line
@@ -589,11 +606,48 @@ def _process_library(args: argparse.Namespace) -> int:
 
     后继写成 `pending` 行，由服务的后继通道执行：服务下次派发后继或重启时会领走。
     """
+    from filelock import FileLock, Timeout
+    from .jobs import TaskRunConflict
+    from .update_tasks import state_for
+
+    _require_readable_settings()
+    initialized = args.db.is_file() and args.db.stat().st_size > 0
+    configured = args.location == "configured"
+    if module := native_stream.extension():
+        action = module.cli_process(initialized, configured)
+    else:
+        action = "missing" if not initialized else "exclusive" if configured else "run"
+    if action == "missing":
+        print(_t("status.missingDb", path=args.db))
+        print(_t("notInitialized"))
+        return 4
+    if action == "run":
+        return _run_processing(args)
+    # 进程退出会释放系统锁。既有全库处理锁仍负责与网页和后台任务互斥。
+    lock = FileLock(state_for(args.db).parent / "cli-process.lock", timeout=0)
+    try:
+        lock.acquire()
+    except Timeout:
+        conflict = TaskRunConflict(interface_text.text("server:labels.cli.libraryProcessing"), None)
+        print(_local(conflict))
+        return conflict.exit_code
+    try:
+        return _run_processing(args)
+    finally:
+        lock.release()
+
+
+def _processing_outcome(status: str) -> tuple[str, int]:
+    if module := native_stream.extension():
+        return module.cli_outcome(status)
+    return {"complete": ("succeeded", 0), "cancelled": ("cancelled", 130)}.get(status, ("failed", 1))
+
+
+def _run_processing(args: argparse.Namespace) -> int:
     from . import native_media
     from .library_processing import process_library
     from .repository import LedgerDatabase
     from .task_runs import cli_run, declared_rows
-    _require_readable_settings()
     config = settings_file.active()
     with cli_run('library-processing', args.db,
                  label=interface_text.text('server:labels.cli.libraryProcessing')) as handle:
@@ -603,25 +657,27 @@ def _process_library(args: argparse.Namespace) -> int:
                                      config.directory('generated') / 'covers', location=args.location,
                                      media_worker=native_media.executable(), run_id=handle.run_id,
                                      database=LedgerDatabase(args.db), report=_processing_reporter(handle))
-        except JobCancelled:
+        except (JobCancelled, KeyboardInterrupt):
+            result = {"status": "cancelled"}
+        outcome, exit_code = _processing_outcome(result["status"])
+        if outcome == "cancelled":
             handle.finish('cancelled', error=interface_text.text('server:errors.processingControl.userStopped'),
                           error_code='errors.processingControl.userStopped')
             print(_t("process.cancelled"))
-            return 130
+            return exit_code
         rows = declared_rows(result.get('followups'))
         queued = handle.store.enqueue_followups(handle.run_id, rows)
         if rows:
             print(_t("process.followups", declared=len(rows), queued=len(queued['queued']),
                      duplicates=queued['duplicates']), flush=True)
-        complete = result['status'] == 'complete'
-        failure = {} if complete else (
+        failure = {} if outcome == "succeeded" else (
             {'error': str(result['error']), 'error_code': result.get('error_code'),
              'error_params': result.get('error_params')} if result.get('error')
             else {'error': interface_text.text('server:errors.cli.processingIncomplete'),
                   'error_code': 'errors.cli.processingIncomplete'})
-        handle.finish('succeeded' if complete else 'failed',
+        handle.finish(outcome,
                       summary={'followups': len(queued['queued'])}, **failure)
-    return 0 if complete else 1
+    return exit_code
 
 
 def _create_data_tree(config: settings_file.PeachConfig) -> None:

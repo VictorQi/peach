@@ -157,7 +157,7 @@ core = [
 ]
 packaging = [
     "test_dependency_policy.py", "test_buildinfo.py", "test_onboarding.py", "test_macos_standalone.py",
-    "test_cli.py", "test_server.py", "test_versioning.py", "test_frontend_build.py",
+    "test_cli.py", "test_native_cli.py", "test_server.py", "test_versioning.py", "test_frontend_build.py",
     "test_frontend_preflight.py", "test_cloudflared_packaging.py", "test_desktop_installer.py",
     "test_ffmpeg_build.py", "test_ffmpeg_bundle.py", "test_untrunc_build.py", "test_macos_media.py",
     "test_face_models_bundle.py", "test_metadata_amane_bridge.py", "test_release_candidate.py",
@@ -445,6 +445,10 @@ scopes = ["core", "sync", "tooling", "web"]
 [[auto_scope_prefixes]]
 prefix = "native/scheduler/"
 scopes = ["core", "follow", "media", "web"]
+
+[[auto_scope_prefixes]]
+prefix = "native/cli/"
+scopes = ["core", "tooling", "packaging"]
 
 [[auto_scope_prefixes]]
 prefix = "native/read/"

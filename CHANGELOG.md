@@ -24,6 +24,7 @@ Entries are written for users to scan: one sentence each, saying where something
 
 ### Fixed / 修复
 
+- **Library**: Cancelling command-line processing stops follow-up tasks from being queued. Starting it twice for the same configured library reports a conflict. / **馆藏**：取消命令行处理后，不再安排后续任务。对同一已配置馆藏重复启动处理时会提示冲突。
 - **Library**: After a restart, finished tasks stay finished. New files are registered once even when checks overlap. / **馆藏**：重启后已结束的任务不会再执行。多次检查同时进行时，新文件只登记一次。
 - **Desktop**: If the service fails to start, you can retry on the same port immediately. / **桌面**：服务启动失败后，可以立即使用原端口重试。
 - **Interface**: Page assets now load uncompressed when the browser explicitly declines gzip, even if it accepts other encodings. / **界面**：浏览器明确拒绝 gzip 时，页面资源会按原文传输。
