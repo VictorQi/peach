@@ -24,6 +24,7 @@ Entries are written for users to scan: one sentence each, saying where something
 
 ### Fixed / 修复
 
+- **Desktop**: After you quit the tray, pending checks no longer restart the service or begin an update download. / **桌面**：退出托盘后，尚未完成的检查不会再启动服务或下载更新。
 - **Library**: Cancelling command-line processing stops follow-up tasks from being queued. Starting it twice for the same configured library reports a conflict. / **馆藏**：取消命令行处理后，不再安排后续任务。对同一已配置馆藏重复启动处理时会提示冲突。
 - **Library**: After a restart, finished tasks stay finished. New files are registered once even when checks overlap. / **馆藏**：重启后已结束的任务不会再执行。多次检查同时进行时，新文件只登记一次。
 - **Desktop**: If the service fails to start, you can retry on the same port immediately. / **桌面**：服务启动失败后，可以立即使用原端口重试。

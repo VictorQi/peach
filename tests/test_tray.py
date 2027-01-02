@@ -891,7 +891,7 @@ class LaunchdRelaunchExitCodeTests(unittest.TestCase):
             instance.return_value.is_running.return_value = False
             self.assertEqual(tray_main(["--silent"]), 0)
         menu.assert_not_called()
-        manager.return_value.stop_owned.assert_called_once_with()
+        manager.return_value.stop_owned.assert_called_once_with(exiting=True)
         instance.return_value.close.assert_called_once_with()
         self.assertTrue(any("Failed to update abnormal-exit recovery" in line for line in logs.output),
                         "旧启动项刷新失败只记日志，不拦启动")

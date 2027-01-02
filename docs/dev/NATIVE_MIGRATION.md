@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:07453537f571 -->
+<!-- translated-from: docs/zh-CN/dev/NATIVE_MIGRATION.md sha256:00b94ff6b1d1 -->
 
 # Peach Native migration matrix
 
@@ -51,7 +51,7 @@ The inventory uses `52bc6a576` as its baseline. Deduplicating by method and path
 | 6 | `service` | Host settings, network and health endpoints | 11 / 5 | pages | Original UI verified |
 | 6 | `scheduler` | Resume scheduled jobs and file discovery | — | service | Original UI verified |
 | 6 | `cli` | Preserve CLI and maintenance commands | — | scheduler | Original UI verified |
-| 6 | `desktop` | Start, update and quit from the Windows tray | 11 / 2 | cli | Pending analysis |
+| 6 | `desktop` | Start, update and quit from the Windows tray | 11 / 2 | cli | Original UI verified |
 | 7 | `retire` | Remove Python from the runtime and build output | — | desktop | Pending analysis |
 | 7 | `setup` | Sign, install, upgrade and roll back on Windows | — | retire | Pending analysis |
 | 7 | `accept` | Approve and verify production rollout | — | setup | Pending analysis |
@@ -451,3 +451,9 @@ Rust chooses recovery actions, next deadlines, due items and probe outcomes. Pyt
 The desktop executable recognizes help and maintenance commands from the existing registry. An explicit directory takes precedence when scanning. If the ledger is uninitialized, `process configured` returns 4 without creating an empty ledger. A second process targeting the same ledger reports a conflict. Cancellation returns 130 and records a cancelled task without queuing follow-up work.
 
 Rust selects the entry point, scan scope, processing mode, progress display and exit status. Python parses arguments, holds the process lock and calls the existing transactions. `test_native_cli` compares command output and exit codes on two temporary ledgers and checks duplicate launches and cancellation. Roll back the command entry point and extension together. Existing settings and task records remain valid.
+
+## Starting and quitting the Windows tray
+
+After setup, the tray can retry a failed service start. Quitting stops only services started by the tray. Late health checks cannot restart them. Login and desktop shortcuts keep their own launch options. Disabling automatic checks persists when settings reopen. A check already in progress cannot start a download after shutdown begins.
+
+Rust selects the action for each service, retry interval, shortcut options and update policy. Python owns the tray, child processes, login item and update files. `test_native_desktop` uses temporary settings with the original page and test doubles for process and update operations to verify retries, shutdown and external services. Roll back the desktop executable and extension together. Upgrades and removal of installed builds still require installation testing.

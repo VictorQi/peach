@@ -13,7 +13,7 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from . import distribution, interface_text, release_updates, sparkle_update, standalone_update
+from . import distribution, interface_text, native_stream, release_updates, sparkle_update, standalone_update
 from .fsutil import atomic_write_text
 from .user_messages import UserFacingError, UserValueError
 
@@ -30,6 +30,17 @@ STOP_JOIN_SECONDS = 5.0
 DISK_FULL_RETRY_SECONDS = 3600.0
 
 
+def _settings_error(mode, hours) -> str | None:
+    if module := native_stream.extension():
+        return module.desktop_settings(mode if isinstance(mode, str) else "",
+                                       hours if type(hours) is int and 0 <= hours <= 65535 else 0)
+    if mode not in ("off", "check", "download"):
+        return "errors.automaticUpdates.chooseMode"
+    if type(hours) is not int or hours not in (6, 24, 168):
+        return "errors.automaticUpdates.chooseInterval"
+    return None
+
+
 class AutomaticUpdates:
     def __init__(self, root: Path, *, available: bool):
         self.path = root / "automatic-updates.json"
@@ -41,8 +52,7 @@ class AutomaticUpdates:
     def read(self) -> dict:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            if (not isinstance(data, dict) or data.get("mode") not in ("off", "check", "download")
-                    or type(data.get("interval_hours")) is not int or data["interval_hours"] not in (6, 24, 168)):
+            if not isinstance(data, dict) or _settings_error(data.get("mode"), data.get("interval_hours")):
                 raise ValueError("invalid settings")
             return data
         except FileNotFoundError:
@@ -91,10 +101,8 @@ class AutomaticUpdates:
         if not self.available:
             raise UserValueError("errors.automaticUpdates.needsTray")
         mode, hours = body.get("mode"), body.get("interval_hours")
-        if mode not in ("off", "check", "download"):
-            raise UserValueError("errors.automaticUpdates.chooseMode")
-        if type(hours) is not int or hours not in (6, 24, 168):
-            raise UserValueError("errors.automaticUpdates.chooseInterval")
+        if error := _settings_error(mode, hours):
+            raise UserValueError(error)
         if mode == "download" and not (distribution.in_app_update() or sparkle_update.available()):
             raise UserValueError("errors.automaticUpdates.downloadUnsupported")
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -111,13 +119,23 @@ class AutomaticUpdates:
         """距下次检查的秒数；没有可信的上次检查时间或已经到期时为 0。"""
         interval = data["interval_hours"] * 3600
         last = data.get("checked_at", 0) if data.get('listing_rule') == release_updates.LISTING_RULE else 0
-        if isinstance(last, (int, float)) and 0 <= now - last < interval:
+        if not isinstance(last, (int, float)) or last < 0 or last > now:
+            return 0.0
+        if module := native_stream.extension():
+            return module.desktop_remaining(data["interval_hours"], last, now)
+        if 0 <= now - last < interval:
             return last + interval - now
         return 0.0
 
+    def _should_download(self, mode: str, result: dict) -> bool:
+        available = result.get("state") == "available"
+        if module := native_stream.extension():
+            return module.desktop_download(mode, distribution.in_app_update(), available, self._stop.is_set())
+        return mode == "download" and distribution.in_app_update() and available and not self._stop.is_set()
+
     def tick(self) -> float | None:
         """到期就检查一次，返回距下次到期的秒数；关闭或不可用时返回 None，等改设置叫醒。"""
-        if not self.available:
+        if not self.available or self._stop.is_set():
             return None
         data = self.read()
         if data["mode"] == "off":
@@ -129,7 +147,7 @@ class AutomaticUpdates:
         try:
             with FileLock(str(self.path) + ".lock", timeout=0):
                 data = self.read()
-                if data["mode"] == "off":
+                if data["mode"] == "off" or self._stop.is_set():
                     return None
                 now = time.time()
                 remaining = self._remaining(data, now)
@@ -139,19 +157,22 @@ class AutomaticUpdates:
                     data.pop('result', None)
                 # 先落检查时间；进程中断后也按频率重试，多服务共用这一份记录。
                 self.write(dict(data, checked_at=now, listing_rule=release_updates.LISTING_RULE))
+                if self._stop.is_set():
+                    return None
                 result = release_updates.check()
                 data.pop("error", None)
                 data.pop("error_code", None)
                 data = dict(data, checked_at=now, result=result, listing_rule=release_updates.LISTING_RULE)
                 self.write(data)
                 # 以前在 macOS 独立包上存下的「自动下载」只按检查处理：那里没有应用内安装。
-                if data["mode"] == "download" and distribution.in_app_update() and result["state"] == "available":
+                if self._should_download(data["mode"], result):
                     job = standalone_update.public()
                     if job["state"] not in standalone_update.ACTIVE | {"ready"}:
                         try:
                             # 空间不够就不开始下载；提示留在记录里，下一次到期检查时再算。
                             standalone_update.ensure_space(result)
-                            standalone_update.start()
+                            if not self._stop.is_set():
+                                standalone_update.start()
                         except (ValueError, Timeout) as exc:
                             coded = ({"error_code": exc.code, "error_params": exc.params}
                                      if isinstance(exc, UserFacingError) else {})

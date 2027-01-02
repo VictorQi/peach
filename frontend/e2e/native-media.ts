@@ -44,7 +44,7 @@ const route = action.startsWith('scan-') ? '/data-cleanup#libraryProcessing'
   : action === 'discoveries' ? '/jav?tab=discover'
   : action === 'new-releases' ? '/jav?tab=releases'
   : action === 'want-list' ? '/jav?tab=wants'
-  : action === 'upgrade-controls' ? '/settings/library?section=' + encodeURIComponent('应用与维护')
+  : (action === 'upgrade-controls' || action === 'desktop-updates') ? '/settings/library?section=' + encodeURIComponent('应用与维护')
   : action === 'save' ? '/configuration' : (action === 'resume' || action.endsWith('-job')) ? '/tasks'
   : action === 'editions' ? '/?thumb=0&sort=new&dir=asc' : '/?thumb=0';
 const opened = await visit(browser, route, VIEWPORTS[0], async page => {
@@ -225,6 +225,8 @@ try {
     await verifyWants();
   } else if (action === 'upgrade-controls') {
     await upgradeControls();
+  } else if (action === 'desktop-updates') {
+    await verifyDesktopUpdates();
   } else if (action === 'browse-scanning') {
     await browseDuringScan();
   } else if (action === 'resume') {
@@ -564,6 +566,25 @@ async function verifyDiagnostics() {
   const disabled = await post('/api/app-feedback', { description: 'synthetic-disabled' });
   assert.equal(disabled.status(), 503);
   assert.deepEqual(problems, []);
+}
+
+async function verifyDesktopUpdates() {
+  const form = page.getByRole('form', { name: '自动更新', exact: true });
+  const toggle = form.getByRole('switch', { name: '自动检查新版本', exact: true });
+  await toggle.waitFor();
+  assert.equal(await toggle.isChecked(), true);
+  await toggle.press('Space');
+  const saved = page.waitForResponse(r => new URL(r.url()).pathname === '/api/configuration/automatic-updates'
+    && r.request().method() === 'POST');
+  await form.locator('button[type=submit]').click();
+  const response = await saved;
+  assert.equal(response.status(), 200);
+  assert.equal((await response.json()).mode, 'off');
+  await page.reload();
+  await toggle.waitFor();
+  assert.equal(await toggle.isChecked(), false);
+  await form.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(artifacts, 'desktop-updates.png'), animations: 'disabled' });
 }
 
 async function verifyResources() {

@@ -39,7 +39,7 @@ from .listening import is_loopback, loopback_origin_host
 from .mdns import lan_ipv4
 from .netwatch import NetworkChangeWatcher
 from .mount import mount_share as mount_smb_share
-from . import process_job
+from . import native_stream, process_job
 from .process_job import assign_to_job, create_kill_on_close_job
 from .tray_diagnostics import show_report as show_diagnostic_report
 from .tray_lifecycle import Lifecycle
@@ -365,6 +365,19 @@ class ServiceManager:
         # 通过健康检查、手动停止或换配置时清掉。
         self._crash_backoff: dict[str, tuple[int, float, object]] = {}
         self._lock = threading.RLock()
+        self._exiting = False
+
+    def _launch_action(self, spec: ServiceSpec, owned, exit_code) -> str:
+        alive = owned is not None and exit_code is None
+        unready = owned is not None and spec.name in self._awaiting_ready
+        if module := native_stream.extension():
+            action = module.desktop_service(self._exiting, alive, None, unready)
+            if action == "probe":
+                action = module.desktop_service(self._exiting, alive, self.healthy(spec), unready)
+            return action
+        if self._exiting or alive or self.healthy(spec):
+            return "leave"
+        return "retry" if unready else "launch"
 
     def healthy(self, spec: ServiceSpec) -> bool:
         # trust_env=False：健康检查永远直连回环。代理客户端（Stash 等）会设置系统级
@@ -532,10 +545,9 @@ class ServiceManager:
             for spec in self.specs:
                 owned = self._owned.get(spec.name)
                 exit_code = owned.poll() if owned is not None else None
-                if owned is not None and exit_code is None:
-                    continue
-                if self.healthy(spec):
-                    if owned is None:
+                action = self._launch_action(spec, owned, exit_code)
+                if action == "leave":
+                    if owned is None and not self._exiting:
                         logging.getLogger(__name__).warning(
                             "A healthy service is already on the %s port but was not launched by this tray; not taking it over", spec.name)
                     continue
@@ -546,7 +558,7 @@ class ServiceManager:
                     ran = f", ran {time.monotonic() - launched:.1f} s" if launched is not None else ""
                     readiness = "never passed a health check" if spec.name in self._awaiting_ready else "had passed health checks"
                     observed = f"previous child process exited with code {exit_code}{ran}, {readiness}"
-                    if spec.name in self._awaiting_ready and self._defer_crashed(spec.name, owned, exit_code):
+                    if action == "retry" and self._defer_crashed(spec.name, owned, exit_code):
                         continue
                 failures = self._failure_summary(spec.name)
                 if self._job is None:
@@ -582,7 +594,10 @@ class ServiceManager:
         streak, not_before, counted = self._crash_backoff.get(name, (0, now, None))
         if counted is not process:
             streak += 1
-            delay = 0.0 if streak == 1 else min(RESTART_BACKOFF_BASE * 2 ** (streak - 2), RESTART_BACKOFF_MAX)
+            if module := native_stream.extension():
+                delay = module.desktop_backoff(streak, RESTART_BACKOFF_BASE, RESTART_BACKOFF_MAX)
+            else:
+                delay = 0.0 if streak == 1 else min(RESTART_BACKOFF_BASE * 2 ** min(streak - 2, 32), RESTART_BACKOFF_MAX)
             not_before = now + delay
             self._crash_backoff[name] = (streak, not_before, process)
             if delay:
@@ -605,9 +620,11 @@ class ServiceManager:
                         name, elapsed, timeout, self._failure_summary(name))
         return False
 
-    def stop_owned(self, name: str | None = None) -> None:
+    def stop_owned(self, name: str | None = None, *, exiting: bool = False) -> None:
         """停掉自己拉起来的服务。给 `name` 就只停那一个（证书重签后只需重启 HTTPS）。"""
         with self._lock:
+            # 与启动共用一把锁，退出后到达的重启和健康轮询也不能再拉起服务。
+            self._exiting |= exiting
             if name is None:
                 processes = list(self._owned.values())
                 self._owned.clear()
@@ -1114,6 +1131,7 @@ class SetupGate:
         self.manager = manager
         self.config = config
         self._waiting = waiting
+        self._poll_lock = threading.Lock()
         self._instance = instance
         self._load = load
         self._popen = popen
@@ -1146,6 +1164,14 @@ class SetupGate:
         还没齐就原地等下一轮，而不是拿一组缺文件的规格去启动。mDNS 名同理由这里传进
         规格：明文口的跳转目标必须是人刚填的那个名字。
         """
+        if not self._poll_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._switch_services()
+        finally:
+            self._poll_lock.release()
+
+    def _switch_services(self) -> bool:
         reload_path = self.config.directory("state") / onboarding.RELOAD_NAME
         if not self._waiting and not reload_path.is_file():
             return False
@@ -1158,13 +1184,13 @@ class SetupGate:
             return False        # CA 还没生成完（或没有 openssl），下一轮再看
         if self._instance is not None:
             self._instance.relocate(config.directory("state") / "peach-tray.lock")
-        self._waiting = False
-        self.config = config
         self.manager.replace_specs(
             specs, log_dir=config.directory("logs"),
             extra_env={"PEACH_DATA_ROOT": str(config.data_root)},
         )
         self.manager.start_missing(reason="first-run setup finished, switching to the regular service")
+        self._waiting = False
+        self.config = config
         reload_path.unlink(missing_ok=True)
         self.notify(tray_text("tray.setup.loaded", url=normal_url(config)), "Peach")
         self.start_first_scan(config)
@@ -1631,7 +1657,7 @@ class PeachTray:
         if self.lifecycle is not None:
             self.lifecycle.stop(reason, os.getpid())
         self._stop_event.set()
-        self.manager.stop_owned()
+        self.manager.stop_owned(exiting=True)
         (icon or self.icon).stop()
 
     def poll_build_age(self, now: Callable[[], float] = time.monotonic) -> bool:
@@ -1673,7 +1699,12 @@ class PeachTray:
             if self._stop_event.is_set():
                 return
             # 先看首次设置有没有完成：切换会换掉 `manager.specs`，采样必须落在换完之后。
-            if self.gate.poll() and self.preparation is not None:
+            try:
+                switched = self.gate.poll()
+            except OSError:
+                LOGGER.exception("Could not switch tray services, will retry")
+                continue
+            if switched and self.preparation is not None:
                 self.preparation = tray_preparation(self.gate.config, self.manager)
             down = [spec for spec in self.manager.specs if not self.manager.healthy(spec)]
             if self._pending_startup is not None and self._action_lock.acquire(blocking=False):
@@ -1899,7 +1930,7 @@ def run_macos_menu_bar(manager: "ServiceManager", gate: "SetupGate | None" = Non
         manager.start_missing(reason="manual service restart")
 
     def quit_now() -> None:
-        manager.stop_owned()
+        manager.stop_owned(exiting=True)
         holder = app.get("app")
         if holder is not None:
             holder.stop()
@@ -2264,7 +2295,7 @@ def _main(argv: list[str] | None = None) -> int:
         if lifecycle is not None:
             lifecycle.exited(exit_code)
         if manager is not None:
-            manager.stop_owned()
+            manager.stop_owned(exiting=True)
         instance.close()
     return 0
 

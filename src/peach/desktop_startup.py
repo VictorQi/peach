@@ -10,7 +10,7 @@ import plistlib
 import subprocess
 import sys
 
-from . import distribution, settings_file
+from . import distribution, native_stream, settings_file
 from .appid import MACOS_LAUNCH_AGENT_LABEL
 from .fsutil import atomic_write_text
 from .user_messages import UserFacingError, UserOSError, UserValueError, message_fields
@@ -345,6 +345,12 @@ def save(config, *, enabled: bool, silent: bool, desktop: bool, executable: Path
     program, args, directory = target(config, executable=executable)
     if (enabled or desktop) and not program.is_file():
         raise UserValueError("errors.desktopStartup.trayMissing")
+    if module := native_stream.extension():
+        login_action, login_flag, icon_action = module.desktop_startup(enabled, silent, desktop)
+    else:
+        login_action = "write" if enabled else "remove"
+        login_flag = "--silent" if silent else "--show"
+        icon_action = "write" if desktop else "remove"
     if sys.platform == "win32":
         # 桌面图标固定 `--show`，跟登录自启的静默选项无关：用户是特意去点它的。托盘已经
         # 在跑时 `main()` 拿不到单实例锁，`--show` 那一支正好打开网页，这跟点桌面图标该
@@ -357,15 +363,15 @@ def save(config, *, enabled: bool, silent: bool, desktop: bool, executable: Path
             if desktop:
                 raise
         else:
-            shortcut("write" if desktop else "remove", icon, target=str(program),
+            shortcut(icon_action, icon, target=str(program),
                      arguments=subprocess.list2cmdline([*args, "--show"]),
                      directory=str(directory), expected=existing.get("target", ""))
-        args = [*args, "--silent" if silent else "--show"]
+        args = [*args, login_flag]
         path, existing = windows_entry(config, program)
-        shortcut("write" if enabled else "remove", path, target=str(program), arguments=subprocess.list2cmdline(args),
+        shortcut(login_action, path, target=str(program), arguments=subprocess.list2cmdline(args),
                  directory=str(directory), expected=existing.get("target", ""))
     elif sys.platform == "darwin":
-        args = [*args, "--silent" if silent else "--show"]
+        args = [*args, login_flag]
         path, entry = _launch_agent(program)
         entry.update(Label=MACOS_LAUNCH_AGENT_LABEL, ProgramArguments=[str(program), *args], RunAtLoad=enabled,
                      ProcessType="Interactive", WorkingDirectory=str(directory), **launch_agent_supervision(enabled))

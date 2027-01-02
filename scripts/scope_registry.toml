@@ -138,6 +138,7 @@ delivery = [
 web = [
     "test_ai_inference.py", "test_ai_library.py", "test_ai_openai_oauth.py", "test_native_ai.py",
     "test_native_diag.py", "test_native_backup.py", "test_native_auth.py", "test_web_media_directory.py",
+    "test_native_desktop.py",
     "test_native_pages.py",
     "test_frontend_build.py", "test_frontend_preflight.py", "test_web_ui.py", "test_web_js.py",
     "test_web_e2e.py", "test_tag_management.py", "test_subtitle_search.py", "test_subtitle_memory.py",
@@ -449,6 +450,10 @@ scopes = ["core", "follow", "media", "web"]
 [[auto_scope_prefixes]]
 prefix = "native/cli/"
 scopes = ["core", "tooling", "packaging"]
+
+[[auto_scope_prefixes]]
+prefix = "native/desktop/"
+scopes = ["core", "web", "packaging"]
 
 [[auto_scope_prefixes]]
 prefix = "native/read/"
