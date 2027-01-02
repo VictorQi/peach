@@ -40,6 +40,7 @@ from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddle
 from . import (__version__, browser_transport, distribution, feeds, interface_text, ledger_backups, tunnel, web_contract,
                web_feeds, web_follow, web_settings)
 from . import routes_api, routes_auth, routes_configuration, routes_feedback, routes_jav_browser, routes_media, routes_pages, routes_subtitles
+from . import native_stream
 from .buildinfo import frozen_build
 from .config import LOCATION_ROOT_DECLARATIONS, MEDIA_ROOT_DECLARATIONS, PeachSettings
 from .ffmpeg import FFmpegResolver
@@ -266,9 +267,12 @@ class LedgerMigrationGate:
 def _gated(scope) -> bool:
     """`/api/` 与 `routes_media` 的路由（媒体、封面、缩图都要先查账本才知道文件在哪）；只在迁移期间逐条匹配。"""
     path = scope["path"]
-    if path in MIGRATION_OPEN_PATHS:
-        return False
-    return path.startswith("/api/") or any(route.path_regex.match(path) for route in routes_media.router.routes)
+    opened = path in MIGRATION_OPEN_PATHS
+    media = (not opened and not path.startswith("/api/")
+             and any(route.path_regex.match(path) for route in routes_media.router.routes))
+    if module := native_stream.extension():
+        return module.service_gated(path, opened, media)
+    return not opened and (path.startswith("/api/") or media)
 
 
 def _migration_pending(settings, contract) -> bool:

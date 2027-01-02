@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import native_stream
 from .follow_secrets import CredentialStore
 from .fsutil import atomic_write_text
 from .user_messages import UserOSError, UserValueError
@@ -40,12 +41,19 @@ def validate(root: Path, body: object) -> dict:
     if not isinstance(body, dict):
         raise UserValueError("errors.peachProxy.modeRequired")
     mode = body.get("mode")
-    if not isinstance(mode, str) or mode not in {"environment", "direct", "proxy"}:
+    if not isinstance(mode, str):
         raise UserValueError("errors.peachProxy.modeRequired")
     saved = values(root)
     website_mode = body.get("website_mode", saved.get("website_mode"))
-    if ("website_mode" in body or website_mode is not None) and (
-            not isinstance(website_mode, str) or website_mode not in {"environment", "direct", "peach"}):
+    specified = "website_mode" in body or website_mode is not None
+    website = website_mode if isinstance(website_mode, str) else ("" if specified else None)
+    if module := native_stream.extension():
+        problem = module.service_proxy(mode, website)
+        if problem:
+            raise UserValueError(problem)
+    elif mode not in {"environment", "direct", "proxy"}:
+        raise UserValueError("errors.peachProxy.modeRequired")
+    elif specified and website not in {"environment", "direct", "peach"}:
         raise UserValueError("errors.peachProxy.websiteModeRequired")
     address = body.get("proxy") or saved.get("proxy", "")
     if not isinstance(address, str):

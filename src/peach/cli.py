@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import os
 import sys
 import time
@@ -82,6 +83,11 @@ def _validate_tls_args(certfile: Path | None, keyfile: Path | None) -> None:
 
 
 def _serve_web(args: argparse.Namespace) -> int:
+    with ExitStack() as resources:
+        return _run_web(args, resources)
+
+
+def _run_web(args: argparse.Namespace, resources: ExitStack) -> int:
     from . import startup_diagnostics
 
     with startup_diagnostics.stage("configuration"):
@@ -92,6 +98,7 @@ def _serve_web(args: argparse.Namespace) -> int:
             raise SystemExit("redirect listener must use HTTP")
         with startup_diagnostics.stage("http_redirect"):
             redirect_socket, _ = listening.bind(args.host, args.port, ipv4_only=args.ipv4_only)
+            resources.callback(redirect_socket.close)
         listening.serve(create_redirect_app(args.redirect_origin), redirect_socket)
         return 0
     if distribution.docker():
@@ -122,6 +129,7 @@ def _serve_web(args: argparse.Namespace) -> int:
     # 先绑端口再装配应用：mDNS 只在服务真能收 IPv6 连接时才发布 AAAA 记录。
     with startup_diagnostics.stage("bind_listener"):
         sock, ipv6 = listening.bind(args.host, args.port, ipv4_only=args.ipv4_only)
+        resources.callback(sock.close)
     tunnel_lan_address = None
     http_origin = distribution.standalone() or (distribution.docker() and not tls_enabled)
     if not http_origin and not _is_loopback(args.host) and (publish_mdns or TUNNEL_ENABLED):
