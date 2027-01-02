@@ -182,6 +182,7 @@ follow = [
 [auto_scope_files]
 "frontend/e2e/native-media.ts" = ["media", "web"]
 "scripts/build_native_media.ps1" = ["media", "packaging", "tooling"]
+"scripts/build_native_portable.ps1" = ["media", "packaging", "tooling"]
 "scripts/build_native_media.py" = ["media", "packaging", "tooling"]
 "src/peach/native_media.py" = ["media", "metadata", "web"]
 "src/peach/native_stream.py" = ["media", "web"]
@@ -458,6 +459,10 @@ scopes = ["core", "web", "packaging"]
 [[auto_scope_prefixes]]
 prefix = "native/retire/"
 scopes = ["core", "media", "web", "packaging"]
+
+[[auto_scope_prefixes]]
+prefix = "native/tray/"
+scopes = ["core", "web", "packaging"]
 
 [[auto_scope_prefixes]]
 prefix = "native/read/"

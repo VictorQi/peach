@@ -1,0 +1,14 @@
+[package]
+name = "peach-tray"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+peach-desktop = { path = "../desktop" }
+windows-sys = { version = "=0.61.2", features = ["Win32_UI_WindowsAndMessaging"] }
+tray-icon = { version = "=0.29.0", default-features = false }
+open = { version = "=5.4.5", features = ["shellexecute-on-windows"] }
+image = { version = "=0.25.9", default-features = false, features = ["png"] }
+rfd = { version = "=0.17.2", default-features = false }

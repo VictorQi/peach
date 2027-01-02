@@ -1,5 +1,6 @@
 """在只有独立程序的目录里核对旧账本与原命令回执。"""
 from contextlib import closing, contextmanager, redirect_stdout
+from hashlib import file_digest
 from http.cookiejar import CookieJar
 import io
 import json
@@ -10,10 +11,12 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 from unittest import TestCase
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
+from zipfile import ZipFile
 
 import psutil
 
@@ -31,7 +34,10 @@ SQL = ROOT / 'migrations'
 def setUpModule():
     if not shutil.which('cargo'):
         missing_prerequisite('独立程序需要 Rust 工具链')
-    subprocess.run(['cargo', 'build', '--release', '--locked', '--target-dir', 'target', '-p', 'peach-retire'],
+    targets = ['-p', 'peach-retire']
+    if os.name == 'nt':
+        targets.extend(['-p', 'peach-tray'])
+    subprocess.run(['cargo', 'build', '--release', '--locked', '--target-dir', 'target', *targets],
                    check=True, cwd=ROOT, timeout=600)
 
 
@@ -236,6 +242,86 @@ class LocalServiceTests(IsolatedProgram):
                 self.assertEqual(Path(path), folder / 'Peach Journey.mp4')
                 self.assertEqual(plays, 1 if attempt == 'setup' else 2)
                 self.assertGreaterEqual(ratio, .45)
+
+
+class PortableTests(TestCase):
+    @windows_ledger_roots
+    def test_unpacked_tray_owns_only_its_service_and_preserves_the_new_library_on_exit(self):
+        shell = shutil.which('pwsh')
+        if not shell:
+            missing_prerequisite('打包需要 PowerShell 7')
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        output = root / '产物'
+        bundle = root / 'Peach 解压 %'
+        subprocess.run([shell, '-NoProfile', '-File', str(ROOT / 'scripts/build_native_portable.ps1'),
+                        '-OutputDirectory', str(output)], cwd=ROOT, check=True, timeout=600)
+        archive, = output.glob('*.zip')
+        with archive.open('rb') as stream:
+            self.assertEqual(file_digest(stream, 'sha256').hexdigest(),
+                             archive.with_suffix('.zip.sha256').read_text(encoding='utf-8').split()[0])
+        with ZipFile(archive) as package:
+            self.assertCountEqual(package.namelist(), ['peach.exe', 'peach-tray.exe', 'LICENSE',
+                                  'README.txt', 'THIRD_PARTY_NATIVE.txt', 'THIRD_PARTY_NOTICES.md',
+                                  'THIRD_PARTY_NOTICES.zh-CN.md'])
+            notices = package.read('THIRD_PARTY_NATIVE.txt').decode('utf-8')
+            self.assertIn('tray-icon ', notices)
+            self.assertIn('axum ', notices)
+            self.assertNotIn('pyo3 ', notices)
+            package.extractall(bundle)
+        env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR', 'TEMP', 'TMP') if key in os.environ}
+        env.update(PATH=str(bundle), LOCALAPPDATA=str(root / 'profile'), PEACH_DATA_ROOT=str(root / 'unrelated'))
+        for configured in (False, True):
+            tray = subprocess.Popen([bundle / 'peach-tray.exe', '--stop-on-eof', '--no-open'], env=env,
+                                    cwd=bundle, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, encoding='utf-8')
+            try:
+                process = psutil.Process(tray.pid)
+                deadline = time.monotonic() + 20
+                port = None
+                while time.monotonic() < deadline and tray.poll() is None:
+                    children = process.children(recursive=True)
+                    executables = [(p, Path(p.exe())) for p in children if p.is_running()]
+                    services = [p for p, path in executables if path == bundle / PROGRAM]
+                    if services:
+                        print('Tray process tree', [path.name for _, path in executables])
+                        self.assertFalse([path.name for _, path in executables if 'python' in path.name.lower()])
+                        child, = services
+                        self.assertEqual(Path(child.exe()), bundle / PROGRAM)
+                        listeners = [row.laddr for row in child.net_connections('tcp4')
+                                     if row.status == psutil.CONN_LISTEN]
+                        if listeners:
+                            addr, = listeners
+                            self.assertEqual(addr.ip, '127.0.0.1')
+                            port = addr.port
+                            break
+                    time.sleep(.1)
+                self.assertIsNotNone(port)
+                origin = f'http://127.0.0.1:{port}'
+                with urlopen(origin + '/healthz', timeout=5) as response:
+                    self.assertEqual(json.load(response)['configured'], configured)
+                for program in (process, *process.children(recursive=True)):
+                    self.assertFalse([m.path for m in program.memory_maps() if 'python' in Path(m.path).name.lower()])
+                if not configured:
+                    with urlopen(origin + '/api/setup/questions', timeout=5) as response:
+                        defaults = {q['key']: q['default'] for q in json.load(response)['questions']}
+                    body = dict(defaults, media_dir=[], skip_media=True, access_enabled=False, scan_now=False)
+                    with urlopen(Request(origin + '/api/setup', data=json.dumps(body).encode(),
+                                         headers={'Content-Type': 'application/json', 'Origin': origin}), timeout=10) as reply:
+                        self.assertTrue(json.load(reply)['skip_media'])
+                with urlopen(origin + '/healthz?ready=1', timeout=5) as response:
+                    self.assertTrue(json.load(response)['ready'])
+            finally:
+                try:
+                    stdout, stderr = tray.communicate(timeout=22)
+                except subprocess.TimeoutExpired:
+                    tray.kill()
+                    tray.communicate()
+                    raise
+                self.assertEqual(tray.returncode, 0, stderr)
+            self.assertEqual(stdout.strip(), origin)
+            self.assertFalse(child.is_running())
+            self.assertFalse((root / 'unrelated').exists())
+            self.assertTrue((root / 'profile/Peach Native/peach-data/database/ledger.db').is_file())
 
 
 class MigrationTests(IsolatedProgram):
