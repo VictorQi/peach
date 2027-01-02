@@ -42,6 +42,7 @@ mod roots;
 mod saves;
 mod scan;
 mod schedule;
+mod scheduler;
 mod scrape;
 mod search;
 mod service;
@@ -951,6 +952,16 @@ mod _peach_native {
     use super::schedule::schedule_result;
     #[pymodule_export]
     use super::schedule::scheduled_sources;
+    #[pymodule_export]
+    use super::scheduler::scheduler_due;
+    #[pymodule_export]
+    use super::scheduler::scheduler_fire;
+    #[pymodule_export]
+    use super::scheduler::scheduler_next;
+    #[pymodule_export]
+    use super::scheduler::scheduler_probe;
+    #[pymodule_export]
+    use super::scheduler::scheduler_recovery;
     #[pymodule_export]
     use super::scrape::cover_improves;
     #[pymodule_export]

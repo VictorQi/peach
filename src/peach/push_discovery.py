@@ -42,14 +42,14 @@ import sqlite3
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PureWindowsPath
 from typing import Callable
 
 from .fsutil import atomic_write_text
 from .repository import in_background
 from .discovery_rules import system_path
-from . import interface_text, media_io
+from . import interface_text, media_io, native_stream
 from .user_messages import UserFacingError, UserValueError
 
 LOGGER = logging.getLogger(__name__)
@@ -325,6 +325,7 @@ class DiscoveryQueue:
         self.counters = QueueCounters()
         self._pending: dict[tuple[str, str], _Pending] = {}
         self._lock = threading.Lock()
+        self._ticking = threading.Lock()
         self._wake = threading.Condition(self._lock)
         self._thread: threading.Thread | None = None
         self._stopping = False
@@ -354,10 +355,9 @@ class DiscoveryQueue:
                 self._dirty = True
             else:
                 # 又写了一次：静置窗口重新开始，大小也重新测。
-                entry.due = now + self.debounce
-                entry.size = None
-                if move_from:
-                    entry.move_from = move_from
+                # 换一条待办，旧探测即使随后返回也不能消费这次通知。
+                self._pending[key] = replace(entry, due=now + self.debounce, size=None,
+                                             move_from=move_from or entry.move_from)
             # 改名会摘掉旧路径那一条、也可能改写这一条的来处，清单都要重写。
             self._dirty = self._dirty or move_from is not None
             self.counters.submitted += 1
@@ -372,19 +372,34 @@ class DiscoveryQueue:
 
     def tick(self, now: float) -> int:
         """把到期的待办推进一步，返回这一轮实际登记的条数。"""
+        if not self._ticking.acquire(blocking=False):
+            return 0
+        try:
+            live = self._due(now)
+            if not live:
+                return 0
+            return sum(self._advance(entry, now, size) for entry, size in zip(live, self._sizes(live)))
+        finally:
+            self._ticking.release()
+
+    def _due(self, now: float) -> list[_Pending]:
         with self._lock:
-            ready = [entry for entry in self._pending.values() if entry.due <= now]
-        live = []
-        for entry in ready:
-            if now - entry.first_seen > self.timeout:
-                self._forget(entry)
-                self.counters.timed_out += 1
+            if self._stopping:
+                return []
+            entries = list(self._pending.values())
+            if module := native_stream.extension():
+                ready = module.scheduler_due([(e.due, e.first_seen) for e in entries], now, self.timeout)
             else:
-                live.append(entry)
-        done = 0
-        for entry, size in zip(live, self._sizes(live)):
-            done += self._advance(entry, now, size)
-        return done
+                ready = [(i, now - e.first_seen > self.timeout) for i, e in enumerate(entries) if e.due <= now]
+            live = []
+            for index, expired in ready:
+                entry = entries[index]
+                if expired:
+                    self._forget_locked(entry)
+                    self.counters.timed_out += 1
+                else:
+                    live.append(entry)
+            return live
 
     def _sizes(self, entries: list[_Pending]) -> list:
         """这一轮到期各条的大小：数字、None（明确不在）或 OSError（没答上）。"""
@@ -399,24 +414,26 @@ class DiscoveryQueue:
         return sizes
 
     def _advance(self, entry: _Pending, now: float, size) -> int:
-        if isinstance(size, OSError):
-            # 读不了、超时：不知道文件在不在，不当成没了。隔一个静置窗口再测，
-            # 一直答不上就由 `timeout` 交回全量扫描。
-            with self._lock:
-                entry.size = None
+        with self._lock:
+            if self._stopping or self._pending.get((entry.location, entry.path)) is not entry:
+                return 0
+            unavailable = isinstance(size, OSError)
+            if module := native_stream.extension():
+                action = module.scheduler_probe(entry.size, None if unavailable else size, unavailable)
+            elif unavailable:
+                action = "retry"
+            elif size is None:
+                action = "missing"
+            else:
+                action = "settle" if entry.size != size else "ingest"
+            if action in {"retry", "settle"}:
+                entry.size = None if unavailable else size
                 entry.due = now + self.settle
-            return 0
-        if size is None:
-            self._forget(entry)
-            self.counters.missing += 1
-            return 0
-        if entry.size != size:
-            # 还在写：记下这次的大小，隔一个静置窗口再测。
-            with self._lock:
-                entry.size = size
-                entry.due = now + self.settle
-            return 0
-        self._forget(entry)
+                return 0
+            self._forget_locked(entry)
+            if action == "missing":
+                self.counters.missing += 1
+                return 0
         return self._ingest(entry)
 
     def _ingest(self, entry: _Pending) -> int:
@@ -437,10 +454,9 @@ class DiscoveryQueue:
         self.last_error = ""
         return 1
 
-    def _forget(self, entry: _Pending) -> None:
-        with self._lock:
-            if self._pending.pop((entry.location, entry.path), None) is not None:
-                self._dirty = True
+    def _forget_locked(self, entry: _Pending) -> None:
+        del self._pending[entry.location, entry.path]
+        self._dirty = True
 
     # -- 落盘
 
@@ -499,22 +515,24 @@ class DiscoveryQueue:
     # -- 工作线程
 
     def start(self) -> None:
-        if self._thread is not None:
-            return
-        self._stopping = False
-        self._thread = threading.Thread(
-            target=in_background(self._loop), name="PeachPushDiscovery", daemon=True)
-        self._thread.start()
+        with self._wake:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stopping = False
+            self._thread = threading.Thread(
+                target=in_background(self._loop), name="PeachPushDiscovery", daemon=True)
+            self._thread.start()
 
     def stop(self) -> None:
-        thread = self._thread
-        if thread is None:
-            return
         with self._wake:
+            thread = self._thread
             self._stopping = True
             self._wake.notify_all()
-        thread.join(timeout=5)
-        self._thread = None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5)
+            with self._wake:
+                if self._thread is thread and not thread.is_alive():
+                    self._thread = None
         self.flush()
 
     def _loop(self) -> None:

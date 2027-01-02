@@ -24,6 +24,7 @@ Entries are written for users to scan: one sentence each, saying where something
 
 ### Fixed / 修复
 
+- **Library**: After a restart, finished tasks stay finished. New files are registered once even when checks overlap. / **馆藏**：重启后已结束的任务不会再执行。多次检查同时进行时，新文件只登记一次。
 - **Desktop**: If the service fails to start, you can retry on the same port immediately. / **桌面**：服务启动失败后，可以立即使用原端口重试。
 - **Interface**: Page assets now load uncompressed when the browser explicitly declines gzip, even if it accepts other encodings. / **界面**：浏览器明确拒绝 gzip 时，页面资源会按原文传输。
 - **Settings**: Revoking one device without a valid selection now leaves your other devices signed in. / **配置**：撤销单台设备时若没有选中有效设备，其他设备会保持登录。

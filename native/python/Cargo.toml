@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+peach-scheduler = { path = "../scheduler" }
 peach-service = { path = "../service" }
 peach-pages = { path = "../pages" }
 peach-auth = { path = "../auth" }
