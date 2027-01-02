@@ -10,6 +10,7 @@ mod catalog;
 mod cleanup;
 mod cli;
 mod credentials;
+mod desktop;
 mod detail;
 mod diag;
 mod directory;
@@ -497,6 +498,18 @@ mod _peach_native {
     use super::credentials::source_field_edit;
     #[pymodule_export]
     use super::credentials::source_field_status;
+    #[pymodule_export]
+    use super::desktop::desktop_backoff;
+    #[pymodule_export]
+    use super::desktop::desktop_download;
+    #[pymodule_export]
+    use super::desktop::desktop_remaining;
+    #[pymodule_export]
+    use super::desktop::desktop_service;
+    #[pymodule_export]
+    use super::desktop::desktop_settings;
+    #[pymodule_export]
+    use super::desktop::desktop_startup;
     #[pymodule_export]
     use super::detail::asset_detail;
     #[pymodule_export]

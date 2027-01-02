@@ -139,7 +139,7 @@ class TrayLifecycleTests(unittest.TestCase):
         tray.lifecycle.stop.side_effect = lambda *args: events.append("intent")
         tray._stop_event = Mock()
         tray.manager = Mock()
-        tray.manager.stop_owned.side_effect = lambda: events.append("services")
+        tray.manager.stop_owned.side_effect = lambda *, exiting: events.append("services" if exiting else "restart")
         tray.icon = Mock()
         tray.icon.stop.side_effect = lambda: events.append("icon")
         tray.exit()

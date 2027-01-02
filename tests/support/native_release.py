@@ -367,6 +367,20 @@ def install_landing(_port):
     api.build_download_service = web_downloads.build_download_service = create
 
 
+def install_desktop(_port):
+    from peach import automatic_updates
+
+    class Managed(automatic_updates.AutomaticUpdates):
+        def __init__(self, root, *, available):
+            super().__init__(root, available=True)
+
+        def start(self):
+            pass  # 只验收设置读写，不启动联网检查。
+
+    trace_native("desktop_settings")
+    automatic_updates.AutomaticUpdates = Managed
+
+
 def install_test_downloads(_port):
     from peach import api, web_downloads, downloads_clouddrive as cloud
     from peach import downloads_local_detection as detection, downloads_qbittorrent as qb

@@ -533,6 +533,10 @@ name = "peach-cli"
 version = "0.1.0"
 
 [[package]]
+name = "peach-desktop"
+version = "0.1.0"
+
+[[package]]
 name = "peach-diag"
 version = "0.1.0"
 
@@ -614,6 +618,7 @@ dependencies = [
  "peach-catalog",
  "peach-cleanup",
  "peach-cli",
+ "peach-desktop",
  "peach-diag",
  "peach-edit",
  "peach-jobs",
