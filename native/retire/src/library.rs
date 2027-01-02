@@ -1,4 +1,6 @@
 //! 只扫描当前用户选择的本机目录，沿用原配置身份、登记 SQL 和任务表。
+pub mod configuration;
+
 use crate::{
     Result,
     catalog::rows,
@@ -159,11 +161,11 @@ pub fn imports(db: &Connection, roots: &[Root]) -> Result<Value> {
         "SELECT id,coalesce(json_extract(result_summary,'$.root_id'),substr(followup_key,16)) root_id,
         CASE WHEN status='pending' AND json_extract(result_summary,'$.paused')=1 THEN 'paused' ELSE status END state,
         coalesce(progress_label,'') label,coalesce(error,'') error,
-        progress_current current,progress_total total FROM task_run WHERE task_key='library-import'
-        AND (finished_at IS NULL OR (id=(SELECT max(id) FROM task_run WHERE task_key='library-import')
-            AND NOT EXISTS(SELECT 1 FROM task_run WHERE task_key='library-import' AND finished_at IS NULL)))
+        progress_current current,progress_total total FROM task_run WHERE task_key='library-import' AND host=?1
+        AND (finished_at IS NULL OR (id=(SELECT max(id) FROM task_run WHERE task_key='library-import' AND host=?1)
+            AND NOT EXISTS(SELECT 1 FROM task_run WHERE task_key='library-import' AND host=?1 AND finished_at IS NULL)))
         ORDER BY id DESC LIMIT 64",
-        &[],
+        &[crate::jobs::HOST.to_owned().into()],
     )?;
     Ok(json!({"editable":cfg!(windows),"native_picker":cfg!(windows),"roots":entries,"jobs":jobs}))
 }
@@ -172,8 +174,8 @@ pub fn progress(db: &Connection, path: &str) -> Result<Value> {
     let running = rows(
         db,
         "SELECT task_key,status,max(id) run_id FROM task_run
-        WHERE status IN ('pending','running') GROUP BY task_key,status",
-        &[],
+        WHERE host=? AND task_key='library-import' AND status IN ('pending','running') GROUP BY task_key,status",
+        &[crate::jobs::HOST.to_owned().into()],
     )?;
     let revision:i64=db.query_row("SELECT coalesce(sum(n),0) FROM ledger_revision WHERE tbl IN ('asset','asset_entity','asset_tag','profile','watch_queue')",[],|r|r.get(0))?;
     let finished:i64=db.query_row("SELECT coalesce(max(id),0) FROM task_run WHERE task_key='library-import' AND finished_at IS NOT NULL",[],|r|r.get(0))?;
@@ -220,7 +222,13 @@ pub fn select(settings: &Settings, selection: Selection) -> Result<Root> {
         return Err("windows ledger writer required".into());
     }
     let mut doc = document(settings)?;
-    let existing = configured(&doc)?;
+    let root = append(&mut doc, selection)?;
+    persist(settings, &doc)?;
+    Ok(root)
+}
+
+fn append(doc: &mut Table, selection: Selection) -> Result<Root> {
+    let existing = configured(doc)?;
     if let Some(id) = selection.root_id {
         return existing
             .into_iter()
@@ -257,7 +265,7 @@ pub fn select(settings: &Settings, selection: Selection) -> Result<Root> {
             return Err("overlapping folder".into());
         }
     }
-    let media = table(&mut doc, "media")?;
+    let media = table(doc, "media")?;
     let libraries = table(media, "library_catalog")?;
     let library_id = match selection.library_id {
         Some(id) if libraries.contains_key(&id) => id,
@@ -293,12 +301,15 @@ pub fn select(settings: &Settings, selection: Selection) -> Result<Root> {
     locations.insert("local".into(), T::Array(paths));
     table(media, "libraries")?.insert(absolute.into(), label.into());
     table(media, "costs")?.insert(absolute.into(), "free".into());
-    let chosen = configured(&doc)?
+    configured(doc)?
         .into_iter()
         .find(|r| r.id == id)
-        .ok_or("missing root")?;
+        .ok_or_else(|| "missing root".into())
+}
+
+fn persist(settings: &Settings, doc: &Table) -> Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(&settings.root)?;
-    temp.write_all(toml::to_string(&doc)?.as_bytes())?;
+    temp.write_all(toml::to_string(doc)?.as_bytes())?;
     temp.as_file().sync_all()?;
     let path = settings.root.join("config.toml");
     if path.is_file() {
@@ -308,7 +319,7 @@ pub fn select(settings: &Settings, selection: Selection) -> Result<Root> {
         previous.persist(settings.root.join("config.previous.toml"))?;
     }
     temp.persist(path)?;
-    Ok(chosen)
+    Ok(())
 }
 
 pub fn start(app: &App, input: Selection) -> Result<Value> {

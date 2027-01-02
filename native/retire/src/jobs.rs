@@ -92,7 +92,7 @@ fn scope(root: &Root) -> String {
         .collect()
 }
 
-const HOST: &str = "peach-local";
+pub(super) const HOST: &str = "peach-local";
 
 pub fn enqueue(app: &App, root: &Root) -> Result<Connection> {
     let mut db = writer(app)?;
@@ -344,8 +344,8 @@ fn list(db: &Connection, q: Params) -> Result<Value> {
     }
     let active = rows(
         db,
-        &format!("{PROJECTION} WHERE finished_at IS NULL ORDER BY id LIMIT 500"),
-        &[],
+        &format!("{PROJECTION} WHERE finished_at IS NULL AND host=? AND task_key='library-import' ORDER BY id LIMIT 500"),
+        &[HOST.to_owned().into()],
     )?
     .into_iter()
     .map(decorate)

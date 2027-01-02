@@ -24,6 +24,14 @@ pub fn routes() -> Router<App> {
         .merge(playback::routes())
         .route("/api/{*path}", get(api))
         .route("/api/library-imports", get(api).post(library::import))
+        .route(
+            "/api/media-processing",
+            get(api).post(crate::preferences::save),
+        )
+        .route(
+            "/api/configuration",
+            get(api).post(library::configuration::save),
+        )
         .route("/stream", get(stream))
 }
 
@@ -51,7 +59,15 @@ fn field<'a>(q: &'a Params, name: &str) -> &'a str {
     q.get(name).map(String::as_str).unwrap_or_default()
 }
 
-fn predicates(roots: &[library::Root], q: &Params) -> (Vec<String>, Vec<Sql>) {
+const JAV: &str = "(a.code GLOB '*[0-9]*' AND coalesce(trim(a.region),'') IN ('','jp'))";
+const REGION: &str =
+    "coalesce(nullif(trim(a.region),''),(SELECT nullif(trim(e.region),'') FROM asset_entity x
+    JOIN entity e ON e.id=x.entity_id WHERE x.asset_id=a.id AND e.kind IN ('studio','creator')
+    AND nullif(trim(e.region),'') IS NOT NULL ORDER BY e.kind='studio' DESC LIMIT 1),'')";
+const YEAR: &str = "coalesce(substr(a.release_date,1,4),'')";
+
+fn predicates(roots: &[library::Root], q: &Params) -> Result<(Vec<String>, Vec<Sql>)> {
+    use peach_catalog::filters::{Filter, Value as Binding, Vocabulary};
     let mut terms = vec!["a.medium='video'".to_string()];
     let mut args = vec![];
     let scope = field(q, "library");
@@ -73,28 +89,36 @@ fn predicates(roots: &[library::Root], q: &Params) -> (Vec<String>, Vec<Sql>) {
         format!("({})", locations.join(" OR "))
     });
     terms.push(
-        if field(q, "trash") == "1" {
+        if field(q, "trash") == "1" || field(q, "state") == "trash" {
             "a.disposal IS NOT NULL"
         } else {
             "a.disposal IS NULL"
         }
         .into(),
     );
-    if let Some(state) = peach_catalog::filters::state(field(q, "state")) {
-        terms.push(state.into());
-    }
-    if field(q, "exclude_vertical") == "1" {
-        terms.push("coalesce(a.ctx_orient,'')<>'vertical'".into());
-    }
-    for word in field(q, "q").split_whitespace().take(32) {
-        terms.push("(instr(lower(a.name||' '||coalesce(a.catalog_title,'')||' '||coalesce(a.code,'')||' '||coalesce(a.creator,'')||' '||coalesce(a.studio,'')),lower(?))>0 OR EXISTS(SELECT 1 FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id LEFT JOIN entity_alias ea ON ea.entity_id=e.id WHERE ae.asset_id=a.id AND (instr(lower(e.canonical_name),lower(?))>0 OR instr(lower(ea.alias),lower(?))>0)))".into());
-        args.extend([
-            word.to_owned().into(),
-            word.to_owned().into(),
-            word.to_owned().into(),
-        ]);
-    }
-    (terms, args)
+    let regions = field(q, "region")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|r| if r == "none" { String::new() } else { r.into() })
+        .collect();
+    let filters = Filter::build(
+        q,
+        Vocabulary {
+            region: REGION,
+            year: YEAR,
+            jav: JAV,
+            portrait: "portrait",
+        },
+        regions,
+        false,
+    )?;
+    terms.extend(filters.clauses);
+    args.extend(filters.bindings.into_iter().map(|v| match v {
+        Binding::Text(text) => Sql::Text(text),
+        Binding::Seconds(n) => Sql::Real(n),
+    }));
+    Ok((terms, args))
 }
 
 fn decorate(db: &Connection, item: &mut Value, detail: bool) -> Result<()> {
@@ -139,7 +163,7 @@ fn decorate(db: &Connection, item: &mut Value, detail: bool) -> Result<()> {
 }
 
 fn items(db: &Connection, roots: &[library::Root], q: &Params) -> Result<Value> {
-    let (terms, mut params) = predicates(roots, q);
+    let (terms, mut params) = predicates(roots, q)?;
     let day: i64 = db.query_row(
         "SELECT CAST(strftime('%Y%m%d','now','localtime') AS INTEGER)",
         [],
@@ -162,7 +186,7 @@ fn items(db: &Connection, roots: &[library::Root], q: &Params) -> Result<Value> 
         result["has_more"] = Value::Null;
     }
     params.extend([Sql::Integer(page.fetch()), page.offset.into()]);
-    let mut list = rows(db, &page.select("a.region", &terms), &params)?;
+    let mut list = rows(db, &page.select(REGION, &terms), &params)?;
     if !page.count {
         result["has_more"] = json!(list.len() > page.limit as usize);
     }
@@ -175,7 +199,7 @@ fn items(db: &Connection, roots: &[library::Root], q: &Params) -> Result<Value> 
 }
 
 fn groups(db: &Connection, roots: &[library::Root], q: &Params, tops: bool) -> Result<Value> {
-    let (terms, args) = predicates(roots, q);
+    let (terms, args) = predicates(roots, q)?;
     let scope = format!(" AND {}", terms.join(" AND "));
     let mut result = json!({});
     if tops {
@@ -197,9 +221,9 @@ fn groups(db: &Connection, roots: &[library::Root], q: &Params, tops: bool) -> R
     }
     for (key, kind, expr) in [
         ("locations", "locations", ""),
-        ("years", "years", "substr(a.release_date,1,4)"),
+        ("years", "years", YEAR),
         ("orientations", "orientations", ""),
-        ("regions", "regions", "a.region"),
+        ("regions", "regions", REGION),
         ("creators", "creator", ""),
         ("tagperformers", "performer", ""),
         ("tags", "tag", ""),
@@ -267,7 +291,7 @@ fn related(db: &Connection, roots: &[library::Root], q: &Params) -> Result<Value
     let id: i64 = field(q, "id").parse()?;
     let mut source = rows(db, peach_catalog::detail::RELATED_SEED, &[id.into()])?;
     let seed = features(db, source.last_mut().ok_or("not found")?)?;
-    let (mut scope, mut params) = predicates(roots, q);
+    let (mut scope, mut params) = predicates(roots, q)?;
     scope.push("a.id<>? AND EXISTS(SELECT 1 FROM asset_entity x JOIN asset_entity y ON x.entity_id=y.entity_id WHERE x.asset_id=a.id AND y.asset_id=?)".into());
     params.extend([Sql::Integer(id), id.into()]);
     let sql = format!(
@@ -292,6 +316,62 @@ fn related(db: &Connection, roots: &[library::Root], q: &Params) -> Result<Value
         related.push(item);
     }
     Ok(json!({"items":related}))
+}
+
+fn shapes(db: &Connection) -> Result<Value> {
+    let mut parts = std::collections::BTreeMap::<i64, Vec<&str>>::new();
+    let (costars, jav) = peach_catalog::entity::shapes(
+        false,
+        "a.medium='video' AND coalesce(a.disposal,'')<>'vanished'",
+        JAV,
+    );
+    let feeds = "SELECT DISTINCT de.entity_id FROM feed_discovery_entity de JOIN feed_discovery d
+        ON d.id=de.discovery_id WHERE d.ignored_at IS NULL AND NOT EXISTS (
+            SELECT 1 FROM asset a WHERE a.code=d.code AND a.medium='video' AND coalesce(a.disposal,'')<>'vanished')";
+    let facts = "SELECT DISTINCT p.entity_id FROM performer_profile p JOIN entity e
+        ON e.id=p.entity_id WHERE e.kind IN ('performer','creator')";
+    for (part, sql) in [
+        ("feed", feeds),
+        ("costars", &costars),
+        ("facts", facts),
+        ("jav", &jav),
+    ] {
+        for key in db.prepare(sql)?.query_map([], |row| row.get(0))? {
+            parts.entry(key?).or_default().push(part);
+        }
+    }
+    let home: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM feed_discovery d WHERE d.ignored_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM asset a WHERE a.code=d.code AND a.medium='video'
+        AND coalesce(a.disposal,'')<>'vanished'))",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut names = std::collections::BTreeMap::<i64, Vec<String>>::new();
+    let mut query =
+        db.prepare("SELECT entity_id,alias FROM entity_alias ORDER BY entity_id,alias")?;
+    let mut aliases = query.query([])?;
+    while let Some(row) = aliases.next()? {
+        names.entry(row.get(0)?).or_default().push(row.get(1)?);
+    }
+    let mut listed = vec![];
+    let mut query = db.prepare("SELECT id,kind,canonical_name FROM entity ORDER BY id")?;
+    let mut entities = query.query([])?;
+    while let Some(row) = entities.next()? {
+        let id: i64 = row.get(0)?;
+        if let Some(parts) = parts.remove(&id) {
+            let kind: String = row.get(1)?;
+            let name: String = row.get(2)?;
+            let mut labels = names.remove(&id).unwrap_or_default();
+            labels.dedup();
+            labels.retain(|alias| alias != &name);
+            labels.insert(0, name);
+            listed.push(json!({"id":id, "kind":kind, "names":labels, "parts":parts}));
+        }
+    }
+    Ok(
+        json!({"ok":true,"home":{"feed":home},"entities":listed,"name_variants":{},"name_glyphs":{}}),
+    )
 }
 
 fn resolve(app: &App, path: &str, q: &Params) -> Result<Option<Value>> {
@@ -363,11 +443,18 @@ fn resolve(app: &App, path: &str, q: &Params) -> Result<Option<Value>> {
             }
             settings
         }
-        "/api/entity/shapes" => json!({"ok":true,"home":{"feed":false},
-            "entities":rows(&db,"SELECT id,kind,canonical_name AS name FROM entity ORDER BY id",&[])?}),
+        "/api/entity/shapes" => shapes(&db)?,
         "/api/library-imports" => library::imports(&db, &roots)?,
         "/api/downloads" => downloads(&db, q)?,
         "/api/libraries" => library::libraries(&roots),
+        "/api/media-processing" => crate::preferences::media(app),
+        "/api/thumbnail-jobs" => crate::preferences::thumbnails(app),
+        "/api/follow/schedule" | "/api/feeds/schedule" => json!({
+            "available":false,"enabled":false,"running":false,"interval_minutes":if path.contains("follow"){60}else{360}
+        }),
+        "/api/configuration/indexers" => json!({"indexers":[],"max_indexers":0,"available":false}),
+        "/api/client-updates" => crate::preferences::updates(),
+        "/api/configuration" => library::configuration::read(app)?,
         "/api/sources" => library::sources(&roots),
         "/api/library-processing" if field(q, "directories") == "1" => {
             let directories = roots

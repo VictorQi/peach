@@ -7,6 +7,7 @@ mod jobs;
 mod ledger;
 mod library;
 mod playback;
+mod preferences;
 mod recovery;
 mod scanner;
 mod settings;

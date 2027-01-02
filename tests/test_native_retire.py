@@ -171,6 +171,39 @@ class LocalServiceTests(IsolatedProgram):
                          headers={'Origin': 'null'}, status=403)
             self.assertEqual(self.request(origin, '/api/search-history', client=client)['items'], [])
 
+    def test_existing_entities_keep_aliases_and_another_hosts_jobs_stay_in_the_archive(self):
+        self.env['PEACH_TOKEN'] = secrets.token_urlsafe(32)
+        headers = {'X-Token': self.env['PEACH_TOKEN']}
+        self.invoke('migrate', 'upgrade', '--yes')
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.executescript(r"""
+                INSERT INTO entity(id,kind,canonical_name,normalized_name,created_at,updated_at)
+                    VALUES(1,'performer','North','north','2020','2020'),(2,'performer','South','south','2020','2020');
+                INSERT INTO entity_alias(entity_id,alias,normalized_alias,source)
+                    VALUES(1,'Polar','polar','test'),(1,'Polar','polar','second');
+                INSERT INTO asset(id,location,path,name,medium,code)
+                    VALUES(1,'local','A:\Atlas\one.mp4','one.mp4','video','XYZ-012');
+                INSERT INTO asset_entity(asset_id,entity_id,role,source)
+                    VALUES(1,1,'performer','test'),(1,2,'performer','test');
+                INSERT INTO task_run(task_key,trigger,status,host)
+                    VALUES('library-import','manual','running','previous');
+            """)
+        with self.start() as origin:
+            def read(path):
+                return self.request(origin, '/api/' + path, headers=headers)
+
+            first, second = read('entity/shapes')['entities']
+            self.assertEqual(first['names'], ['North', 'Polar'])
+            self.assertEqual(second['parts'], ['costars', 'jav'])
+            self.assertEqual(read('tasks')['running'], [])
+            self.assertFalse(read('result-updates')['busy'])
+            self.assertEqual(read('library-imports')['jobs'], [])
+            self.request(origin, '/api/media-processing', headers=headers, body={'metadata_only': True})
+            self.request(origin, '/api/media-processing', headers=headers, body={'metadata_only': 0}, status=400)
+            self.assertTrue(read('media-processing')['metadata_only'])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT host,status FROM task_run').fetchall(), [('previous', 'running')])
+
     @windows_ledger_roots
     def test_a_paused_import_stays_paused_until_the_task_center_cancels_it(self):
         chrome, node = chrome_executable(), shutil.which('node')
@@ -242,6 +275,30 @@ class LocalServiceTests(IsolatedProgram):
                 self.assertEqual(Path(path), folder / 'Peach Journey.mp4')
                 self.assertEqual(plays, 1 if attempt == 'setup' else 2)
                 self.assertGreaterEqual(ratio, .45)
+        with closing(sqlite3.connect(self.db)) as db:
+            db_rows = db.execute('SELECT * FROM asset ORDER BY id').fetchall()
+        more = self.root / 'More'
+        more.mkdir()
+        shutil.copyfile(folder / 'Autumn.mp4', more / 'Summer.mp4')
+        with self.start() as origin:
+            previous = self.request(origin, '/api/configuration')
+            env = dict(os.environ, PEACH_E2E_ORIGIN=origin, PEACH_E2E_CHROME=chrome,
+                       PEACH_E2E_IMPORT_ROOT=str(more), PEACH_E2E_STEP='extend')
+            subprocess.run([node, 'e2e/native-retire.ts'], env=env, cwd=ROOT / 'frontend', check=True, timeout=90)
+            saved = self.request(origin, '/api/configuration')
+            self.assertEqual(saved['library_count'], 2)
+            self.assertNotEqual(saved['revision'], previous['revision'])
+            obsolete = {key: previous[key] for key in ('media_dirs', 'media_sources', 'revision')}
+            obsolete.update(scan_now=True, port=str(previous['port']))
+            self.request(origin, '/api/configuration', body=obsolete, status=409)
+            self.assertEqual(self.request(origin, '/api/configuration'), saved)
+        config = settings_file.load_config(self.root, environ=self.env)
+        media_identity.validate_catalog(config.library_catalog, config.storage_roots)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT * FROM asset ORDER BY id LIMIT 2').fetchall(), db_rows)
+            self.assertEqual(db.execute('SELECT count(*) FROM asset').fetchone(), (3,))
+            mtime, = db.execute("SELECT mtime FROM asset WHERE name='Summer.mp4'").fetchone()
+            self.assertEqual(mtime, time.strftime('%Y-%m-%d', time.localtime((more / 'Summer.mp4').stat().st_mtime)))
 
 
 class PortableTests(TestCase):

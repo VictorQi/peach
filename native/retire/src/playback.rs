@@ -181,7 +181,7 @@ async fn save(State(app): State<App>, uri: Uri, Json(body): Json<Value>) -> Resp
     .await
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or("invalid directory")?;
     fs::create_dir_all(parent)?;
     let mut draft = tempfile::NamedTempFile::new_in(parent)?;

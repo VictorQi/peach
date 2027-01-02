@@ -16,6 +16,10 @@ Entries are written for users to scan: one sentence each, saying where something
 
 ## [Unreleased]
 
+### Added / 新增
+
+- **Desktop**: The Windows Rust preview opens a separate library where you can add folders, search and resume playback. / **桌面**：Windows 版 Rust 试用包使用独立馆藏，可添加文件夹、搜索并续播。
+
 ### Changed / 变更
 
 - **Library**: After you save and scan a new folder, the task center shows the scan stage and lets you pause or resume it (VictorQi/peach#11). / **馆藏**：保存并扫描新目录后，可在任务中心查看扫描阶段、暂停或继续（VictorQi/peach#11）。

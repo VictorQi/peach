@@ -61,6 +61,24 @@ async function playback() {
   await page.locator('video').first().waitFor({state: 'hidden'});
 }
 
+async function extendLibrary() {
+  await page.goto(origin + '/settings/library');
+  const groups = page.locator('[data-library-block]');
+  await groups.first().waitFor();
+  assert.equal(await groups.count(), 1);
+  await page.getByRole('button', {name: '添加媒体库', exact: true}).click();
+  await groups.nth(1).locator('[data-library-head] input').first().fill('Summer');
+  await groups.nth(1).locator('[data-library-folders] input:not([type=hidden])').first().fill(requiredEnv('PEACH_E2E_IMPORT_ROOT'));
+  const reply = page.waitForResponse(r => r.url().endsWith('/api/configuration') && r.request().method() === 'POST');
+  await page.locator('button[value=scan]').first().click();
+  assert.equal((await (await reply).json()).saved, true);
+  await page.waitForURL(origin + '/');
+  const cards = page.locator('#grid [data-media-card]');
+  await cards.filter({hasText: /Summer/}).first().waitFor();
+  await cards.filter({hasText: /Peach Journey/}).first().waitFor();
+  assert.equal(await cards.count(), 3);
+}
+
 async function cancel() {
   await page.goto(origin + '/tasks');
   const run = page.locator('[data-task-controls="' + requiredEnv('PEACH_E2E_RUN') + '"]');
@@ -75,6 +93,7 @@ async function cancel() {
 
 try {
   if (step === 'cancel') await cancel();
+  else if (step === 'extend') await extendLibrary();
   else await playback();
   assert.deepEqual(errors, []);
 } finally {

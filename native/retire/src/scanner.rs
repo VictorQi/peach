@@ -46,7 +46,7 @@ fn video(path: &Path) -> bool {
 struct Entry {
     path: PathBuf,
     size: i64,
-    mtime: f64,
+    mtime: i64,
 }
 
 struct Scan<'a> {
@@ -80,15 +80,17 @@ impl Scan<'_> {
         };
         {
             let mut put = tx.prepare_cached(peach_scan::UPSERT)?;
+            let mut date = tx.prepare_cached("SELECT date(?, 'unixepoch', 'localtime')")?;
             let mut done=tx.prepare_cached("SELECT 1 FROM asset WHERE location=? AND path=? AND last_seen=? AND size=? AND mtime=?")?;
             for entry in self.entries.drain(..) {
                 let path = entry.path.to_str().ok_or("invalid path")?;
+                let mtime: String = date.query_row([entry.mtime], |r| r.get(0))?;
                 if !done.exists(params![
                     self.root.location,
                     path,
                     self.seen,
                     entry.size,
-                    entry.mtime
+                    mtime
                 ])? {
                     put.execute(params![
                         self.root.location,
@@ -100,7 +102,7 @@ impl Scan<'_> {
                             .ok_or("invalid name")?,
                         "video",
                         entry.size,
-                        entry.mtime,
+                        mtime,
                         self.seen,
                         self.seen
                     ])?;
@@ -151,10 +153,13 @@ impl Scan<'_> {
                     self.entries.push(Entry {
                         path: Path::new(&self.root.root).join(path.strip_prefix(&folder)?),
                         size: i64::try_from(meta.len())?,
-                        mtime: meta
-                            .modified()?
-                            .duration_since(SystemTime::UNIX_EPOCH)?
-                            .as_secs_f64(),
+                        mtime: match meta.modified()?.duration_since(SystemTime::UNIX_EPOCH) {
+                            Ok(elapsed) => elapsed.as_secs() as i64,
+                            Err(e) => {
+                                -(e.duration().as_secs() as i64)
+                                    - i64::from(e.duration().subsec_nanos() > 0)
+                            }
+                        },
                     });
                 }
             }

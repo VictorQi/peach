@@ -1,4 +1,4 @@
-<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:b9e0ada0a0e2 -->
+<!-- translated-from: docs/zh-CN/dev/TESTING.md sha256:3f8648354901 -->
 
 # Testing
 
@@ -212,6 +212,19 @@ On Windows and macOS, `test_native_playback` starts from search and checks two s
 `test_native_avatarpick` compares alias conflicts, candidate groups and crop coordinates in isolated ledgers. It injects provenance write failures, reassignment and interrupted alias batches. With `PEACH_FACE_MODELS` set to the verified bundled models, the original page selects the cover and then the fifth tile of a synthetic video. After restart, check the active and historical images and confirm background refresh preserves the manual selection.
 
 For a source checkout, run `cargo build --release --locked -p peach-media --target-dir target`. Scans pick up the binary under `target/release`. The Windows packaging entry calls `scripts/build_native_media.ps1`, checks the binary and target dependency licenses and puts them under `tools/native`. Focused tests do not produce delivery evidence. See the [migration matrix](NATIVE_MIGRATION.md) for behavior and remaining Python dependencies.
+
+## Standalone entry points
+
+Use PowerShell 7.2 or newer in a Windows worktree. Building requires the Rust toolchain and built frontend assets. Tests use temporary data roots and synthetic video. Browser checks require local Chrome, Node and FFmpeg.
+
+```powershell
+& .\scripts\test.ps1 -Focus test_native_retire
+& .\scripts\build_native_portable.ps1
+```
+
+Extract the ZIP from `build/native-portable` and run `peach-tray.exe`. The default data directory is `%LOCALAPPDATA%\Peach Native\peach-data`. Quit the preview tray before using a separate copy and set `PEACH_DATA_ROOT` to that copy. Check the schema with `peach.exe migrate status`. Use `peach.exe migrate upgrade --yes` to upgrade the copy. To run the service directly, `peach.exe serve --port 0` prints its local address.
+
+Inspect the runtime directory, PATH, process tree and loaded libraries. Verify setup, passwords, revocation, scanning, search, playback, resume, pause and cancellation. Add a second folder from Settings, save and scan, then verify that earlier records remain intact. The preview is unsigned. See the [migration matrix](NATIVE_MIGRATION.md) for installation and production requirements.
 
 ## Phase 6 regression tests
 
