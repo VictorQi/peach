@@ -1,4 +1,4 @@
-#Requires -Version 7.2
+﻿#Requires -Version 7.2
 <#
 .SYNOPSIS
 从实际编译的 Rust 目标收集 Windows 试用包和第三方许可。

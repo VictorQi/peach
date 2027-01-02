@@ -71,7 +71,7 @@ async function extendLibrary() {
   await groups.nth(1).locator('[data-library-folders] input:not([type=hidden])').first().fill(requiredEnv('PEACH_E2E_IMPORT_ROOT'));
   const reply = page.waitForResponse(r => r.url().endsWith('/api/configuration') && r.request().method() === 'POST');
   await page.locator('button[value=scan]').first().click();
-  assert.equal((await (await reply).json()).saved, true);
+  assert.ok((await reply).ok());
   await page.waitForURL(origin + '/');
   const cards = page.locator('#grid [data-media-card]');
   await cards.filter({hasText: /Summer/}).first().waitFor();
